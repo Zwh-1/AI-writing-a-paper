@@ -111,11 +111,13 @@ def test_code_selected_without_false_argument_gap(client):
 
 
 def paired_tasks(pid, *, second_manifest=None, second_payload=None, failed=False, unknown=False):
+    from app.main import add_section
+    sid = add_section(pid, {'title': 'Paired synthetic section', 'kind': 'body'})['id']
     ids = []
-    manifest = {'section_id': 's', 'base_revision_id': 'rev', 'rule_package_id': 'rules',
+    manifest = {'section_id': sid, 'base_revision_id': 'rev', 'rule_package_id': 'rules',
                 'evidence_versions': {'e': 'v1'}, 'fact_versions': {'f': 1}}
     for index in range(2):
-        payload = {'section_id': 's', 'base_revision_id': 'rev', 'instruction': 'same'}
+        payload = {'section_id': sid, 'base_revision_id': 'rev', 'instruction': 'same'}
         if index == 1: payload.update(second_payload or {})
         task = tasks.enqueue(pid, 'write', payload)
         current = {**manifest, **(second_manifest or {})} if index == 1 else manifest

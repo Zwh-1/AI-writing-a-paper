@@ -10,9 +10,13 @@ from fastapi import HTTPException
 from . import db,security
 
 FORMAT='paper-knowledge-bundle-v3'
-EXCLUDE={'settings','schema_migrations','backups','format_profiles','collaboration_users','collaboration_sessions','project_members','collaboration_presence','collaboration_events','sync_operations','sync_conflicts','sync_record_conflicts','knowledge_transfer_receipts','studio_oauth'}
-SETTING_PREFIXES=('format:','template:','graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:','knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:','expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:')
+EXCLUDE={'settings','schema_migrations','backups','format_profiles','collaboration_users','collaboration_sessions','project_members','collaboration_presence','collaboration_events','sync_operations','sync_conflicts','sync_record_conflicts','knowledge_transfer_receipts','studio_oauth','mcp_auth_sessions','mcp_server_grants','mcp_server_requests','mcp_legacy_inputs'}
+SETTING_PREFIXES=('research_policy:','format:','template:','graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:','knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:','expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:')
 MAX_RAW=2_000_000_000
+
+
+def project_setting(key,pid):
+    return any(key==prefix+pid for prefix in (*SETTING_PREFIXES,'memory_policy:','context_archives:')) or key.startswith('writing_retrieval_receipt:'+pid+':')
 MAX_ZIP=1_200_000_000
 
 def encode(value):
@@ -67,6 +71,7 @@ def collect(connection,pid):
 def hashes_in(value):
     if isinstance(value,str):
         if re.fullmatch('[a-f0-9]{64}',value):yield value
+        elif re.fullmatch('user-invoice:[a-f0-9]{64}',value):yield value.removeprefix('user-invoice:')
         elif value[:1] in ('{','['):
             try:yield from hashes_in(json.loads(value))
             except (ValueError,TypeError):pass
@@ -98,7 +103,7 @@ def export(pid,task_id=None):
         tables,specs=collect(connection,pid);secret_check(tables)
         from .resource_registry import validate_relations
         validate_relations(pid,tables)
-        settings={prefix+pid:db.loads(r[0]) for prefix in SETTING_PREFIXES if (r:=connection.execute('SELECT value FROM settings WHERE key=?',(prefix+pid,)).fetchone())}
+        settings={r['key']:db.loads(r['value']) for r in connection.execute('SELECT key,value FROM settings') if project_setting(r['key'],pid)}
         sourceids={r['id'] for r in tables.get('sources',[])}
         supersessions=connection.execute("SELECT value FROM settings WHERE key='document_observation_supersessions'").fetchone()
         if supersessions:settings['document_observation_supersessions']={k:v for k,v in db.loads(supersessions[0],{}).items() if k in sourceids}
@@ -111,9 +116,27 @@ def export(pid,task_id=None):
                 if total>MAX_RAW:raise ValueError('完整知识包超过解压体积限制')
                 archive.writestr(entry,raw);manifest['files'][entry]=hashlib.sha256(raw).hexdigest();manifest['tables'][name]={'count':len(rows),'columns':specs[name]['columns']}
             needed={r['sha256'] for r in tables.get('files',[])}
+            needed.update(sha for sha in hashes_in(settings) if security.safe_object(sha).is_file())
             for table,rows in tables.items():
                 for sha in set(hashes_in(rows)):
                     if security.safe_object(sha).is_file():needed.add(sha)
+            # MCP attachments and checkpoints can reference blobs through a
+            # normalized JSON object instead of a direct table column.
+            pending=list(needed);visited=set()
+            while pending:
+                sha=pending.pop()
+                if sha in visited:continue
+                visited.add(sha)
+                if len(visited)>100000:raise ValueError('对象依赖规模超过知识包上限')
+                blob_path=security.safe_object(sha)
+                if not blob_path.is_file() or blob_path.stat().st_size>32*1024*1024:continue
+                with blob_path.open('rb') as stream:
+                    prefix=stream.read(1)
+                    if prefix not in (b'{',b'['):continue
+                    try:value=json.loads(prefix+stream.read())
+                    except (ValueError,UnicodeError):continue
+                nested={s for s in hashes_in(value) if security.safe_object(s).is_file()}-needed
+                needed.update(nested);pending.extend(nested)
             for sha in sorted(needed):
                 original=security.safe_object(sha)
                 if not original.is_file():raise ValueError('完整知识包缺少原始资源：'+sha)
@@ -176,7 +199,7 @@ def validate(raw):
                 tables[table]=rows
         if len(tables.get('projects',[]))!=1 or tables['projects'][0]['id']!=manifest['project_id']:raise ValueError('项目对象不完整')
         for key,value in manifest.get('settings',{}).items():
-            if key!='document_observation_supersessions' and not any(key==prefix+manifest['project_id'] for prefix in SETTING_PREFIXES):raise ValueError('知识包不能携带全局配置或密钥')
+            if key!='document_observation_supersessions' and not project_setting(key,manifest['project_id']):raise ValueError('知识包不能携带全局配置或密钥')
         for identity,resource in manifest.get('artifacts',{}).items():
             if identity not in {r['id'] for r in tables.get('knowledge_artifacts',[])}:raise ValueError('资源清单指向外部产物')
             if any(not entry.startswith('resources/'+identity+'/') or entry not in manifest['files'] for entry in resource.get('entries',[])):raise ValueError('产物资源路径或所属无效')
@@ -189,7 +212,7 @@ def preview(raw):
     manifest,tables=validate(raw);pid=manifest['project_id'];existing=db.one('SELECT id FROM projects WHERE id=?',(pid,))
     return {'format':FORMAT,'project_id':pid,'title':tables['projects'][0]['title'],'sha256':hashlib.sha256(raw).hexdigest(),'existing_project':bool(existing),
             'records':sum(len(rows) for rows in tables.values()),'tables':{name:len(rows) for name,rows in tables.items()},
-            'strategies':['isolated','fork'] if existing else ['restore','isolated','fork'],'originals_and_histories_included':True,
+            'strategies':(['isolated'] if existing else ['restore','isolated'])+([] if tables.get('deepagent_runs') else ['fork']),'originals_and_histories_included':True,
             'note':'已有项目不被覆盖；隔离恢复保留原始ID，新项目分支显式映射ID，历史人工记录保持导入身份。'}
 
 def restore(raw,body):
@@ -198,6 +221,8 @@ def restore(raw,body):
     if body.get('expected_sha256')!=digest:raise ValueError('请先预览并核对知识包哈希')
     mode=body.get('mode','isolated')
     if mode not in ('isolated','restore','fork'):raise ValueError('导入策略无效')
+    if mode=='fork' and any(tables.get(table) for table in ('ai_context_receipts','quality_experiments','provider_attempt_details','ai_task_execution','deepagent_runs')):
+        raise HTTPException(409,'该知识包包含绑定原项目和请求hash的执行证据，不能改写为新项目身份；请使用隔离恢复或原身份恢复。')
     pid=manifest['project_id']
     if mode=='restore' and db.one('SELECT id FROM projects WHERE id=?',(pid,)):raise HTTPException(409,'本机已有该项目，请使用隔离恢复或新项目分支')
     identity=db.uid();stage=DATA/'restored'/identity;stage.mkdir(parents=True,exist_ok=False)
@@ -224,13 +249,13 @@ def restore(raw,body):
             if target.execute('SELECT id FROM projects WHERE id=?',(detail['project_id'],)).fetchone():raise HTTPException(409,'目标项目已存在，原项目保持完整')
             for table,rows in imported.items():
                 for row in rows:
-                    if table in ('audit','task_events') and isinstance(row.get('id'),int):row={k:v for k,v in row.items() if k!='id'}
+                    if table in ('audit','task_events','rule_decisions','request_execution_events','ai_runtime_events') and isinstance(row.get('id'),int):row={k:v for k,v in row.items() if k!='id'}
                     columns=list(row);verb='INSERT OR REPLACE' if table=='project_change_clock' else 'INSERT'
                     target.execute(verb+' INTO "'+table+'"('+','.join('"'+c+'"' for c in columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[c] for c in columns))
             for r in connection.execute('SELECT key,value FROM settings'):
                 if r['key']=='document_observation_supersessions':
                     db.set_setting(r['key'],{**db.setting(r['key'],{}),**db.loads(r['value'],{})})
-                elif any(r['key']==prefix+detail['project_id'] for prefix in SETTING_PREFIXES):db.set_setting(r['key'],db.loads(r['value']))
+                elif project_setting(r['key'],detail['project_id']):db.set_setting(r['key'],db.loads(r['value']))
             db.set_setting('sharing:'+detail['project_id'],False)
             for sha in (stage/'objects').iterdir():
                 if sha.is_file():security.put_blob(sha.read_bytes())

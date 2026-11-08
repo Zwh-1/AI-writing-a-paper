@@ -586,6 +586,18 @@ def backup():
     try:
         if portable.execute("SELECT 1 FROM sqlite_master WHERE name='repository_bindings'").fetchone():
             portable.execute("UPDATE repository_bindings SET root_path_local='',egress_policy='local_only',scope_revision=scope_revision+1")
+        if portable.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_servers'").fetchone():
+            portable.execute("UPDATE mcp_servers SET state='disabled'")
+            portable.execute('UPDATE mcp_bindings SET enabled=0,revision=revision+1')
+            portable.execute('DELETE FROM mcp_auth_sessions')
+            if portable.execute("SELECT 1 FROM sqlite_master WHERE name='mcp_server_grants'").fetchone():
+                portable.execute('UPDATE mcp_server_grants SET revoked=1')
+                portable.execute("UPDATE mcp_provider_profiles SET config_json='{}',revision=revision+1")
+                portable.execute("UPDATE mcp_jobs SET state='outcome_unknown' WHERE state IN ('pending','running')")
+                portable.execute("UPDATE mcp_legacy_inputs SET state='session_closed' WHERE state IN ('pending','answered')")
+            portable.execute("UPDATE mcp_write_intents SET state='revoked' WHERE state IN ('pending','approved')")
+            portable.execute("UPDATE mcp_calls SET state='needs_review',cancel_requested=1 WHERE state IN ('prepared','reserved','sending','response_received','awaiting_input')")
+            portable.execute("UPDATE tasks SET status='incomplete',error='从备份恢复，外部操作需要重新核对' WHERE status IN ('queued','running') AND (kind LIKE 'mcp_%' OR id IN (SELECT task_id FROM mcp_calls))")
         portable.commit()
     finally:portable.close()
     entries={'workbench.sqlite3':tmp};entries.update({'objects/'+p.name:p for p in (DATA/'objects').iterdir() if p.is_file()})

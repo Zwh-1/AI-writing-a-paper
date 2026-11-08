@@ -175,7 +175,6 @@ def call(executor,task,system,user,manifest,images=None):
                 selected['max_output_tokens']=min(int(selected['max_output_tokens']),int(agent_cfg['max_output_tokens']))
         if images:selected.update(streaming=False,json_mode=False)
         if route=='gpt':selected.pop('thinking_enabled',None)
-        elif selected.get('thinking_enabled') is False:selected.pop('reasoning_effort',None)
         meta={**manifest,'provider_route':route,'request_options':options}
         if route=='gpt':meta.pop('provider_endpoint_id',None)
         if selected.get('provider_endpoint_id'):meta['provider_endpoint_id']=selected['provider_endpoint_id']

@@ -20,6 +20,9 @@ SCHEMA = 'runtime.build.v1'
 _LOADED = {}
 _GUARD = threading.RLock()
 CAPABILITIES = {
+    'deepagents_research_v1':'backend/app/deepagent_runtime/runner.py',
+    'mcp_host_v1':'backend/app/mcp_integration/client.py',
+    'mcp_self_hosted_readonly_v1':'backend/app/mcp_integration/server.py',
     'project_memory_v1':'backend/app/project_memory.py',
     'hierarchical_context_v1':'backend/app/writing_continuity.py',
     'progressive_skills_v1':'backend/app/skill_runtime.py',
@@ -42,6 +45,9 @@ CAPABILITIES = {
     'claim_window_verification_v2': 'backend/app/writing_quality_protocols.py',
     'restricted_revision_patch_v1': 'backend/app/writing_revision_patch.py',
     'read_only_receipt_lookup_v1': 'backend/app/request_receipts.py',
+    'paper_optimization_v2': 'backend/app/optimization.py',
+    'prepared_provider_request_v1': 'backend/app/provider_request.py',
+    'paired_quality_experiments_v1': 'backend/app/quality_experiments.py',
 }
 
 
@@ -57,7 +63,7 @@ def _digest(value):
 def _source_files(root):
     patterns = ('backend/**/*.py', 'backend/**/*.sql', 'frontend/src/**/*.ts', 'frontend/src/**/*.tsx',
                 'frontend/src/**/*.css', 'frontend/src/**/*.html', 'prompts/**/*.txt','skills/**/*.md','skills/**/*.json','skills/**/*.txt',
-                'scripts/*.py', 'scripts/*.mjs', 'scripts/*.ps1',
+                'services/deepagents_worker/*.py', 'deployment/*.in', 'scripts/*.py', 'scripts/*.mjs', 'scripts/*.ps1',
                 '.github/workflows/*.yml', 'deployment/**/*.py', 'deployment/**/*.spec',
                 'deployment/**/*.nsi', 'deployment/*.Dockerfile', 'deployment/*.txt')
     paths = {path for pattern in patterns for path in root.glob(pattern) if path.is_file()}

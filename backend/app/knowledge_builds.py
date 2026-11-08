@@ -82,21 +82,30 @@ def process(task,payload):
             def progress(done,total):tasks.event(task['id'],f"{item['name']}：{done}/{total} 原文单元",int(5+75*(index+done/max(1,total))/max(1,len(plan))))
             token=_BUILDING.set(_BUILDING.get()|{(pid,item['id'])})
             try:
-                if mode=='literal':
-                    # No remote requests occur in this scope. Recheck after closing it.
-                    with lineage.validation_scope():result=compiler.compile_file(task,item['id'],mode,progress,item['namespace'])
-                    with lineage.validation_scope():lineage.validate_refs(pid,[lineage.ref(pid,'assertion',cid) for cid in result['assertion_ids']])
-                elif payload.get('batch_extraction'):
-                    from .knowledge_batch_compiler import compile_file
-                    result=compile_file(task,item['id'],mode,progress,item['namespace'])
-                else:result=compiler.compile_file(task,item['id'],mode,progress,item['namespace'])
+                def compile_assigned():
+                    if mode=='literal':
+                        with lineage.validation_scope():output=compiler.compile_file(task,item['id'],mode,progress,item['namespace'])
+                        with lineage.validation_scope():lineage.validate_refs(pid,[lineage.ref(pid,'assertion',cid) for cid in output['assertion_ids']])
+                        return output
+                    if payload.get('batch_extraction'):
+                        from .knowledge_batch_compiler import compile_file
+                        return compile_file(task,item['id'],mode,progress,item['namespace'])
+                    return compiler.compile_file(task,item['id'],mode,progress,item['namespace'])
+                from .task_agents import call
+                result=call(task,key+':'+input_hash,item['name'],compile_assigned,agent_role='knowledge_agent',
+                    execution='local_worker' if mode=='literal' else 'domain_agent')
             finally:_BUILDING.reset(token)
             results.append(result)
             db.execute("UPDATE knowledge_build_items SET status='completed',result_json=?,error=NULL,updated_at=? WHERE id=?",(db.dumps(result),db.now(),iid))
+            from .task_scheduling import boundary
+            boundary(task,{'completed_build_item':iid})
         except (provider.ProviderError, __import__('app.summary_billing',fromlist=['BudgetExceeded']).BudgetExceeded):
             db.execute("UPDATE knowledge_build_items SET status='paused',updated_at=? WHERE id=?",(db.now(),iid));raise
         except InterruptedError:raise
         except Exception as error:
+            from .task_scheduling import WorkUnitYield
+            from .deepagent_runtime.contracts import ResearchStop
+            if isinstance(error,(WorkUnitYield,TimeoutError,ResearchStop)):raise
             message=security.redact(error);failures.append({'file_id':item['id'],'message':message})
             db.execute("UPDATE knowledge_build_items SET status='failed',error=?,updated_at=? WHERE id=?",(message,db.now(),iid))
     with lineage.validation_scope():

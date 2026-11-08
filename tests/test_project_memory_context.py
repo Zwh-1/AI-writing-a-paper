@@ -2,6 +2,7 @@ import pytest
 from fastapi import HTTPException
 from test_workbench import client,project,save,manual_package
 from test_writing_continuity import chapter
+from task_test_helpers import dispatch_claimed
 from app import db,security,tasks,documents
 from app import project_memory as memory
 from app.writing_continuity import collect
@@ -156,7 +157,7 @@ def test_chat_validates_only_loaded_history_but_rechecks_it_before_send(client,m
         captured.update(manifest)
         return {'text':db.dumps({'text':'已按实际载入消息回复。','citations':[]}),'run_id':'offline-history'}
     monkeypatch.setattr(tasks,'model_call',fake)
-    result=tasks.dispatch(task)
+    result=dispatch_claimed(task)
     assert result['message']['data']['text']=='已按实际载入消息回复。'
     assert old['id'] in captured['history_scope']['omitted_message_ids']
     assert old['id'] not in {row['id'] for row in captured['conversation_history']['messages']}

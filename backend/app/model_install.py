@@ -1,5 +1,5 @@
 """Download data-only ONNX models, verifying Git/LFS content hashes before activation."""
-import concurrent.futures,hashlib,json,os,urllib.parse
+import concurrent.futures,hashlib,json,os,urllib.parse,time,threading,uuid
 from pathlib import Path
 import httpx
 from .config import ROOT
@@ -9,24 +9,80 @@ SPECS={
  'BAAI/bge-reranker-base':('Xenova/bge-reranker-base','onnx/model_quantized.onnx','onnx/model.onnx'),
  'Xenova/ms-marco-MiniLM-L-6-v2':('Xenova/ms-marco-MiniLM-L-6-v2','onnx/model.onnx'),
 }
-def directory(model):return ROOT/'.runtime/models/local'/hashlib.sha256(model.encode()).hexdigest()[:20]
-def status(model):
-    folder=directory(model);p=folder/'verified-model.json'
+_VERIFIED={};_LOADED={};_VERIFY_LOCK=threading.RLock()
+
+def base_directory(model):return ROOT/'.runtime/models/local'/hashlib.sha256(model.encode()).hexdigest()[:20]
+
+def directory(model):
+    base=base_directory(model)
+    try:
+        active=json.loads((base/'active.json').read_text(encoding='utf-8'))['version']
+        if not isinstance(active,str) or not active.isalnum():raise ValueError('Invalid model version')
+        return base/'versions'/active
+    except (OSError,ValueError,KeyError):return base
+def status(model,force=False,cancel=None,_folder=None):
+    folder=_folder or directory(model);p=folder/'verified-model.json'
     try:manifest=json.loads(p.read_text(encoding='utf-8')) if p.is_file() else None
-    except ValueError:manifest=None
-    ready=bool(manifest and all((folder/name).is_file() for name in manifest.get('files',{})))
-    fingerprint=hashlib.sha256(json.dumps(manifest.get('files',{}),sort_keys=True).encode()).hexdigest()[:20] if manifest else None
-    return {'ready':ready,'model':model,'path':str(folder),'fingerprint':fingerprint,'manifest':manifest}
+    except (ValueError,OSError):manifest=None
+    artifacts=False;receipt=None;error=None
+    try:
+        if not isinstance(manifest,dict) or not isinstance(manifest.get('files'),dict) or not manifest['files']:raise ValueError('模型清单缺失或损坏')
+        signature=[]
+        for name,expected in sorted(manifest['files'].items()):
+            path=folder/name
+            if not path.resolve().is_relative_to(folder.resolve()) or not path.is_file():raise ValueError('模型文件缺失或路径无效：'+name)
+            stat=path.stat();signature.append((name,expected,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))
+            # Small metadata/tokenizer files are cheap to re-read and Windows may
+            # coalesce their modification timestamps during rapid replacement.
+            if stat.st_size<=1024*1024 and hashlib.sha256(path.read_bytes()).hexdigest()!=expected:raise ValueError('模型文件SHA-256不匹配：'+name)
+        artifacts=True;key=(str(folder),hashlib.sha256(p.read_bytes()).hexdigest(),tuple(signature))
+        with _VERIFY_LOCK:
+            receipt=None if force else _VERIFIED.get(key)
+            if receipt is None:
+                files={}
+                for name,expected,*metadata in signature:
+                    path=folder/name;hasher=hashlib.sha256()
+                    with path.open('rb') as stream:
+                        before=os.fstat(stream.fileno())
+                        for chunk in iter(lambda:stream.read(1024*1024),b''):
+                            if cancel and cancel():raise InterruptedError('模型校验已取消')
+                            hasher.update(chunk)
+                        after=os.fstat(stream.fileno())
+                    # Windows stat(path) and fstat(handle) can expose different
+                    # timestamp precision. Compare each API against itself.
+                    current=path.stat()
+                    if (before.st_size,before.st_mtime_ns,before.st_ctime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns,after.st_ino) or list(metadata)!=[current.st_size,current.st_mtime_ns,current.st_ctime_ns,current.st_ino]:raise ValueError('模型校验期间文件发生变化')
+                    if hasher.hexdigest()!=expected:raise ValueError('模型文件SHA-256不匹配：'+name)
+                    files[name]={'sha256':hasher.hexdigest(),'size':after.st_size,'mtime_ns':after.st_mtime_ns}
+                receipt={'schema_version':'disk.assets.v1','manifest_hash':key[1],'files':files,'verified_at':time.time(),'installation_version':folder.name}
+                # Fingerprint is content-based; mtime is only an invalidation signal.
+                receipt['fingerprint']=hashlib.sha256(json.dumps([key[1],manifest['files']],sort_keys=True).encode()).hexdigest()[:20]
+                for old in [k for k in _VERIFIED if k[0]==str(folder)]:_VERIFIED.pop(old,None)
+                _VERIFIED[key]=receipt
+                try:
+                    temporary=folder/('asset-receipt-'+uuid.uuid4().hex+'.tmp')
+                    temporary.write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8');os.replace(temporary,folder/'asset-receipt.json')
+                except OSError:pass
+    except (ValueError,OSError) as e:error=str(e)
+    return {'ready':receipt is not None,'model':model,'path':str(folder),'fingerprint':receipt['fingerprint'] if receipt else None,
+        'manifest':manifest,'manifest_present':manifest is not None,'artifacts_present':artifacts,'verified_on_disk':receipt is not None,'verification':receipt,'error':error,
+        'loaded_instances':_LOADED.get(model,[])}
 def download(model,endpoint='https://hf-mirror.com'):
     from filelock import FileLock
-    folder=directory(model);folder.mkdir(parents=True,exist_ok=True)
-    with FileLock(folder/'download.lock',timeout=1800):
-        return _download(model,endpoint)
+    base=base_directory(model);base.mkdir(parents=True,exist_ok=True)
+    with FileLock(base/'download.lock',timeout=1800):
+        version=uuid.uuid4().hex;folder=base/'versions'/version
+        manifest=_download(model,endpoint,folder)
+        if not status(model,force=True,_folder=folder)['ready']:raise ValueError('新模型版本磁盘校验失败，未激活')
+        temporary=base/'active.json.tmp';temporary.write_text(json.dumps({'version':version}),encoding='utf-8')
+        os.replace(temporary,base/'active.json')
+        status(model,force=True)
+        return manifest
 
-def _download(model,endpoint):
+def _download(model,endpoint,target_folder=None):
     if model not in SPECS:raise ValueError('当前下载器仅支持已登记的模型')
     if endpoint not in ('https://hf-mirror.com','https://huggingface.co'):raise ValueError('模型下载地址未登记')
-    spec=SPECS[model];repo,model_file=spec[:2];local_file=spec[2] if len(spec)>2 else model_file;folder=directory(model);folder.mkdir(parents=True,exist_ok=True)
+    spec=SPECS[model];repo,model_file=spec[:2];local_file=spec[2] if len(spec)>2 else model_file;folder=target_folder or directory(model);folder.mkdir(parents=True,exist_ok=True)
     cached=ROOT/'.runtime/neural-model-info-mirror.json'
     saved=json.loads(cached.read_text(encoding='utf-8')) if cached.exists() else {}
     if saved.get('id')==repo and saved.get('sha'):info=saved

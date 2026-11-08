@@ -111,7 +111,9 @@ def semantic_key(task, system, context, versions, stage, index):
 
 
 def wire_key(task, system, user, manifest, cfg, credential_hash, images=None, wire_request_hash=None):
+    from .optimization import for_task
     return digest({'schema': 'ai-wire.v2', 'database': namespace(), 'project': task['project_id'],
+        'constructor':'provider.request.v1','optimization':for_task(task),'response_schema':cfg.get('response_schema'),
         'task': task['id'], 'stage': manifest.get('writing_stage', manifest.get('stage')),
         'index': manifest.get('writing_unit_index'), 'layout': manifest.get('prompt_layout_version', 'legacy'),
         'endpoint': {key: cfg.get(key) for key in ('base_url', 'protocol', 'model', 'provider_endpoint_id')},

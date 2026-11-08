@@ -23,7 +23,7 @@ DEV_DISTRIBUTIONS = {'pytest', 'pluggy', 'iniconfig'}
 TYPESCRIPT_FILES = {'package.json', 'LICENSE.txt', 'ThirdPartyNoticeText.txt', 'lib/typescript.js'}
 PLAYWRIGHT_API_FILES = {'index.js', 'index.mjs', 'package.json', 'LICENSE', 'NOTICE', 'ThirdPartyNotices.txt'}
 RUNTIME_ASSETS = {'frontend/src/collaboration.html': 'frontend/collaboration.html'}
-SCRIPTS = ('scripts/capture-system.cjs', 'scripts/office-render.ps1', 'scripts/prepare_browser.py',
+SCRIPTS = ('scripts/verify_deepagents_portable.py', 'scripts/langchain_release_smoke.py', 'scripts/mcp-browser-provider.cjs', 'scripts/mcp_package_probe.py', 'scripts/mcp_api_package_probe.py', 'scripts/capture-system.cjs', 'scripts/office-render.ps1', 'scripts/prepare_browser.py',
            'scripts/writing-agent/parse-typescript.mjs', 'scripts/install_portable_component.py', 'scripts/portable-start.ps1',
            'scripts/graphrag_worker.py', 'scripts/initialize_graph_wiki.py','scripts/knowledge_transfer_worker.py','scripts/knowledge_load_acceptance.py')
 GUIDES = ('README.md', 'docs/便携版体积与可选组件.md', 'docs/单文件便携版使用说明.md', 'docs/从源码运行.md',
@@ -45,10 +45,26 @@ GUIDES=(*GUIDES,'docs/1.1.0完整整合便携版使用说明.md',
         'docs/模块一致性全面审查与优化_2026-11-08.md',
         'docs/上下文记忆与官方规范优化实施验收_2026-11-08.md',
         'docs/官方规范方案补齐与逐项验收_2026-11-08.md')
+GUIDES=(*GUIDES,'docs/MCP自托管使用与实施记录_2026-11-08.md','docs/MCP实施与验收规范_V1.0_2026-11-08.md')
+GUIDES=(*GUIDES,'docs/MCP免费版实现与验收说明_2026-11-08.md','docs/mcp/free-provider-matrix.v1.json',
+        'docs/mcp/free-implementation-record.v1.json',
+        'deployment/mcp.Caddyfile','deployment/mcp-r.Dockerfile')
+GUIDES=(*GUIDES,'docs/MCP_API接入与订阅边界_2026-11-08.md','docs/mcp/api-implementation-record.v1.json')
+GUIDES=(*GUIDES,'docs/LangChain十七项优化统一实施方案_V2.0_2026-11-08.md','docs/LangChain十七项优化实施与验收记录_2026-11-08.md')
+GUIDES=(*GUIDES,'docs/DeepAgents实施与验收记录_2026-11-08.md')
+GUIDES=(*GUIDES,'docs/1.1.1完整整合便携版使用说明.md',
+        'docs/DeepAgent十八项优化完成与验收记录_2026-11-08.md',
+        'docs/子智能体管理与接入专项修复验收_2026-11-08.md',
+        'docs/Agent协作共享与主子沟通优化_2026-11-08.md',
+        'docs/统一调查入口融合与验收_2026-11-08.md')
 
 
-def _walk(folder, allow_modules=False):
+def _walk(folder, allow_modules=False, preserve_tests=False):
     excluded = EXCLUDED - {'node_modules'} if allow_modules else EXCLUDED
+    if preserve_tests:
+        # The isolated SDK's signed file inventory includes vendor test modules.
+        # Retain those bytes so relocated dependency verification remains valid.
+        excluded = excluded - {'tests', 'test'}
     for path in sorted(folder.rglob('*')):
         relative = path.relative_to(folder)
         if path.is_file() and not any(p in excluded for p in relative.parts) and path.suffix not in SUFFIXES:
@@ -103,7 +119,18 @@ def _browser_files(root):
 
 
 def _model_files(root):
-    manifests = sorted((root / '.runtime/models/local').glob('*/verified-model.json'))
+    manifests=[]
+    for base in sorted((root / '.runtime/models/local').glob('*')):
+        if not base.is_dir():continue
+        active=base/'active.json'
+        if active.is_file():
+            version=json.loads(active.read_text(encoding='utf-8')).get('version')
+            if not isinstance(version,str) or not version.isalnum():raise RuntimeError('Invalid active model version')
+            manifest=base/'versions'/version/'verified-model.json'
+            if not manifest.is_file():raise RuntimeError('Active model manifest missing')
+            yield active
+        else:manifest=base/'verified-model.json'
+        if manifest.is_file():manifests.append(manifest)
     if not manifests:
         raise RuntimeError('No verified local model is installed; download/verify models before making the offline component')
     for manifest in manifests:
@@ -132,11 +159,13 @@ def selected_files(profile='full', root=None):
     if profile in ('browser', 'models','graphrag'):
         yield from (_browser_files(root) if profile == 'browser' else _model_files(root) if profile=='models' else _walk(root/'.runtime/graphrag-deps'))
         return
-    for name in ('backend', 'frontend/dist', 'prompts', 'skills', '.runtime/python', '.runtime/python-deps',
+    for name in ('backend', 'services/deepagents_worker', '.runtime/deepagents-deps', 'frontend/dist', 'prompts', 'skills', '.runtime/python', '.runtime/python-deps',
                  '.runtime/advanced-deps', '.runtime/browser', '.runtime/writing-agent/typescript'):
         overridden = _overridden_base_entries(root) if name == '.runtime/python-deps' else set()
-        for path in _walk(root / name, allow_modules=name == '.runtime/browser'):
+        for path in _walk(root / name, allow_modules=name == '.runtime/browser',
+                          preserve_tests=name == '.runtime/deepagents-deps'):
             relative = path.relative_to(root / name)
+            if name=='.runtime/deepagents-deps' and path.suffix in ('.pyi','.map'):continue
             if relative.parts[0] in overridden:
                 continue
             if name in ('.runtime/python-deps', '.runtime/advanced-deps') and relative.parts[0] in ('bin', 'Scripts', 'share'):
@@ -158,7 +187,7 @@ def selected_files(profile='full', root=None):
                  'scripts/yantai-data.mjs','scripts/yantai_data_offline.py','scripts/yantai_query_projection.py','deployment/execution.Dockerfile',
                  '准备截图浏览器.ps1', '准备隔离执行环境.ps1', 'frontend/package.json',
                  'requirements.lock.txt', 'requirements-advanced.lock.txt','requirements-graphrag.lock.txt',
-                 'requirements-ai.lock.txt','scripts/audit_ai_runtime.py','docs/AI系统优化实施与验收_2026-11-07.md',
+                 'requirements-ai.lock.txt','deployment/requirements-deepagents.lock.txt','deployment/requirements.deepagents.in','.runtime/deepagents-manifest.json','scripts/install_deepagents.py','scripts/audit_ai_runtime.py','docs/AI系统优化实施与验收_2026-11-07.md',
                  *SCRIPTS, *GUIDES, *RUNTIME_ASSETS):
         path = root / name
         if path.is_file():
@@ -220,6 +249,11 @@ def plan(profile='full', root=None):
                     '.runtime/browser/node_modules/playwright/index.js', '.runtime/browser/node_modules/playwright-core/cli.js',
                     '.runtime/writing-agent/typescript/lib/typescript.js', 'scripts/install_portable_component.py',
                     '启动论文工作台.ps1', '安装便携组件.ps1', 'frontend/collaboration.html')
+        required += ('backend/app/mcp_integration/client.py', 'backend/app/mcp_integration/server.py',
+                     '.runtime/python-deps/mcp/__init__.py', '.runtime/python-deps/mcp_types/__init__.py',
+                     '.runtime/python-deps/win32/win32api.pyd', '.runtime/python-deps/pywin32_system32/pywintypes312.dll')
+        required += ('services/deepagents_worker/main.py','backend/app/deepagent_runtime/runner.py','.runtime/deepagents-manifest.json',
+                     'deployment/requirements-deepagents.lock.txt','.runtime/deepagents-deps/deepagents-0.7.34.dist-info/METADATA')
         names = {archive_name(p, root) for p in paths}
         if profile in ('full', 'offline', 'integrated'):
             required += ('.runtime/powershell/pwsh.exe', '.runtime/powershell/LICENSE.txt',
@@ -330,15 +364,22 @@ def main():
     parser.add_argument('--profile', choices=(*PROFILES, 'all'), default='integrated', help='Default: one ZIP containing the application, GraphRAG, models, browser and PowerShell. Legacy smaller profiles remain explicit options.')
     parser.add_argument('--audit', action='store_true', help='Report selected files and raw size without writing a ZIP')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--report', type=Path, help='Save the single-profile result as JSON')
     parser.add_argument('--max-mb', type=float, help='Reject packages at or above this decimal MB limit (default full: 500 MB)')
     args = parser.parse_args()
     if args.profile == 'all' and args.output:
         parser.error('--output requires one profile')
+    if args.profile == 'all' and args.report:
+        parser.error('--report requires one profile')
     if args.max_mb is not None and (not 0 < args.max_mb < float('inf')):
         parser.error('--max-mb must be a positive finite number')
     for profile in ('portable', 'browser', 'models') if args.profile == 'all' else (args.profile,):
-        print(json.dumps(build(profile, output=args.output, audit=args.audit,
-                               max_bytes=int(args.max_mb * 1_000_000) if args.max_mb is not None else None), ensure_ascii=False, indent=2), flush=True)
+        result=build(profile, output=args.output, audit=args.audit,
+                     max_bytes=int(args.max_mb * 1_000_000) if args.max_mb is not None else None)
+        if args.report:
+            args.report.parent.mkdir(parents=True,exist_ok=True)
+            args.report.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+        print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
 
 
 if __name__ == '__main__':

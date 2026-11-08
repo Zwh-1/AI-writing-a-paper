@@ -109,7 +109,8 @@ def validate_policy(value,catalogue):
 
 
 def snapshot(pid):
-    catalogue=discover();settings=policy(pid)
+    from .mcp_integration.domain_adoption import skills as mcp_skills
+    catalogue=[*discover(),*mcp_skills(pid)];settings=policy(pid)
     validate_policy(settings,catalogue)
     from .academic_standards import profile
     selected=profile(pid)
@@ -227,7 +228,8 @@ def get_skills(pid):
 
 @router.put('/projects/{pid}/skills/policy')
 def put_policy(pid,body:dict):
-    settings={**policy(pid),**body};catalogue=discover()
+    from .mcp_integration.domain_adoption import skills as mcp_skills
+    settings={**policy(pid),**body};catalogue=[*discover(),*mcp_skills(pid)]
     validate_policy(settings,catalogue)
     db.set_setting('skills:'+pid,settings);db.audit(pid,'skill_policy_saved',settings)
     return get_skills(pid)

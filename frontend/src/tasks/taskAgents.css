@@ -1,0 +1,10 @@
+.task-agent-panel { margin: 16px 0; padding: 12px; border: 1px solid var(--line, #dce3e7); border-radius: 10px; min-width: 0; }
+.task-agent-panel summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.task-agent-panel summary span { margin-inline-start: 12px; font-size: 12px; font-weight: 400; }
+.task-agent-panel ol { list-style: none; padding: 0; margin: 12px 0 0; max-height: 340px; overflow: auto; }
+.task-agent-panel li { padding: 8px 0; border-top: 1px solid var(--line, #dce3e7); overflow-wrap: anywhere; }
+.task-agent-panel li > div { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.task-agent-panel li span { margin-inline-start: auto; font-size: 12px; }
+.task-agent-panel small { color: var(--muted, #596773); }
+.task-agent-panel p { margin: 4px 0 0; font-size: 13px; }
+.task-agent-active { color: var(--accent, #25634f); font-weight: 600; }

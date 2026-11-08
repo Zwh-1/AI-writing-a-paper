@@ -234,7 +234,8 @@ def test_comparison_is_read_only_and_has_no_invented_semantic_score(client,live_
 
 def test_runtime_migration_is_repeatable(live_task):
     db.init();db.init()
-    assert db.one('PRAGMA user_version')['user_version']==19
+    from app.writing_agent.migrations import CURRENT
+    assert db.one('PRAGMA user_version')['user_version']==CURRENT
     assert db.one("SELECT checksum FROM schema_migrations WHERE number=19")
 
 

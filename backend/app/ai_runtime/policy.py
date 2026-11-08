@@ -6,8 +6,8 @@ import sqlite3
 from fastapi import HTTPException
 from .. import db
 
-VERSION = 'ai.runtime.v1'
-GRAPH = 'chapter.graph.v3'
+VERSION = 'ai.runtime.v3'
+GRAPH = 'chapter.graph.v4'
 QUALITY = 'evidence.obligations.v1'
 WRITING_KINDS=frozenset({'write','write_paper','agent_step'})
 DEFAULTS = {'new_task_engine': 'langgraph_v1', 'new_task_quality': QUALITY,
@@ -47,11 +47,20 @@ def new_protocol(project_id=None):
     current=settings()
     result={'version':VERSION,'engine':current['new_task_engine'],'quality':current['new_task_quality'],
             'graph_version':GRAPH,'max_parallel_checks':current['max_parallel_checks'],
-            'writing_flow_policy':None,'skills':None,'memory':None}
+            'writing_flow_policy':None,'skills':None,'memory':None,'mcp':None,'deepagents':None}
+    from ..optimization import selected
+    result['optimization']=selected()
+    from ..task_agents import POLICY as task_agents_policy
+    result['task_agents']=deepcopy(task_agents_policy)
     if project_id is not None:
+        from ..deepagent_runtime.policy import settings as research_settings
+        result['deepagents']=research_settings(project_id)
         inherited=_INHERITED.get()
         if inherited and inherited[0]==project_id:
             result.update(deepcopy(inherited[1]))
+            if 'deepagents' not in inherited[1]:result.pop('deepagents',None)
+            if 'optimization' not in inherited[1]:result.pop('optimization',None)
+            if 'task_agents' not in inherited[1]:result.pop('task_agents',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited[1].get(name))
             return result
         from ..task_transitions import active_owner
@@ -60,6 +69,9 @@ def new_protocol(project_id=None):
             parent=db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],))
             inherited=frozen(parent)
             result.update(deepcopy(inherited))
+            if 'deepagents' not in inherited:result.pop('deepagents',None)
+            if 'optimization' not in inherited:result.pop('optimization',None)
+            if 'task_agents' not in inherited:result.pop('task_agents',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited.get(name))
             return result
         from ..writing_flow import settings as writing_settings
@@ -68,6 +80,8 @@ def new_protocol(project_id=None):
         result['skills']=skill_snapshot(project_id)
         from ..project_memory import snapshot as memory_snapshot
         result['memory']=memory_snapshot(project_id)
+        from ..mcp_integration.registry import snapshot as mcp_snapshot
+        result['mcp']=mcp_snapshot(project_id)
     return result
 
 
@@ -76,8 +90,11 @@ def freeze(kind, body, project_id=None):
     supplied = result.get('ai_runtime')
     if supplied is not None and not isinstance(supplied, dict):
         raise HTTPException(422, 'AI运行协议必须为对象')
-    if kind not in WRITING_KINDS and supplied is None:return result
+    if kind not in WRITING_KINDS|{'deep_research'} and supplied is None and result.get('research_depth') is None:return result
     frozen = new_protocol(project_id)
+    if result.get('research_depth') is not None:
+        if result['research_depth'] not in ('standard','deep','auto'):raise HTTPException(422,'研究深度无效')
+        frozen['deepagents']={**frozen['deepagents'],'depth':result['research_depth']}
     if supplied:
         if set(supplied) - set(frozen):
             raise HTTPException(422, 'AI运行协议包含未知字段')
@@ -85,9 +102,19 @@ def freeze(kind, body, project_id=None):
             raise HTTPException(422,'技能快照只能由服务端生成')
         if 'memory' in supplied and supplied['memory']!=frozen['memory']:
             raise HTTPException(422,'记忆快照只能由服务端生成')
+        if 'mcp' in supplied and supplied['mcp']!=frozen['mcp']:
+            raise HTTPException(422,'MCP快照只能由服务端生成')
+        if 'optimization' in supplied and supplied['optimization']!=frozen.get('optimization'):
+            raise HTTPException(422,'优化快照只能由服务端生成')
+        if 'deepagents' in supplied and supplied['deepagents']!=frozen.get('deepagents'):
+            raise HTTPException(422,'研究策略快照只能由服务端生成')
+        if 'task_agents' in supplied and supplied['task_agents']!=frozen.get('task_agents'):
+            raise HTTPException(422,'长任务子智能体策略只能由服务端生成')
         frozen.update(supplied)
+        if frozen.get('version')=='ai.runtime.v1':frozen.pop('optimization',None)
+        if frozen.get('version') in ('ai.runtime.v1','ai.runtime.v2'):frozen.pop('deepagents',None)
     validate(frozen)
-    if kind in WRITING_KINDS or supplied is not None:
+    if kind in WRITING_KINDS|{'deep_research'} or supplied is not None or result.get('research_depth') is not None:
         result['ai_runtime'] = frozen
     return result
 
@@ -103,7 +130,7 @@ def bind_task(task_id,kind,body):
 
 
 def validate(value):
-    if value.get('version') != VERSION or value.get('graph_version') not in ('chapter.graph.v1','chapter.graph.v2',GRAPH):
+    if value.get('version') not in ('ai.runtime.v1','ai.runtime.v2',VERSION) or value.get('graph_version') not in ('chapter.graph.v1','chapter.graph.v2','chapter.graph.v3',GRAPH):
         raise HTTPException(422, '未知的AI运行或工作流版本')
     if value.get('engine') not in ('legacy', 'langgraph_v1'):
         raise HTTPException(422, '未知的AI执行引擎')
@@ -111,6 +138,15 @@ def validate(value):
         raise HTTPException(422, '未知的AI质量协议')
     if type(value.get('max_parallel_checks')) is not int or not 1 <= value['max_parallel_checks'] <= 3:
         raise HTTPException(422, '并行检查数须为1至3')
+    if value.get('optimization') is not None:
+        from ..optimization import validate as validate_optimization
+        validate_optimization(value['optimization'])
+    if value.get('deepagents') is not None:
+        from ..deepagent_runtime.policy import validate as validate_research
+        validate_research(value['deepagents'])
+    if value.get('task_agents') is not None:
+        from ..task_agents import validate as validate_task_agents
+        validate_task_agents(value['task_agents'])
     if value.get('writing_flow_policy') is not None:
         from ..writing_flow import validate_settings
         validate_settings(value['writing_flow_policy'], complete=True)

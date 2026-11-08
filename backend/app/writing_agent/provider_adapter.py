@@ -9,20 +9,10 @@ JSON_REPAIR_NOTE=' 若request_parameters指定结构修复，仅根据同一批�
 def transport(system,user,cfg,images=None):
     from ..official_api_policy import assert_allowed
     assert_allowed(cfg)
-    frame=json.loads(user);history=frame.get('messages',[]);tools=frame.get('tools',[]);protocol=cfg['protocol'];limit=int(cfg['max_output_tokens'])
-    if images:raise ValueError('代码调查接口不接收隐式图像载荷')
-    if protocol=='responses':
-        path='/v1/responses';body={'model':cfg['model'],'instructions':system,'input':frame.get('items') or history,'max_output_tokens':limit,'store':False}
-        if tools:body['tools']=[{'type':'function',**x['function']} for x in tools]
-        if cfg.get('reasoning_effort'):body['reasoning']={'effort':cfg['reasoning_effort']}
-    else:
-        path='/v1/chat/completions';output_key='max_completion_tokens' if re.search(r'(?:^|/)gpt-(?:[5-9]|[1-9][0-9])',cfg['model'],re.I) else 'max_tokens'
-        body={'model':cfg['model'],'messages':[{'role':'system','content':system},*history],output_key:limit,'stream':False}
-        if tools:body['tools']=tools
-        elif cfg.get('json_mode'):body['response_format']={'type':'json_object'}
-        if 'thinking_enabled' in cfg:body['thinking']={'type':'enabled' if cfg['thinking_enabled'] else 'disabled'}
-        if cfg.get('reasoning_effort') and cfg.get('thinking_enabled',True):body['reasoning_effort']=cfg['reasoning_effort']
-    with provider.client(cfg) as client:
+    from ..provider_request import prepare,prepared_scope
+    prepared=prepare(system,user,{**cfg,'agent_transport':True},images,key=(provider._REQUEST.get() or {}).get('key'))
+    protocol=cfg['protocol'];path=prepared.path;body=prepared.body
+    with prepared_scope(prepared),provider.client(cfg) as client:
         try:r=client.post(provider.endpoint(cfg['base_url'],path),headers=provider.headers(protocol),json=body)
         except (httpx.ConnectError,httpx.ConnectTimeout) as e:
             failure=provider.ProviderError('连接尚未建立，模型HTTP请求未发送：'+type(e).__name__,unknown=False)
@@ -59,6 +49,9 @@ def call(task,profile,system,payload,manifest,tools=None,messages=None,items=Non
         'annotation_batch','coherence_expansion_round','paper_chunk_index','writing_unit_index','structured_json_attempt')}
     position.update(message_turn=len(messages) if messages is not None else 0,
                     item_turn=len(items) if items is not None else 0)
+    if manifest.get('deepagent_operation_id'):
+        slot={'section_id':manifest['research_run_id']}
+        position={'deepagent_operation_id':manifest['deepagent_operation_id']}
     metadata={**manifest,'agent_slot_key':ai_request_cache.slot_key(task,slot,'agent:'+stage,position),
               'agent_stage_key':ai_request_cache.slot_key(task,slot,'agent:'+stage,0)}
     timeout=float(provider.config().get('timeout_seconds',600))+15
@@ -76,6 +69,7 @@ def call(task,profile,system,payload,manifest,tools=None,messages=None,items=Non
 
 def prepare_system(task,system,payload,manifest):
     """Apply guidance before retrieval budgets the payload against the prompt."""
+    if manifest.get('deepagent_prepared'):return system,manifest
     from ..writing_continuity import POLICY
     if payload.get('continuity',{}).get('version')=='paper_continuity.v3.hierarchical':
         system=system.replace(POLICY,payload['continuity']['policy'])
@@ -91,6 +85,7 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
     from .profiles import for_session,record_capability
     from ..tasks import model_call
     p,cfg,key=for_session(task['project_id'],profile['id']);cfg['agent_transport']=True
+    if manifest.get('response_contract')=='chat_envelope.v1':cfg['json_mode']=False
     if manifest.get('writing_step_id') and manifest.get('lease_epoch') is not None:
         from .coordinator import assert_lease
         assert_lease(manifest['writing_step_id'],manifest['lease_epoch'])
@@ -151,6 +146,15 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
             saved['run_id']=old['id']
             return finish_structured(task,profile,system,payload,manifest,saved,aliases,tools,messages,items,frame_hash)
         if old['status'] in ('pending','sent','outcome_unknown','completed_invalid'):raise provider.ProviderError('此检查点的远端结果未知，不自动重复请求',unknown=True)
+    # Cache/ledger replay above incurs no new charge. Reserve only for a new send.
+    if manifest.get('research_run_id'):
+        from ..deepagent_runtime import journal as research_journal,model_bridge
+        research=db.one('SELECT * FROM deepagent_runs WHERE id=? AND project_id=?',(manifest['research_run_id'],task['project_id']))
+        if not research:fail('NOT_FOUND','研究预算域不存在',404)
+        from ..summary_billing import request_reservation
+        reservation,_=request_reservation(cfg,system,db.dumps(frame))
+        model_bridge.check_budget(task,research,research_journal.read(research['policy_blob']),reservation)
+        cfg['timeout_seconds']=min(float(cfg.get('timeout_seconds',600)),max(0.1,float(manifest.get('research_remaining_seconds',600))))
     session_id=manifest.get('writing_session_id')
     if session_id:
         session=db.one('SELECT policy_json FROM writing_sessions WHERE id=?',(session_id,))
@@ -272,6 +276,7 @@ def record_reasoning_observation(pid,profile_id,cfg,result):
 
 def finish_structured(task,profile,system,payload,manifest,envelope,aliases,tools,messages,items,frame_hash=None):
     """At most five complete JSON attempts; never retries unknown sends."""
+    if manifest.get('response_contract')=='chat_envelope.v1':return envelope
     from .identifiers import decode,repair_identifier_keys,STAGES
     structured=not tools and (manifest.get('stage') in STAGES|{'investigate','diagnostic_model_review'} or manifest.get('diagnostic_run_id'))
     if not structured or envelope.get('tool_calls'):return envelope

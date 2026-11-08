@@ -21,7 +21,17 @@ def test_arguments(arguments):
 
 if __name__=='__main__':
     mode=sys.argv[1] if len(sys.argv)>1 else 'server'
-    if mode=='server':
+    if mode=='mcp-server':
+        from app.mcp_integration.server import run
+        import argparse
+        cli=argparse.ArgumentParser(description='Project-scoped MCP stdio server')
+        cli.add_argument('project_id');cli.add_argument('--free-suite',action='store_true');cli.add_argument('--grant-id')
+        options=cli.parse_args(sys.argv[2:])
+        run(options.project_id,free_suite=options.free_suite,grant_id=options.grant_id)
+    elif mode=='mcp-http':
+        from app.mcp_integration.server import run_http
+        run_http(sys.argv[2:])
+    elif mode=='server':
         import uvicorn
         from app.config import HOST,PORT
         uvicorn.run('app.main:app',host=HOST,port=PORT,log_level='warning',access_log=False)

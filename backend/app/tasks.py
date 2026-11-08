@@ -54,6 +54,8 @@ def enqueue(pid,kind,payload,key=None):
             if not owner or owner['project_id']!=pid:
                 raise HTTPException(409,'执行器正在排空任务，暂不接受新任务；已有检查点和未知请求保持不变')
         tid=db.uid();stamp=db.now()
+        from .investigations import freeze_payload as freeze_investigation
+        payload=freeze_investigation(pid,kind,payload)
         from .ai_cache_policy import freeze_payload
         payload=freeze_payload(kind,payload)
         from .ai_runtime.policy import freeze as freeze_ai_runtime
@@ -61,6 +63,16 @@ def enqueue(pid,kind,payload,key=None):
         c.execute('INSERT INTO tasks(id,project_id,kind,payload,idempotency_key,input_hash,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(tid,pid,kind,db.dumps(payload),key,digest,stamp,stamp))
         from .ai_runtime.policy import bind_task
         bind_task(tid,kind,payload)
+        from .task_scheduling import initialize
+        initialize(db.one('SELECT * FROM tasks WHERE id=?',(tid,)))
+        if kind=='studio' and payload.get('action')=='chat' and payload.get('conversation_id'):
+            from .conversation_history import freeze as freeze_history
+            freeze_history(db.one('SELECT * FROM tasks WHERE id=?',(tid,)),payload['conversation_id'])
+            from .optimization import enabled
+            from .deepagent_runtime.policy import enabled as deep_enabled
+            if enabled('reading',db.one('SELECT * FROM tasks WHERE id=?',(tid,))) or deep_enabled(db.one('SELECT * FROM tasks WHERE id=?',(tid,))):
+                from .reading_context import freeze as freeze_reading
+                freeze_reading(db.one('SELECT * FROM tasks WHERE id=?',(tid,)),payload)
     return db.one('SELECT * FROM tasks WHERE id=?',(tid,))
 def writing_preflight(pid,payload):
     p=require_project(pid);s=require_section(payload['section_id'])
@@ -88,6 +100,8 @@ def writing_preflight(pid,payload):
     return p,s
 
 def model_call(task,system,user,manifest,images=None):
+    from .investigations import frozen as investigation_input, validate as validate_investigation
+    validate_investigation(task.get('project_id'),investigation_input(task))
     from .ai_runtime.gateway import invoke
     return invoke(task,system,user,manifest,images,_routed_model_call)
 
@@ -104,7 +118,7 @@ def _routed_model_call(task,system,user,manifest,images=None):
                 index=manifest.get('writing_unit_index',0))
             user=db.dumps(context);manifest={**manifest,**metadata}
     from .request_execution import logical_scope
-    with provider.attempt_budget(5),logical_scope():
+    with provider.attempt_budget(5),logical_scope(task,system,user):
         return call(_model_call,task,system,user,manifest,images)
 
 @provider.frozen_request
@@ -118,6 +132,11 @@ def _model_call(task,system,user,manifest,images=None):
 
 @db.read_session()
 def _validate_model_source_inputs(pid,manifest):
+    if manifest.get('agent_collaboration_receipt_id'):
+        from .context_receipts import load as load_receipt
+        from .resource_refs import validate as validate_shared_refs
+        _,shared_context=load_receipt(pid,manifest['agent_collaboration_receipt_id'])
+        validate_shared_refs(pid,shared_context.get('source_refs',[]),remote=True)
     if manifest.get('assistant_agent_snapshot'):
         from .assistant_service import validate_agent_snapshot
         validate_agent_snapshot(pid,manifest['assistant_agent_snapshot'])
@@ -173,6 +192,8 @@ def _validate_model_source_inputs(pid,manifest):
 
 @db.read_session()
 def _validate_model_presend(task,manifest):
+    from .mcp_integration.executor import authorized_result as mcp_result
+    for call_id in manifest.get('mcp_call_ids',[]):mcp_result(task['project_id'],call_id)
     from .ai_runtime.context_experiments import guard as experiment_guard
     experiment_guard(task)
     from .knowledge_units import cache_inputs
@@ -211,6 +232,12 @@ def _validate_model_presend(task,manifest):
 
 
 def _metered_model_call(task,system,user,manifest,images=None):
+    from .assistant_actions import before_response,record_response,cached_response
+    cached=cached_response(task,system,user,images)
+    if cached is not None:return cached
+    before_response()
+    from .ai_contracts import digest as action_digest
+    manifest={**manifest,'action_request_hash':action_digest([system,user,images])}
     from .model_routing import _check_cancelled
     _check_cancelled(task)
     cfg=provider.config();p=require_project(task['project_id']);
@@ -224,7 +251,7 @@ def _metered_model_call(task,system,user,manifest,images=None):
     from .expense_evidence import preflight
     from .budget_usage import charge,charge_tasks
     _validate_model_source_inputs(p['id'],manifest)
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     from .summary_billing import request_reservation
     if token_upper_bound(system,user)+int(cfg.get('max_output_tokens',8192))>int(cfg.get('context_limit',100000)):raise ValueError('上下文超过本次接口快照的预算，强制规则未被丢弃')
     rid=db.uid();reservation,cost_evidence=request_reservation(cfg,system,user)
@@ -313,8 +340,8 @@ def _metered_model_call(task,system,user,manifest,images=None):
         request_started=True
         from . import deepseek_pool
         pool_cfg=deepseek_pool.config()
-        use_streaming=cfg.get('streaming')
-        if not cfg.get('provider_endpoint_id') and 'streaming' not in (provider._REQUEST.get() or {}).get('request_options',{}) and pool_cfg['endpoints'] and pool_cfg['strategy'].get('mode')!='manual' and (provider._REQUEST.get() or {}).get('route') in (None,'deepseek'):
+        use_streaming=cfg.get('streaming') and not cfg.get('agent_transport') and not images
+        if not cfg.get('agent_transport') and not images and not cfg.get('provider_endpoint_id') and 'streaming' not in (provider._REQUEST.get() or {}).get('request_options',{}) and pool_cfg['endpoints'] and pool_cfg['strategy'].get('mode')!='manual' and (provider._REQUEST.get() or {}).get('route') in (None,'deepseek'):
             active=deepseek_pool.active_endpoint()
             if active is not None:
                 use_streaming=bool(active.get('streaming',False))
@@ -353,12 +380,26 @@ def _metered_model_call(task,system,user,manifest,images=None):
              'response_evidence':result.get('response_evidence',{}),'wire_request_hash':result['request_hash'],
              'output_blob':put_blob(result['text'].encode())}),rid))
         result['run_id']=rid
+        from .token_measurement import record_result
+        try:record_result(task,rid,result)
+        except Exception as observation_error:
+            try:db.audit(task['project_id'],'token_calibration_incomplete',{'run_id':rid,'error':redact(observation_error)})
+            except Exception:pass
+        record_response(rid,result,system,user,images)
         return result
     except Exception as e:
+        # A checkpoint/observation failure after durable response persistence
+        # cannot erase a completed, potentially charged remote execution.
+        persisted=db.one('SELECT status FROM generation_runs WHERE id=?',(rid,))
+        if persisted and persisted['status'] in ('completed','completed_invalid'):raise
+        from .task_scheduling import WorkUnitYield
+        if isinstance(e,WorkUnitYield):
+            db.execute("UPDATE generation_runs SET status='rejected',error='已知拒绝后保存重试等待，尚未再次发送' WHERE id=?",(rid,))
+            raise
         if isinstance(e,provider.ProviderError):
             e.run_id=rid
             e.has_stream_output=bool(db.one('SELECT 1 FROM stream_chunks WHERE run_id=? LIMIT 1',(rid,)))
-            if e.has_stream_output:
+            if e.has_stream_output and e.response_result is None:
                 e.unknown=True;e.retryable=False;e.fallback_allowed=False;e.safe_failure=False
         partial=e.response_result if isinstance(e,provider.ProviderError) else None
         presend=(isinstance(e,provider.ProviderError) and not e.unknown and getattr(e,'failure_phase',None) in ('connect_before_http','policy_before_http')
@@ -381,18 +422,8 @@ def _metered_model_call(task,system,user,manifest,images=None):
         safe_retry=isinstance(e,provider.ProviderError) and not e.unknown and e.response_result is None and (
             e.retryable or getattr(e,'failure_phase',None)=='connect_before_http')
         if safe_retry and attempt+1<maximum and provider.attempts_remaining()>0:
-            # A request that failed before the HTTP request left this machine cost
-            # nothing, so backing off buys nothing either: go straight back and try
-            # another connection. The gateway drops a large share of handshakes.
-            delay=e.retry_after if e.retry_after is not None else 0.4 if presend else min(12,2**(attempt+1))
-            cause='尚未建立HTTP连接' if presend else '请求被限流'
-            event(task['id'],f'{cause}，等待{delay:g}秒后进行第{attempt+2}/{maximum}次尝试',45,
-                  {'attempt':attempt+2,'maximum_attempts':maximum,'previous_error':redact(e)})
-            deadline=time.monotonic()+delay
-            while time.monotonic()<deadline:
-                if STOP.wait(min(.5,max(0,deadline-time.monotonic()))):raise InterruptedError('任务进程正在停止')
-                t=db.one('SELECT cancel_requested FROM tasks WHERE id=?',(task['id'],))
-                if t and t['cancel_requested']:raise InterruptedError('用户已请求取消')
+            from .retry_policy import wait_before_retry
+            wait_before_retry(e,attempt)
             return _model_call(task,system,user,{**manifest,'automatic_retry_index':attempt+1},images)
         if (safe_retry or getattr(e,'attempt_budget_exhausted',False)) and maximum>1 and (attempt+1>=maximum or provider.attempts_remaining()<=0):
             used=max(attempt+1,provider.attempts_used())
@@ -408,7 +439,7 @@ def _validate_actual_attempt(task,run_id,manifest,cfg,key,system,user,images=Non
     """Recheck the selected transport, including pool failover's own capacity and price."""
     from .task_transitions import assert_current
     from .official_api_policy import assert_allowed
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     from .summary_billing import request_reservation
     from .expense_evidence import preflight,budget_currency,resolve_config
     from .budget_usage import charge,charge_tasks
@@ -427,6 +458,8 @@ def _validate_actual_attempt(task,run_id,manifest,cfg,key,system,user,images=Non
     exclude=(run_id,)
     with db.transaction():
         check_stage(task,manifest,hold,exclude_run_ids=(run_id,))
+        from .quality_experiments import guard as quality_guard
+        quality_guard(task,hold,exclude_run_ids=(run_id,))
         project=require_project(task['project_id'])
         from .ai_runtime.context_experiments import guard as experiment_guard
         experiment_guard(task,hold,exclude_run_ids=exclude)
@@ -842,9 +875,12 @@ def _run_chapter_pipeline(task,section,system,context,manifest,argument_plan,evi
                 ('draft',lambda state:_chapter_draft(task,section,state)),
                 ('review',lambda state:_chapter_review(task,section,state))]
     from .ai_runtime.policy import frozen
-    if frozen(task).get('graph_version')=='chapter.graph.v3':
+    if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
         from .chapter_reading import prepare as read_chapters
         operations.insert(1,('chapter_reading',lambda state:read_chapters(task,section,state)))
+    if frozen(task).get('graph_version')=='chapter.graph.v4':
+        from .deepagent_runtime.adapters import prewrite
+        operations.insert(-2,('deep_research',lambda state:prewrite(task,section,state)))
     return run(task,section,initial,operations,validate)
 
 
@@ -877,13 +913,18 @@ def _writing(task,payload):
     query+=' '+str(live_context['thesis_core'].get('research_question',''))+' '+str(live_context['section_contract'].get('goal',''))
     from .knowledge_service import prepare_writing
     cfg=provider.config();literature_budget=max(0,int(cfg.get('context_limit',32000))//3)
-    knowledge_context=prepare_writing(pid,query[:5000],s['id'],limit=8,budget_bytes=literature_budget)
+    from .optimization import enabled as optimization_enabled
+    from .quality_experiments import scope_keys
+    experiment_scope=scope_keys(pid)
+    unified_materials=optimization_enabled('retrieval',task) or experiment_scope is not None
+    knowledge_context={'sources':[],'knowledge_units':[],'gaps':[],'document_readings':[],'selected_unit_ids':[]} if unified_materials else prepare_writing(pid,query[:5000],s['id'],limit=8,budget_bytes=literature_budget)
     event(task['id'],'核对研究事实与来源权限',22)
     evidence=knowledge_context['sources']
     evidence=[dict(item) for item in evidence]
     stable_order=' ORDER BY id' if prompt_layout.enabled(task) else ''
     refs=db.rows('SELECT * FROM bibliography WHERE project_id=?'+stable_order,(pid,));facts=db.rows('SELECT * FROM facts WHERE project_id=?'+stable_order,(pid,));allowed_facts=[];file_ids={e['file_id'] for e in evidence}
     for f in facts:
+        if experiment_scope is not None and ('fact',f['id']) not in experiment_scope:continue
         source_ids=db.loads(f['source_ids'],[]); permitted=True
         for source_id in source_ids:
             source=db.one('SELECT f.* FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(source_id,pid))
@@ -984,6 +1025,8 @@ def _writing(task,payload):
     from .section_materials import snapshot as material_snapshot
     from .resource_refs import source_files as product_files
     product_inputs,material_inputs=material_snapshot(pid,s['id'],remote=True)
+    if experiment_scope is not None:
+        product_inputs=[value for value in product_inputs if (value['source_ref']['type'],value['source_ref']['id']) in experiment_scope]
     product_refs=[value['source_ref'] for value in product_inputs]
     context['research_products']=[{key:value[key] for key in ('title','text','source_ref','kind','classification')} for value in product_inputs]
     context['required_research_product_refs']=deepcopy(product_refs)
@@ -1042,11 +1085,16 @@ def _writing(task,payload):
     if targets:system+=' 本次仅改写选中的段落，不能加入其他章节或重复选区之外内容。'
     from .guidance_preparation import prepare as prepare_guidance
     event(task['id'],'读取写作规范与示例',27)
-    guidance=prepare_guidance(pid,s['id'],query)
+    guidance={'examples':[],'file_ids':[],'gaps':[],'readings':[]} if unified_materials else prepare_guidance(pid,s['id'],query)
     file_ids.update(guidance['file_ids'])
     context['writing_examples']=guidance['examples']
     context['guidance_gaps']=guidance['gaps']
     from . import writing_flow, writing_retrieval
+    from .investigations import frozen as investigation_input, for_model as investigation_model
+    investigation=investigation_input(task)
+    if investigation:
+        context['investigation']=investigation_model(investigation)
+        context['_investigation_input']=investigation
     from .ai_runtime.policy import quality_enabled, QUALITY
     if quality_enabled(task):
         context['_ai_quality_version']=QUALITY
@@ -1102,7 +1150,7 @@ def _writing(task,payload):
     from .writing_request import compact_model_context
     budget_system,budget_view,layout_meta=prompt_layout.prepare(task,system,context,'draft')
     user=db.dumps(budget_view)
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     request_budget['input_upper_bound']=token_upper_bound(budget_system,user)
     request_budget['component_bytes']={key:len(db.dumps(value).encode('utf-8')) for key,value in budget_view.items()}
     if request_budget['input_upper_bound']+request_budget['reserved_output']+request_budget['reserved_followup_input']>request_budget['context_limit']:
@@ -1400,7 +1448,7 @@ def semantic_review(task):
             origin=db.one('SELECT file_id FROM sources WHERE id=?',(r['source_id'],))
             if origin:fids.add(origin['file_id'])
     context=db.dumps({'rules':rr,'sections':texts})
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     if token_upper_bound('',context)+int(provider.config().get('max_output_tokens',8192))>int(provider.config().get('context_limit',100000)):
         from .manuscript_review import run
         return run(task)
@@ -1413,6 +1461,30 @@ def semantic_review(task):
     return {'added_findings':added,'requires_human_review':True}
 
 def dispatch(task):
+    from .task_agents import dispatch as delegate
+    return delegate(task,_dispatch)
+
+
+def _dispatch(task):
+    if task['kind']=='quality_case':
+        from .quality_experiments import process
+        return process(task)
+    if task['kind']=='mcp_authorize':
+        from .mcp_integration.auth import run
+        return run(task)
+    if task['kind']=='mcp_free_operation':
+        from .mcp_integration.providers import execute
+        payload=db.loads(task['payload'],{})
+        return execute(task['project_id'],payload['business_id'],payload['arguments'])
+    if task['kind']=='mcp_setup':
+        from .mcp_integration.api import setup_builtin
+        return setup_builtin(task)
+    if task['kind']=='mcp_call':
+        from .mcp_integration.executor import run
+        return run(task,db.loads(task['payload'],{})['call_id'])
+    if task['kind']=='mcp_catalog':
+        from .mcp_integration.catalog import refresh
+        return refresh(task['project_id'],db.loads(task['payload'],{})['server_id'])
     if task['kind']=='studio':
         from .research_tasks import process
         return process(task,db.loads(task['payload'],{}))
@@ -1423,6 +1495,9 @@ def dispatch(task):
         from .paper_visuals import generate_candidate
         return generate_candidate(task)
     p=db.loads(task['payload'],{});kind=task['kind'];pid=task['project_id']
+    if kind=='deep_research':
+        from .deepagent_runtime.adapters import standalone
+        return standalone(task,p)
     if kind=='graph_wiki_build':
         from .knowledge_builds import process
         return process(task,p)
@@ -1516,8 +1591,15 @@ def dispatch(task):
         for i,page in enumerate(pages):
             event(task['id'],f'本地OCR {i+1}/{len(pages)}',int(i/max(1,len(pages))*95))
             if page['review_state']=='reviewed':results.append({'page_id':page['id'],'skipped':'已人工核对'});continue
-            try:results.append(page_ocr(page['id'],p.get('language','zh-Hans-CN')))
-            except Exception as error:results.append({'page_id':page['id'],'error':str(error)[:300]})
+            try:
+                from .task_agents import call
+                results.append(call(task,'ocr:'+page['id'],f'识别第 {i+1} 页',
+                    lambda:page_ocr(page['id'],p.get('language','zh-Hans-CN')),execution='local_worker'))
+            except (InterruptedError,TimeoutError):raise
+            except Exception as error:
+                from .task_scheduling import WorkUnitYield
+                if isinstance(error,WorkUnitYield):raise
+                results.append({'page_id':page['id'],'error':str(error)[:300]})
         return {'pages':len(pages),'results':results,'external_requests':False,'requires_human_review':True}
     if kind=='parse':
         options={'repair':p.get('repair',False)}
@@ -1598,6 +1680,15 @@ def dispatch(task):
         selected=result['provider_snapshot'];saved=provider.config()
         cap_key='capabilities' if all(selected[k]==saved[k] for k in ('base_url','protocol','model')) else 'gpt_fallback_capabilities'
         capabilities=db.setting(cap_key,{});capabilities.update({**selected,'generation':'verified','structured_json':'verified_by_sample','streaming_generation':'verified_by_sample' if result.get('streamed') else 'not_tested','tested_at':db.now()});db.set_setting(cap_key,capabilities)
+        from .provider_capabilities import record_observed
+        run=db.one('SELECT manifest FROM generation_runs WHERE id=?',(result['run_id'],))
+        observed=db.loads(run['manifest'],{})
+        scope={**{k:selected[k] for k in ('base_url','model','protocol')},'credential_scope':observed.get('actual_provider_credential_hash',observed.get('credential_hash'))}
+        proof={'kind':'diagnostic_sample','run_id':result['run_id'],'remote_id':result.get('remote_id'),'recorded_at':db.now()}
+        record_observed(scope,'text_generation',proof)
+        record_observed(scope,'json_object',proof)
+        if result.get('streamed'):record_observed(scope,'streaming',proof)
+        if kind=='provider_image_probe':record_observed(scope,'images',proof)
         if kind=='provider_image_probe':
             capabilities['image_input']='verified_by_sample';db.set_setting(cap_key,capabilities)
             return {'verified':True,'image_input':'verified_by_sample','model':selected['model'],'usage':result['usage'],'cost':result['cost'],'message':'图片字符样本识别通过；复杂图表仍需人工核对'}
@@ -1618,10 +1709,11 @@ def run_one(task_id=None):
     if is_draining():return False
     with db.transaction() as c:
         if is_draining():return False
-        row=c.execute("SELECT * FROM tasks WHERE status='queued'"+
-                      (" AND id=?" if task_id else "")+" ORDER BY created_at LIMIT 1",(task_id,) if task_id else ()).fetchone()
+        from .task_scheduling import choose
+        row=choose(c,task_id)
         if not row: return False
         task=dict(row);task['attempt']+=1;c.execute("UPDATE tasks SET status='running',attempt=attempt+1,lease_until=?,heartbeat=?,updated_at=? WHERE id=?",(time.time()+60,time.time(),db.now(),task['id']))
+        c.execute('UPDATE ai_task_execution SET claimed_epoch=?,next_eligible_at=NULL,updated_at=? WHERE task_id=?',(task['attempt'],db.now(),task['id']))
     task_started=time.perf_counter()
     from .ai_runtime.telemetry import record as record_ai_timing
     queue_elapsed_ms=0.
@@ -1635,7 +1727,8 @@ def run_one(task_id=None):
     owner=ownership(task);owner.__enter__()
     try:
         event(task['id'],'准备执行',5)
-        with provider.connection_pool():result=dispatch(task)
+        from .task_scheduling import unit
+        with unit(task),provider.connection_pool():result=dispatch(task)
         if task['kind']=='write':
             candidate_document=result.get('document') if isinstance(result,dict) else None
             candidate_text=documents.plain(candidate_document) if isinstance(candidate_document,dict) else ''
@@ -1647,7 +1740,10 @@ def run_one(task_id=None):
                     detail=None
                 raise ValueError(detail or '写作响应没有形成含正文的有效候选')
         state='succeeded'
-        if task['kind']=='studio' and db.loads(task['payload'],{}).get('action')=='zotero' and result.get('complete') is False:
+        if task['kind']=='deep_research' and result.get('status')=='limited':state='incomplete'
+        if task['kind']=='mcp_call' and result.get('state') not in ('completed',):
+            state='incomplete' if result.get('state') in ('awaiting_input','continued','needs_review') else 'budget_blocked' if result.get('state')=='budget_blocked' else 'cancelled' if result.get('state')=='cancelled_before_send' else 'failed'
+        elif task['kind']=='studio' and db.loads(task['payload'],{}).get('action')=='zotero' and result.get('complete') is False:
             state='incomplete'
             event(task['id'],'书目已同步；部分附件仍待重试',95,{'attachment_failures':result.get('attachment_failures',[])})
         elif task['kind'] in ('materials_rules_autopilot','autopilot_exception_repair','rule_document_rebuild','literature_refresh','graph_wiki_build','knowledge_refresh','knowledge_maintenance') and not result.get('complete'):
@@ -1659,10 +1755,16 @@ def run_one(task_id=None):
             event(task['id'],'可用结果已保存；剩余范围等待预算或异常复核',min(95,5+int(90*result['processed_source_units']/result['selected_source_units'])))
         else:event(task['id'],'处理完成',100)
         transition(task['id'],task['attempt'],'running',status=state,result=db.dumps(result),lease_until=None)
+    except __import__('app.task_scheduling',fromlist=['WorkUnitYield']).WorkUnitYield as e:
+        from .task_scheduling import fenced_yield
+        fenced_yield(task,e.not_before)
     except InterruptedError as e:
         transition(task['id'],task['attempt'],'running',status='cancelled',error=str(e),lease_until=None)
     except Exception as e:
-        status='budget_blocked' if isinstance(e,BudgetExceeded) else 'outcome_unknown' if isinstance(e,provider.ProviderError) and e.unknown else 'failed'
+        from .mcp_integration.executor import CallFailure
+        from .deepagent_runtime.contracts import ResearchStop
+        status=e.task_status if isinstance(e,CallFailure) else 'budget_blocked' if isinstance(e,BudgetExceeded) else 'outcome_unknown' if isinstance(e,provider.ProviderError) and e.unknown else 'incomplete' if isinstance(e,TimeoutError) else 'failed'
+        if isinstance(e,ResearchStop):status=e.task_status
         if task['kind']=='knowledge_compare':db.execute("UPDATE knowledge_comparisons SET state=? WHERE task_id=? AND state='running'",(status,task['id']))
         saved_result=db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'],{}) or {}
         result_value=db.dumps(saved_result) if saved_result else None
@@ -1674,6 +1776,8 @@ def run_one(task_id=None):
                    error=redact(e.detail if isinstance(e,HTTPException) else e),result=result_value,lease_until=None)
     finally:
         owner.__exit__(None,None,None);done.set();thread.join(timeout=1)
+        from .task_agents import reconcile
+        reconcile(task)
         completed_task=db.one('SELECT status,attempt FROM tasks WHERE id=?',(task['id'],))
         elapsed=(time.perf_counter()-task_started)*1000
         outcome='completed' if completed_task and completed_task['attempt']==task['attempt'] and completed_task['status']=='succeeded' else 'failed'
@@ -1690,10 +1794,20 @@ def recover():
                 continue
             if live['lease_until'] is not None and live['lease_until']>=time.time():continue
             _recover_owned_task(live)
+            from .task_agents import reconcile
+            reconcile(live)
 
 
 def _recover_owned_task(t):
     from .task_transitions import transition
+    from .deepagent_runtime.recovery import recover_task as recover_research
+    if recover_research(t):return
+    from .mcp_integration.recovery import recover as recover_mcp
+    mcp_state=recover_mcp(t)
+    if mcp_state:
+        status,message=mcp_state
+        transition(t['id'],t['attempt'],'running',status=status,error=message,lease_until=None)
+        return
     if t['kind']=='write_paper':
         from .paper_writing import recover as recover_paper
         recover_paper(t)
@@ -1740,10 +1854,25 @@ def watchdog(interval=30):
         try:
             limit=float(db.setting('task_stall_seconds',900) or 0)
             if limit<=0:continue
-            task=db.one("SELECT id,project_id,kind,phase,progress FROM tasks WHERE status='running' ORDER BY updated_at LIMIT 1")
+            task=db.one("SELECT id,project_id,kind,phase,progress,attempt FROM tasks WHERE status='running' ORDER BY updated_at LIMIT 1")
             if not task:_STALL.update(task=None,marker=None);continue
             latest=db.one('SELECT MAX(created_at) AS at FROM generation_runs WHERE task_id=?',(task['id'],))
-            marker=(task['phase'],task['progress'],latest['at'] if latest else None)
+            from .task_scheduling import activity_marker
+            execution,transport=activity_marker(task)
+            now=time.time()
+            from .task_scheduling import stop_reason,request_stop
+            reason=stop_reason(execution,transport,now)
+            if reason:
+                stopped=request_stop(task,reason)
+                if stopped and now-stopped['at']>=30:
+                    db.audit(task['project_id'],'task_deadline_restart',{'task_id':task['id'],'reason':reason,'grace_seconds':30})
+                    db.execute('UPDATE tasks SET lease_until=? WHERE id=? AND attempt=?',(now-1,task['id'],task['attempt']))
+                    exit_immediately(3)
+                continue
+            if execution and execution['next_eligible_at'] and execution['next_eligible_at']>now:
+                _STALL.update(task=task['id'],marker=None,since=now);continue
+            marker=(task['phase'],task['progress'],latest['at'] if latest else None,
+                (transport or {}).get('last_transport_activity_at'),(execution or {}).get('last_semantic_progress_at'))
             if _STALL['task']!=task['id'] or _STALL['marker']!=marker:
                 _STALL.update(task=task['id'],marker=marker,since=time.time());continue
             idle=time.time()-_STALL['since']

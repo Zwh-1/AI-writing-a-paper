@@ -26,6 +26,8 @@ def record_key(table,row):
     return table+':'+db.dumps([row[k] for k in keys])
 
 def make(pid,base_heads=None):
+    if any(db.one('SELECT 1 FROM '+table+' WHERE project_id=? LIMIT 1',(pid,)) for table in ('ai_context_receipts','quality_experiments','ai_task_execution','ai_trace_links')):
+        raise HTTPException(409,'项目包含优化执行、阅读或质量评价记录，旧同步格式无法完整承载；请使用完整知识包或本地备份。')
     if db.one('SELECT id FROM studio_records WHERE project_id=? LIMIT 1',(pid,)):
         raise HTTPException(409,'项目包含研究助手记录，请使用完整知识包或本地备份同步，以保留对话、译文、批注与画布。')
     if db.one('SELECT id FROM knowledge_parses WHERE project_id=? LIMIT 1',(pid,)):

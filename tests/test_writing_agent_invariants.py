@@ -115,7 +115,7 @@ def test_responses_transport_sets_reasoning_and_preserves_function_items(env,mon
     def respond(request):
         seen.append(json.loads(request.content));return httpx.Response(200,json={'id':'r','model':'fixture','status':'completed','output':[{'type':'reasoning','id':'opaque'},{'type':'function_call','call_id':'c1','name':'list_repository','arguments':'{}'}],'usage':{'input_tokens':10,'output_tokens':8,'output_tokens_details':{'reasoning_tokens':5}}})
     monkeypatch.setattr(provider,'client',lambda c:httpx.Client(transport=httpx.MockTransport(respond)))
-    cfg={**provider.config(),'protocol':'responses','reasoning_effort':'low'}
+    cfg={**provider.config(),'protocol':'responses','thinking_enabled':True,'reasoning_effort':'low'}
     with provider.request_scope(cfg,'test-key'):r=transport('调查',json.dumps({'messages':[{'role':'user','content':'read'}],'tools':[]}),cfg)
     assert seen[0]['reasoning']=={'effort':'low'} and json.loads(r['text'])['items'][0]['id']=='opaque'
 

@@ -90,16 +90,22 @@ def search(pid, query, limit=10, remote=False, collection='all', include_units=T
         ranked = [r for r in db.rows('SELECT ft.unit_id,bm25(knowledge_unit_fts) AS rank FROM knowledge_unit_fts ft JOIN knowledge_units u ON u.id=ft.unit_id JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE knowledge_unit_fts MATCH ? AND p.project_id=? ORDER BY rank LIMIT 500', (match, pid)) if r['unit_id'] in by_id][:100]
     scores = {r['unit_id']: 1 / (61 + i) for i, r in enumerate(ranked)}
     cfg = retrieval.config(pid)
+    from .optimization import enabled
+    v2=enabled('rerank');matched={}
     dense_pipeline={'status':'skipped','matrix_cache_hit':False}
     if by_id and db.setting('reference_knowledge:'+pid,{}).get('semantic_enabled',True) and model_install.status(cfg['model'])['ready']:
         namespace = retrieval.model_key(cfg['model'])
-        vector_rows = [r for r in db.rows('SELECT v.*,ch.text_hash AS current_hash,p.id AS parse_id,p.file_id,p.file_hash,p.input_hash FROM knowledge_unit_vectors v JOIN knowledge_unit_chunks ch ON ch.id=v.chunk_id JOIN knowledge_units u ON u.id=v.unit_id JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=? AND v.model=?', (pid, namespace)) if r['unit_id'] in by_id and r['text_hash'] == r['current_hash']]
+        vector_rows = [r for r in db.rows('SELECT v.*,ch.text_hash AS current_hash,ch.char_start,ch.char_end,p.id AS parse_id,p.file_id,p.file_hash,p.input_hash FROM knowledge_unit_vectors v JOIN knowledge_unit_chunks ch ON ch.id=v.chunk_id JOIN knowledge_units u ON u.id=v.unit_id JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=? AND v.model=?', (pid, namespace)) if r['unit_id'] in by_id and r['text_hash'] == r['current_hash']]
         if vector_rows:
             try:
                 from . import ai_cache_policy
                 enabled=ai_cache_policy.settings()['unit_matrix_cache_enabled']
                 q = retrieval.query_embedding(query, cfg['model'])
-                dense,cache_hit=retrieval.unit_dense_scores(pid,namespace,vector_rows,q,cache_enabled=enabled)
+                if v2:
+                    hits,cache_hit=retrieval.unit_dense_hits(pid,namespace,vector_rows,q,cache_enabled=enabled)
+                    matched={r['unit_id']:r['matched_chunks'] for r in hits}
+                    dense=[(r['unit_id'],r['score']) for r in hits]
+                else:dense,cache_hit=retrieval.unit_dense_scores(pid,namespace,vector_rows,q,cache_enabled=enabled)
                 dense_pipeline={'status':'completed','matrix_cache_hit':cache_hit,'cache_enabled':enabled,
                                 'scored_units':len(dense),'cache_scope':'project_model_chunk_versions_numeric_only'}
                 for position, (uid, _) in enumerate(dense):
@@ -115,7 +121,7 @@ def search(pid, query, limit=10, remote=False, collection='all', include_units=T
         u = by_id[uid]; refs = references.get(u['file_id'], []); meta = db.loads(refs[0]['metadata'], {}) if refs else {}
         found.append({**u, 'id': 'unit:' + uid, 'knowledge_unit_id': uid, 'unit_hash': u['content_hash'], 'page_number': u['locator'].get('page'),
                       'reference_ids': [r['id'] for r in refs], 'reference_title': meta.get('title', u['name']), 'reference_id': refs[0]['id'] if refs else None,
-                      'text': u['text'], 'fusion_score': scores[uid], 'semantic_support': 'not_checked'})
+                      'text': u['text'], 'fusion_score': scores[uid], 'matched_chunks':matched.get(uid,[]), 'semantic_support': 'not_checked'})
     # Fuse ranks, preserving provenance instead of deduplicating similar-looking prose.
     merged={};fusion={}
     for position,hit in enumerate(found,1):
@@ -130,15 +136,43 @@ def search(pid, query, limit=10, remote=False, collection='all', include_units=T
             rank_inputs=[];by_identifier={r['id']:r for r in result};words=[w.casefold() for w in terms if len(w)>1]
             for hit in result:
                 text=hit['text'];uid=hit.get('knowledge_unit_id')
+                if v2 and not uid:
+                    # Legacy source embeddings represent the entire source
+                    # including its location header; preserve that exact scope.
+                    rank_inputs.append({**hit,'parent_id':hit['id'],'text':retrieval.embedding_text(hit),
+                        'ranking_locator':{'source_id':hit['id'],'char_start':0,'char_end':len(text),'scope':'whole_source_embedding_input'}})
+                    continue
                 if uid:
                     chunks=db.rows('SELECT id,char_start,char_end,text FROM knowledge_unit_chunks WHERE unit_id=? ORDER BY char_start',(uid,))
-                    if chunks:
+                    if v2:
+                        selected=[c for m in hit.get('matched_chunks',[]) for c in chunks if c['id']==m['chunk_id'] and c['char_start']==m['start_cp'] and c['char_end']==m['end_cp']]
+                        if not selected:
+                            selected=sorted([c for c in chunks if any(w in c['text'].casefold() for w in words)],
+                                key=lambda c:(-sum(c['text'].casefold().count(w) for w in words),c['char_start'],c['id']))[:3]
+                        if selected:
+                            for c in selected:
+                                rank_inputs.append({**hit,'id':hit['id']+'#'+c['id'],'text':c['text'],'parent_id':hit['id'],
+                                    'ranking_locator':{'chunk_id':c['id'],'char_start':c['char_start'],'char_end':c['char_end'],'scope':'matched_index_excerpt','channel':'dense' if hit.get('matched_chunks') else 'lexical_window'}})
+                            continue
+                        if len(text)>240:
+                            hit['rerank_status']='not_reranked_no_valid_excerpt';continue
+                    elif chunks:
                         chunk=max(chunks,key=lambda c:sum(c['text'].casefold().count(w) for w in words));text=chunk['text']
                         hit['ranking_locator']={'chunk_id':chunk['id'],'char_start':chunk['char_start'],'char_end':chunk['char_end'],'scope':'index_excerpt_only'}
                 rank_inputs.append({**hit,'text':text})
             try:
                 scored=retrieval.cross_encoder_rerank(query,rank_inputs,cfg['cross_encoder'])
-                result=[{**by_identifier[r['id']],'rerank_score':r['rerank_score'],'rerank_rank':r['rerank_rank'],'rerank_cache_hit':r.get('rerank_cache_hit',False)} for r in scored]
+                if v2:
+                    winners={}
+                    for r in scored:
+                        parent=r.get('parent_id',r['id'])
+                        if parent not in winners or r['rerank_score']>winners[parent]['rerank_score']:winners[parent]=r
+                    if len(winners)==len(result) and all(__import__('math').isfinite(r['rerank_score']) for r in winners.values()):
+                        result=[{**hit,'rerank_score':winners[hit['id']]['rerank_score'],'ranking_locator':winners[hit['id']].get('ranking_locator')} for hit in result]
+                        result.sort(key=lambda h:(-h['rerank_score'],h['fusion_rank'],h['id']))
+                        for i,h in enumerate(result,1):h['rerank_rank']=i
+                    else:pipeline['rerank']['downgrade']='incomparable_candidate_batch'
+                else:result=[{**by_identifier[r['id']],'rerank_score':r['rerank_score'],'rerank_rank':r['rerank_rank'],'rerank_cache_hit':r.get('rerank_cache_hit',False)} for r in scored]
                 pipeline['rerank']={'status':'completed','type':'cross_encoder','model':cfg['cross_encoder'],'scored':len(scored),'cache_hits':sum(bool(r.get('rerank_cache_hit')) for r in scored),'input_scope':'index_excerpt_parent_evidence_read_separately'}
             except Exception as error:
                 pipeline['rerank']['status']='failed';original.setdefault('warnings',[]).append('证据单元重排未完成，保留融合排序：'+str(error))
@@ -189,8 +223,15 @@ def for_model(read):
 def build_project(pid, payload, progress=None):
     from .material_policy import research_sql
     files = [units.file_record(pid, payload['file_id'])] if payload.get('file_id') else db.rows("SELECT f.* FROM files f WHERE f.project_id=? AND "+research_sql()+" AND f.active=1 ORDER BY f.id", (pid,))
-    results = []; failures = []
+    from .task_transitions import active_owner
+    owner=active_owner();task=db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)) if owner else None
+    execution=db.one('SELECT work_cursor_blob FROM ai_task_execution WHERE task_id=?',(task['id'],)) if task else None
+    saved=db.loads((execution or {}).get('work_cursor_blob'),{})
+    saved=saved if saved.get('kind')=='build_project' else {}
+    results = saved.get('results',[]); failures = saved.get('failures',[])
+    completed={r['file_id'] for r in results}
     for index, original in enumerate(files):
+        if original['id'] in completed:continue
         if progress:
             progress(original['name'], int(5 + 75 * index / max(1, len(files))))
         try:
@@ -200,7 +241,12 @@ def build_project(pid, payload, progress=None):
             result = units.build(pid, original['id'], payload.get('strategy', 'paragraphs'), payload.get('engine', units.structure.ENGINE), payload.get('activate', True))
             results.append({'file_id': original['id'], 'parse_id': result['id'], 'units': len(result['units'])})
         except Exception as error:
+            from .task_scheduling import WorkUnitYield
+            if isinstance(error,(WorkUnitYield,InterruptedError)):raise
             failures.append({'file_id': original['id'], 'name': original['name'], 'error': str(error)[:500]})
+        if task:
+            from .task_scheduling import boundary
+            boundary(task,{'kind':'build_project','results':results,'failures':failures})
     index = index_units(pid, progress)
     return {'files': results, 'failures': failures, 'index': index, 'external_requests': False, 'semantic_quality_verified': False}
 
@@ -223,4 +269,9 @@ def index_units(pid, progress=None):
         with db.transaction():
             for u, vector in zip(batch, vectors):
                 db.execute('INSERT OR REPLACE INTO knowledge_unit_vectors VALUES(?,?,?,?,?,?)', (u['unit_id'],u['id'], namespace, u['text_hash'], len(vector), vector.tobytes()))
+        from .task_transitions import active_owner
+        owner=active_owner()
+        if owner:
+            from .task_scheduling import boundary
+            boundary(db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)),{'indexed_chunk':batch[-1]['id']})
     return {'indexed': len(changed), 'model': cfg['model'], 'mode': 'local_dense_and_full_text'}

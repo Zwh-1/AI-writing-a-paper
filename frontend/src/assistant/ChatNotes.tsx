@@ -1,3 +1,4 @@
+import ResearchRunPanel from '../research/ResearchRunPanel';
 import { RichTextEditor as NoteEditor } from "../editor/ResearchTextEditor";
 export { RichTextEditor as NoteEditor } from "../editor/ResearchTextEditor";
 import { researchApi } from "../api/research";
@@ -7,13 +8,14 @@ import {
   readLocation,
   useWorkspaceLocation,
 } from "../workspace/WorkspaceContext";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiUrl, send } from "../client";
 import { base, Row, TaskStatus, useStudioTask } from "../research/shared";
 import AgentSettings from "./AgentSettings";
 import ProductPicker from '../products/ProductPicker';
 import type { SourceRef } from '../workspace/WorkspaceContext';
 import RecordHistory from "../research/RecordHistory";
+import { activeInvestigation, ensureInvestigation, investigationRequest, selectInvestigation, useInvestigation } from "../investigationContext";
 
 function CodeMessage({
   pid,
@@ -78,6 +80,13 @@ function CodeMessage({
           </p>
         ),
       )}
+      {message.data.reading_scope && <details><summary>本次原文读取范围</summary><p>提供 {message.data.reading_scope.provided_characters} 字符；语义支持待核验。</p>
+        <ul>{message.data.reading_scope.receipts?.flatMap((row: Row) => row.provided_passages || []).map((part: Row) => <li key={part.passage_id}>{part.unit_id}：第 {part.start_cp} 至 {part.end_cp} 字符</li>)}</ul>
+        <p>另有 {message.data.reading_scope.omitted?.length || 0} 个单元未提供，补读 {message.data.additional_reading_receipts?.length || 0} 次。</p>
+        <ul>{message.data.reading_scope.omitted?.map((row: Row, i: number) => <li key={i}>{row.unit_id}：{row.reason}</li>)}</ul>
+      </details>}
+      {message.data.history_scope && <p className="muted">会话范围：{message.data.history_scope.complete ? '已提供登记范围' : '部分历史'}；补读较早消息 {message.data.history_scope.additional_messages || 0} 条。</p>}
+      {!!message.data.gaps?.length && <ul>{message.data.gaps.map((gap: string, i: number) => <li key={i}>待核实：{gap}</li>)}</ul>}
       {message.data.citations?.map((citation: Row) =>
         citation.source_ref ? (
           <SourceCard
@@ -199,6 +208,8 @@ export function StudioChat({
   onDocumentAdopted?: (value: Row) => void;
 }) {
   const workspace = useWorkspaceLocation(pid, "assistant");
+  const investigation = useInvestigation(pid);
+  const previousTopic = useRef("");
   const handoff = useWorkspaceLocation(pid, 'studio');
   const [selectedProducts, setSelectedProducts] = useState<SourceRef[]>(workspace.location.productRefs || []);
   useEffect(() => {
@@ -218,6 +229,7 @@ export function StudioChat({
     [messages, setMessages] = useState<Row[]>([]),
     [agents, setAgents] = useState<Row[]>([]),
     [agent, setAgent] = useState("academic");
+  const [researchMode,setResearchMode]=useState('');
   const [text, setText] = useState(initialText),
     [selectedFiles, setSelectedFiles] = useState<string[]>(
       initialFile ? [initialFile] : [],
@@ -240,13 +252,14 @@ export function StudioChat({
     setConversations(rows);
     setAgents(status.agents);
     const last = readLocation(pid,'studio').conversationId || readLocation(pid, "assistant").conversationId;
-    const saved = rows.find((row: Row) => row.id === last);
+    const current = activeInvestigation(pid);
+    const saved = current ? [...rows].reverse().find((row: Row) => row.data.investigation_id === current) : rows.find((row: Row) => row.id === last);
     if (saved) {
       setConversation(saved);
       setSelectedProducts(readLocation(pid,'assistant').productRefs || saved.data.product_refs || []);
       setMessages(await api(base(pid) + `/conversations/${saved.id}/messages`));
-    }
-  }, [pid]);
+    } else { setConversation(null); setMessages([]); }
+  }, [pid, investigation.id]);
   useEffect(() => {
     void task.run(load);
   }, [load]);
@@ -254,7 +267,22 @@ export function StudioChat({
     if (initialText) setText(initialText);
     if (initialFile) setSelectedFiles([initialFile]);
   }, [initialText, initialFile]);
+  useEffect(() => {
+    const session = investigation.session;
+    if (!session) {
+      if (!investigation.loading && !investigation.id) {
+        setText(value => value === previousTopic.current ? "" : value);
+        previousTopic.current = "";
+      }
+      return;
+    }
+    const oldTopic = previousTopic.current;
+    setText(value => !value.trim() || value === oldTopic ? session.data.topic : value);
+    previousTopic.current = session.data.topic;
+    setSelectedFiles(Array.from(new Set([...(session.data.file_ids || []), ...(initialFile ? [initialFile] : [])])));
+  }, [investigation.session?.id, investigation.session?.revision, investigation.id]);
   const open = async (row: Row) => {
+    if ((row.data.investigation_id || "") !== activeInvestigation(pid)) selectInvestigation(pid, row.data.investigation_id || "");
     handoff.update({conversationId:undefined});
     workspace.update({ conversationId: row.id });
     setConversation(row);
@@ -265,7 +293,7 @@ export function StudioChat({
     workspace.update({productRefs:row.data.product_refs || []});
     setMessages(await api(base(pid) + `/conversations/${row.id}/messages`));
   };
-  const create = async () => {
+  const create = async (session: Row) => {
     const row = await send(base(pid) + "/records", {
       kind: "conversation",
       data: {
@@ -273,6 +301,7 @@ export function StudioChat({
         agent_id: agent,
         file_ids: selectedFiles,
         product_refs:selectedProducts,
+        investigation_id: session.id,
       },
     });
     await load();
@@ -280,13 +309,19 @@ export function StudioChat({
     return row;
   };
   const submit = async () => {
-    const row = conversation || (await create());
+    const session = await ensureInvestigation(pid, { topic: text, file_ids: selectedFiles, goal: "research" });
+    let row: Row = !conversation || conversation.data.investigation_id && conversation.data.investigation_id !== session.id ? await create(session) : conversation;
+    if (!row.data.investigation_id) {
+      row = await send(base(pid) + `/records/${row.id}`, { revision: row.revision, data: { ...row.data, investigation_id: session.id } }, "PUT");
+      setConversation(row);
+    }
     const documentContext = getDocumentContext
       ? await getDocumentContext()
       : {};
     const pending = await send(
       base(pid) + `/conversations/${row.id}/messages`,
       {
+        ...investigationRequest(session),
         text,
         agent_id: agent,
         file_ids: selectedFiles,
@@ -294,6 +329,7 @@ export function StudioChat({
         note_ids: selectedNotes,
         product_refs: selectedProducts,
         use_knowledge: useKnowledge,
+        ...(researchMode?{research_mode:researchMode}:{}),
         ...documentContext,
         allow_edit: allowEdit,
       },
@@ -317,7 +353,7 @@ export function StudioChat({
         >
           新建对话
         </button>
-        <h3>会话历史</h3>
+        <ResearchRunPanel pid={pid}/><h3>会话历史</h3>
         {[...conversations].reverse().map((row) => (
           <button
             className={
@@ -332,6 +368,7 @@ export function StudioChat({
       </aside>
       <div className="studio-chat-main">
         <div className="studio-toolbar">
+          <label>本次研究深度<select aria-label="本次研究深度" value={researchMode} onChange={e=>setResearchMode(e.target.value)}><option value="">沿用项目设置</option><option value="auto">自动调用专家</option><option value="standard">标准</option><option value="deep">深入</option></select></label>
           <label>
             智能体
             <select

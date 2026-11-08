@@ -1,0 +1,14 @@
+# One project-scoped MCP listener per upstream. Set MCP_DOMAIN and MCP_UPSTREAM.
+# Use a real domain pointed to this server; Caddy obtains free ACME TLS.
+# Start the upstream with --allowed-host mcp.example.org (use your actual domain).
+{$MCP_DOMAIN} {
+    @mcp path /mcp /mcp/*
+    handle @mcp {
+        reverse_proxy {$MCP_UPSTREAM:127.0.0.1:8775} {
+            flush_interval -1
+        }
+    }
+    handle {
+        respond "Not found" 404
+    }
+}

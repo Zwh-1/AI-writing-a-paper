@@ -3,6 +3,7 @@ import json
 import pytest
 from fastapi import HTTPException
 from test_writing_agent import env,start,finish,fake_model,reviewed_candidate
+from task_test_helpers import dispatch_claimed
 from app import db,documents,tasks,provider,security
 import app.main as main
 from app.writing_agent import adoption,impact,contracts,evidence,coordinator,verification,revision,joint,evaluations,diagnostic_scoring as scoring,diagnostic_comparisons as comparisons
@@ -368,7 +369,7 @@ def test_comparison_budget_is_shared_by_all_arms(env,monkeypatch):
     first_run=db.one("SELECT json_extract(manifest,'$.diagnostic_run_id') id FROM generation_runs LIMIT 1")['id']
     second=db.one("SELECT t.* FROM tasks t JOIN diagnostic_items i ON i.task_id=t.id JOIN diagnostic_comparison_members m ON m.run_id=i.run_id WHERE m.comparison_id=? AND m.run_id!=? ORDER BY i.rowid LIMIT 1",(c['id'],first_run))
     from app.summary_billing import BudgetExceeded
-    with pytest.raises(BudgetExceeded):tasks.dispatch(second)
+    with pytest.raises(BudgetExceeded):dispatch_claimed(second)
     assert db.one('SELECT COUNT(*) n FROM generation_runs')['n']==1
 
 def test_scoped_budget_cannot_lose_a_bill_group_anchored_in_another_scope(env):

@@ -6,6 +6,7 @@ import zipfile
 import pytest
 from fastapi import HTTPException
 from test_workbench import client,project,file,section,save,manual_package
+from task_test_helpers import dispatch_claimed
 from app import db,tasks,documents,security
 from app import studio_store as store,studio_imports as imports,studio_reading as reading,studio_ai as ai,studio_exports as exports,studio_parsing as parsing
 
@@ -40,7 +41,7 @@ def test_url_import_reuses_hash_and_preserves_reference_identity(client,monkeypa
     pid=project(client)
     monkeypatch.setattr(imports,'download',lambda *args,**kwargs:('真实的测试原文。'.encode(),'paper.txt','https://example.org/paper.txt'))
     task=tasks.enqueue(pid,'studio',{'action':'import_url','url':'https://example.org/paper.txt','metadata':{'doi':'10.1234/probe'}})
-    first=tasks.dispatch(task);second=tasks.dispatch(task)
+    first=dispatch_claimed(task);second=dispatch_claimed(task)
     assert first['file_id']==second['file_id'] and first['reference']['id']==second['reference']['id']
     assert db.one('SELECT status FROM files WHERE id=?',(first['file_id'],))['status']=='ready'
     assert first['reference']['metadata']['url']=='https://example.org/paper.txt'
@@ -92,7 +93,7 @@ def test_translation_reuses_completed_parts_and_keeps_original(client,monkeypatc
     pid=project(client);original=file(client,pid,'Original academic text.')
     calls=mock_model(monkeypatch,{'text':'忠实译文。'})
     task=tasks.enqueue(pid,'studio',{'action':'translate','file_id':original['id'],'language':'zh-CN'})
-    first=tasks.dispatch(task);second=tasks.dispatch(task)
+    first=dispatch_claimed(task);second=dispatch_claimed(task)
     assert first['saved_parts']>=1 and second['saved_parts']==0 and len(calls)==1
     view=reading.document(pid,original['id'])
     assert view['units'][0]['text']=='Original academic text.' and view['units'][0]['translation']=='忠实译文。'
@@ -101,7 +102,7 @@ def test_abstract_translation_is_attached_to_reference_not_thesis(client,monkeyp
     pid=project(client);reference=imports.upsert_reference(pid,{'title':'Paper','abstract':'Original abstract'})
     mock_model(monkeypatch,{'text':'文献摘要译文'})
     task=tasks.enqueue(pid,'studio',{'action':'abstract','reference_id':reference['id']})
-    result=tasks.dispatch(task)
+    result=dispatch_claimed(task)
     assert result['owner_id']==reference['id'] and result['data']['text']=='文献摘要译文'
     assert store.require_reference(pid,reference['id'])['metadata']['abstract']=='Original abstract'
 
@@ -111,7 +112,7 @@ def test_chat_is_persistent_and_cannot_overlap_or_cross_project(client,monkeypat
     mock_model(monkeypatch,{'text':'基于当前问题的回复','citations':[]})
     task=ai.send_message(pid,conversation['id'],{'text':'你好','use_knowledge':False})
     with pytest.raises(HTTPException):ai.send_message(pid,conversation['id'],{'text':'重叠请求'})
-    result=tasks.dispatch(task)
+    result=dispatch_claimed(task)
     assert result['message']['data']['reply_to']==json.loads(task['payload'])['message_id']
     assert [row['data']['role'] for row in ai.messages(pid,conversation['id'])]==['user','assistant']
     assert client.get(studio(other)+'/conversations/'+conversation['id']+'/messages').status_code==404
@@ -120,7 +121,7 @@ def test_note_ai_returns_candidate_without_overwriting_original(client,monkeypat
     pid=project(client);note=store.save(pid,'note',{'title':'思路','text':'我的原想法'})
     mock_model(monkeypatch,{'title':'整理','text':'模型整理的候选'})
     task=tasks.enqueue(pid,'studio',{'action':'note','note_id':note['id']})
-    result=tasks.dispatch(task)
+    result=dispatch_claimed(task)
     assert result['candidate']['text']=='模型整理的候选' and store.get(pid,note['id'])['data']['text']=='我的原想法'
 
 def test_comment_thread_and_ai_reply_preserve_selection(client,monkeypatch):
@@ -129,7 +130,7 @@ def test_comment_thread_and_ai_reply_preserve_selection(client,monkeypatch):
     root=ai.add_comment(pid,{'section_id':sid,'revision_id':current['id'],'node_id':node['attrs']['nodeId'],'quote':'研究论断','text':'请补充依据'})
     reply=ai.add_comment(pid,{'section_id':sid,'parent_id':root['id'],'text':'准备补充原件'})
     mock_model(monkeypatch,{'text':'建议明确适用范围与来源。'})
-    task=tasks.enqueue(pid,'studio',{'action':'comment_reply','comment_id':root['id']});result=tasks.dispatch(task)
+    task=tasks.enqueue(pid,'studio',{'action':'comment_reply','comment_id':root['id']});result=dispatch_claimed(task)
     assert reply['data']['parent_id']==root['id'] and result['data']['author']=='ai'
     assert ai.comment_context(pid,root)[3]
 
@@ -140,9 +141,9 @@ def test_completion_rejects_stale_versions(client,monkeypatch):
     # Dispatch through the same execution epoch that the worker establishes.
     db.execute("UPDATE tasks SET status='running',attempt=1 WHERE id=?",(task['id'],))
     task=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
-    assert tasks.dispatch(task)['text']=='短续文'
+    assert dispatch_claimed(task)['text']=='短续文'
     save(client,sid,'修改后的正文。',revision['id'])
-    with pytest.raises(ValueError,match='版本'):tasks.dispatch(task)
+    with pytest.raises(ValueError,match='版本'):dispatch_claimed(task)
 
 def test_latex_archive_contains_actual_body_bibliography_and_instructions(client):
     pid=project(client);sid=section(client,pid);save(client,sid,'正文包含 50% & 转义测试。')
@@ -271,11 +272,11 @@ def test_metadata_graph_inherits_original_egress_policy(client):
 def test_revoked_document_is_not_resent_through_conversation_history(client,monkeypatch):
     pid=project(client);original=file(client,pid,'Confidential original.');conversation=store.save(pid,'conversation',{'title':'讨论'})
     mock_model(monkeypatch,{'text':'Source-derived reply','citations':[]})
-    task=ai.send_message(pid,conversation['id'],{'text':'read','file_ids':[original['id']],'use_knowledge':False});tasks.dispatch(task)
+    task=ai.send_message(pid,conversation['id'],{'text':'read','file_ids':[original['id']],'use_knowledge':False});dispatch_claimed(task)
     db.execute("UPDATE tasks SET status='succeeded' WHERE id=?",(task['id'],));db.execute("UPDATE files SET egress='local_only' WHERE id=?",(original['id'],))
     task2=ai.send_message(pid,conversation['id'],{'text':'continue','file_ids':[],'use_knowledge':False})
     monkeypatch.setattr(tasks,'model_call',lambda *args,**kwargs:pytest.fail('Revoked history must not reach model'))
-    with pytest.raises(HTTPException):tasks.dispatch(task2)
+    with pytest.raises(HTTPException):dispatch_claimed(task2)
 
 def test_new_records_and_blobs_survive_complete_backup_and_offline_cli(client):
     from app import exports as workbench_exports
@@ -330,4 +331,4 @@ def test_record_lists_keep_latest_messages_and_translation_cache_is_not_capped(c
     assert reading.document(pid,original['id'])['units'][0]['translation']=='已完成译文'
     monkeypatch.setattr(tasks,'model_call',lambda *args,**kwargs:pytest.fail('Completed translation should not be requested again'))
     task=tasks.enqueue(pid,'studio',{'action':'translate','file_id':original['id'],'language':'zh-CN'})
-    assert tasks.dispatch(task)['cached_parts']==1
+    assert dispatch_claimed(task)['cached_parts']==1

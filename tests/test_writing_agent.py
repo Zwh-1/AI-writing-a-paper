@@ -21,6 +21,8 @@ def env(tmp_path,monkeypatch):
     with TestClient(main.app) as c:
         c.headers['X-CSRF-Token']=c.post('/api/v1/session',json={'token':security.BOOTSTRAP_TOKEN}).json()['csrf']
         pid=c.post('/api/v1/projects',json={'title':'证据写作测试','budget':20}).json()['id']
+        # Keep the single-response coordinator fixture explicit; research tests opt in.
+        db.set_setting('research_policy:'+pid,{'depth':'standard'})
         # This isolated project uses only the synthetic transport below. The
         # production invoice gate is exercised by test_expense_evidence.py.
         db.set_setting('expense_policy:'+pid,{'require_pricing_basis':False,'block_on_unresolved':False})

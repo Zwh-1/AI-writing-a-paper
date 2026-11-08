@@ -30,6 +30,14 @@ def content(sources):return db.dumps({'sources':[outgoing(source) for source in 
 
 
 def token_upper_bound(system,user):
+    from .optimization import enabled
+    if enabled('tokens'):
+        from .token_measurement import input_estimate
+        return input_estimate(system,user)
+    return legacy_token_upper_bound(system,user)
+
+
+def legacy_token_upper_bound(system,user):
     # No tokenizer is assumed for relay model aliases. Reserve conservatively for
     # UTF-8 text and protocol overhead; record the method instead of claiming exact tokens.
     return len((system+'\n'+user).encode('utf-8'))+512

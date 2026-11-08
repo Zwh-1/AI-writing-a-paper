@@ -17,6 +17,8 @@ def dependency(module, attribute):
 
 
 def status():
+    from ..mcp_integration.health import status as mcp_status
+    from ..deepagent_runtime.health import status as deep_status
     dependencies = {name: dependency(*spec) for name, spec in {
         'runnable': ('langchain_core.runnables', 'RunnableLambda'),
         'tools': ('langchain_core.tools', 'StructuredTool'),
@@ -50,7 +52,5 @@ def status():
         'independent_checks_parallel': True, 'automatic_paid_evaluation': False}
     return {'ready': all(value for key, value in capabilities.items() if key != 'automatic_paid_evaluation'),
             'dependencies': dependencies, 'checkpoint': checkpoint_status, 'capabilities': capabilities,
-            'integrations': {'mcp': {'available': False, 'status': 'not_implemented',
-                'registered_servers': 0, 'external_tools_enabled': False,
-                'reason': '现有工具使用宿主注册表；尚无MCP协议传输或客户端适配器'}},
+            'integrations': {'mcp': mcp_status(),'deepagents':deep_status()},
             'note': '依赖按当前进程实际加载结果检查；检查点只读检查，不代表已验证写入。'}

@@ -162,6 +162,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/integrations/mcp/backup/restore",
+    "/projects/{project_id}/integrations/mcp/backup/actions/restore",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/expenses/account-observations",
     "/projects/{project_id}/billing/entries/account-observations",
     [
@@ -742,6 +749,14 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/research-policy",
+    "/projects/{project_id}/research/policy",
+    [
+      "GET",
+      "PUT"
+    ]
+  ],
+  [
     "/projects/{pid}/studio/status",
     "/projects/{project_id}/research/status",
     [
@@ -810,6 +825,14 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/sections/{section_id}/actions/accept",
     [
       "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/research-runs",
+    "/projects/{project_id}/research/runs",
+    [
+      "POST",
+      "GET"
     ]
   ],
   [
@@ -912,6 +935,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/evidence-knowledge/evaluations/{identity}/human-review",
     "/projects/{project_id}/knowledge/sources/evaluations/{resource_id}/human-review",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
+    "/projects/{project_id}/integrations/mcp/calls/{call_id}/actions/actions/cancel",
     [
       "POST"
     ]
@@ -1297,6 +1327,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/research-runs/{run_id}/resume",
+    "/projects/{project_id}/research/runs/{run_id}/actions/resume",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/research-runs/{run_id}/cancel",
+    "/projects/{project_id}/research/runs/{run_id}/actions/cancel",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/studio/proposals/{identity}/adopt",
     "/projects/{project_id}/writing/proposals/{resource_id}/adopt",
     [
@@ -1586,6 +1630,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/research-runs/{run_id}",
+    "/projects/{project_id}/research/runs/{run_id}",
+    [
+      "GET"
+    ]
+  ],
+  [
     "/projects/{pid}/studio/notes/{identity}/ai",
     "/projects/{project_id}/notes/{resource_id}/ai",
     [
@@ -1600,6 +1651,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/cancel",
+    "/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/actions/cancel",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/evidence-knowledge/units/{uid}/disputes/{did}/resolve",
     "/projects/{project_id}/knowledge/sources/units/{unit_id}/disputes/{dispute_id}/resolve",
     [
@@ -1609,6 +1667,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/read",
     "/projects/{project_id}/reading/documents/{file_id}/assets/{sha256}/read",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/projects/{pid}/research-runs/{run_id}/artifacts/{artifact_id}",
+    "/projects/{project_id}/research/runs/{run_id}/artifacts/{artifact_id}",
     [
       "GET"
     ]

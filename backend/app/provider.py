@@ -197,7 +197,9 @@ def apply_request_options(configuration,options=None):
         value=options['max_output_tokens']
         if type(value) is not int or value<128:raise ValueError('请求输出上限必须是不小于128的整数')
         c['max_output_tokens']=min(int(c['max_output_tokens']),value)
-    if options.get('reasoning_effort') in ('low','high','max'):c['reasoning_effort']=options['reasoning_effort']
+    if 'reasoning_effort' in options:
+        if options['reasoning_effort'] not in ('low','medium','high','max'):raise ValueError('推理强度无效')
+        c['reasoning_effort']=options['reasoning_effort']
     return c
 
 def config():
@@ -295,8 +297,8 @@ def _response_error(response,operation='中转站'):
     """Only explicit rejections may trigger another provider; unknown outcomes never do."""
     reject_html_gateway(response,operation)
     if response.status_code==429:
-        try:delay=max(0,min(20,float(response.headers.get('retry-after',''))))
-        except ValueError:delay=None
+        from .retry_policy import parse_retry_after
+        delay=parse_retry_after(response.headers.get('retry-after'))
         raise ProviderError(operation+'明确拒绝本次请求：触发速率限制',retryable=True,retry_after=delay,fallback_allowed=True)
     if response.status_code>=500:raise ProviderError(f'{operation} HTTP {response.status_code}，远端是否执行未知，请核实后重试',unknown=True)
     if response.status_code>=400:
@@ -329,19 +331,10 @@ def generate(system,user,images=None):
         from .writing_agent.provider_adapter import transport
         return transport(system,user,c,images)
     if not c.get('model'): raise ProviderError('请先选择中转站实际支持的模型 ID')
-    protocol=c['protocol'];limit=int(c.get('max_output_tokens',8192));images=images or []
-    if protocol not in ('openai','responses') or 'gemini' in c['model'].lower():raise ProviderError('模型配置已停用，请选择 DeepSeek 或 GPT')
-    if protocol=='responses':
-        path='/v1/responses';content=[{'type':'input_text','text':user}]+[{'type':'input_image','image_url':'data:'+i['mime']+';base64,'+i['data']} for i in images]
-        body={'model':c['model'],'instructions':system,'input':[{'role':'user','content':content}],'max_output_tokens':limit,'store':False}
-    else:
-        path='/v1/chat/completions';content=user if not images else [{'type':'text','text':user}]+[{'type':'image_url','image_url':{'url':'data:'+i['mime']+';base64,'+i['data']}} for i in images]
-        output_key='max_completion_tokens' if re.search(r'(?:^|/)gpt-(?:[5-9]|[1-9][0-9])',c['model'],re.I) else 'max_tokens'
-        body={'model':c['model'],'messages':[{'role':'system','content':system},{'role':'user','content':content}],output_key:limit,'stream':False}
-        if c.get('json_mode'): body['response_format']={'type':'json_object'}
-        if 'thinking_enabled' in c:body['thinking']={'type':'enabled' if c['thinking_enabled'] else 'disabled'}
-        if c.get('reasoning_effort') in ('low','high','max'):body['reasoning_effort']=c['reasoning_effort']
-    with client(c) as h:
+    from .provider_request import prepare,prepared_scope
+    prepared=prepare(system,user,c,images,key=(_REQUEST.get() or {}).get('key'))
+    protocol=c['protocol'];path=prepared.path;body=prepared.body
+    with prepared_scope(prepared),client(c) as h:
         try: r=h.post(endpoint(c['base_url'],path),headers=headers(protocol),json=body)
         except (httpx.ConnectTimeout,httpx.ConnectError) as e:
             error=ProviderError('建立HTTP连接前失败，未发送模型请求。'+type(e).__name__,retryable=True)
@@ -363,7 +356,8 @@ def _pool_generate_once(system,user,images,ep):
     if ep is None:
         # Fall back to the legacy single-config path so existing settings keep working.
         return generate(system,user,images), {'id': None, 'name': 'legacy'}, get_key()
-    c=apply_request_options(deepseek_pool._endpoint_to_provider(ep))
+    from .provider_request import resolve_attempt_config,prepare,prepared_scope
+    c=resolve_attempt_config(deepseek_pool._endpoint_to_provider(ep),config())
     from .official_api_policy import assert_allowed
     assert_allowed(c)
     if images:c.update(streaming=False,json_mode=False)
@@ -372,21 +366,14 @@ def _pool_generate_once(system,user,images,ep):
         raise ProviderError('端点密钥未配置，无法请求：'+ep.get('name',''))
     if not c.get('model'):
         raise ProviderError('端点未选择模型 ID：'+ep.get('name',''))
-    protocol=c['protocol'];limit=int(c.get('max_output_tokens',8192));images=images or []
-    if protocol not in ('openai','responses') or 'gemini' in c['model'].lower():
-        raise ProviderError('端点模型配置已停用，请选择 DeepSeek 模型：'+ep.get('name',''))
-    if protocol=='responses':
-        path='/v1/responses';content=[{'type':'input_text','text':user}]+[{'type':'input_image','image_url':'data:'+i['mime']+';base64,'+i['data']} for i in images]
-        body={'model':c['model'],'instructions':system,'input':[{'role':'user','content':content}],'max_output_tokens':limit,'store':False}
-    else:
-        path='/v1/chat/completions';content=user if not images else [{'type':'text','text':user}]+[{'type':'image_url','image_url':{'url':'data:'+i['mime']+';base64,'+i['data']}} for i in images]
-        output_key='max_completion_tokens' if re.search(r'(?:^|/)gpt-(?:[5-9]|[1-9][0-9])',c['model'],re.I) else 'max_tokens'
-        body={'model':c['model'],'messages':[{'role':'system','content':system},{'role':'user','content':content}],output_key:limit,'stream':False}
-        if c.get('json_mode'): body['response_format']={'type':'json_object'}
-        if 'thinking_enabled' in c:body['thinking']={'type':'enabled' if c['thinking_enabled'] else 'disabled'}
-        if c.get('reasoning_effort') in ('low','high','max'):body['reasoning_effort']=c['reasoning_effort']
+    if c.get('agent_transport'):
+        from .writing_agent.provider_adapter import transport
+        with request_scope(c,key):result=transport(system,user,c,images)
+        return result,ep,key
+    prepared=prepare(system,user,c,images,key=key)
+    protocol=c['protocol'];path=prepared.path;body=prepared.body
     with request_scope(c, key):
-        with client(c) as h:
+        with prepared_scope(prepared),client(c) as h:
             try: r=h.post(endpoint(c['base_url'],path),headers=headers(protocol),json=body)
             except (httpx.ConnectTimeout,httpx.ConnectError) as e:
                 error=ProviderError('建立HTTP连接前失败，未发送模型请求。'+type(e).__name__,retryable=True)
@@ -433,8 +420,7 @@ def pool_generate(system,user,images=None,on_retry=None):
         if not deepseek_pool._healthy(ep):
             continue
         tried.append(ep)
-    if not tried:
-        tried=endpoints
+    if not tried:raise ProviderError('端点断路器均处于冷却期，请稍后重试')
     for ep in tried:
         used_endpoint_ids.append(ep.get('id'))
         # 故障切换到新端点时自动适配该 API 的计价结构，避免因缺失报价而阻断。
@@ -466,10 +452,10 @@ def pool_generate(system,user,images=None,on_retry=None):
                 failover_allowed=kind in strategy.get('failover_on',[])
                 if not failover_allowed:
                     raise
-                if on_retry and attempt<same_retry:
-                    delay=deepseek_pool.retry_delay(attempt,kind,retry_after=e.retry_after)
-                    on_retry(ep,attempt,kind,delay)
+                from .retry_policy import wait_before_retry
+                wait_before_retry(e,attempt,ep=ep,on_retry=on_retry)
                 if attempt<same_retry:
+                    if not deepseek_pool._healthy(ep):break
                     continue
         # Exhausted this endpoint; rotate before trying the next.
         if strategy.get('mode')=='round_robin':

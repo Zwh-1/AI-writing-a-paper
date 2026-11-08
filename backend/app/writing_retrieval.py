@@ -63,13 +63,20 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     channels = set(CHANNELS if channels is None else channels)
     if not channels <= CHANNELS:
         raise HTTPException(422, '写作素材检索通道无效')
+    from .quality_experiments import scoped_refs
+    experiment_scope=scoped_refs(pid)
+    if experiment_scope is not None:
+        keys={(r['type'],r['id']) for r in experiment_scope}
+        source_refs=experiment_scope if source_refs is None else [r for r in source_refs if (r['type'],r['id']) in keys]
     if source_refs is not None:
         refs.validate(pid, source_refs, remote=remote)
     allowed = {(r['type'], r['id']) for r in source_refs or []}
     hits = []; gaps = []; started = time.perf_counter()
+    from .optimization import enabled
+    v2=enabled('retrieval');pool_limit=30 if v2 else limit
     if 'literature' in channels:
         from .knowledge_service import search as lookup
-        result = lookup(pid, query[:5000], limit, remote=remote)
+        result = lookup(pid, query[:5000], pool_limit, remote=remote)
         for hit in result['items']:
             kind = 'unit' if hit.get('knowledge_unit_id') else 'source'
             identity = hit.get('knowledge_unit_id') or hit['id']
@@ -77,7 +84,8 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                 ref = _ref(pid, kind, identity, remote, file_id=hit['file_id'])
                 hits.append(_preview(pid, ref, hit.get('reference_title') or hit['name'],
                                      hit.get('text', ''), 'literature', remote,
-                                     locator=hit.get('locator', {}), file_id=hit['file_id']))
+                                     locator=hit.get('locator', {}), file_id=hit['file_id'],
+                                     upstream={k:hit[k] for k in ('fusion_rank','rerank_rank','rerank_score','ranking_locator') if k in hit},matched_chunks=hit.get('matched_chunks',[])))
             except HTTPException as exc:
                 if exc.status_code not in (403, 404, 409):raise
         gaps.extend({'reason': warning, 'channel': 'literature'} for warning in result.get('warnings', []))
@@ -106,7 +114,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                 if not _score(text, query) and ('evidence', item['id']) not in allowed:continue
                 ref = _ref(pid, 'evidence', item['id'], remote)
                 hits.append(_preview(pid, ref, item['payload'].get('title') or item['kind'], text,
-                                     'project', remote, evidence_kind=item['kind']))
+                                     'project', remote, evidence_kind=item['kind'],_full_score=_score(text,query)))
             except HTTPException as exc:
                 if exc.status_code not in (403, 404, 409):raise
     if 'products' in channels:
@@ -127,7 +135,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                 hits.append(_preview(pid, ref, value['title'], value['text'], 'products', remote))
             except HTTPException as exc:
                 if exc.status_code not in (403, 404, 409, 422):raise
-            if sum(h['channel'] == 'products' for h in hits) >= limit:break
+            if sum(h['channel'] == 'products' for h in hits) >= pool_limit:break
     if 'rules' in channels:
         project = security.require_project(pid)
         package = db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?', (project['rule_package_id'], pid))
@@ -137,9 +145,10 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
             for rule in applicable(package, section, 'generate'):
                 hits.append(_preview(pid, ref, '已发布论文规则', rule['statement'], 'rules', remote,
                                      rule_id=rule['id'], modality=rule['modality']))
-    if allowed:
+    if source_refs is not None:
         hits = [h for h in hits if (h['source_ref']['type'], h['source_ref']['id']) in allowed or
                 h.get('file_id') and ('file', h['file_id']) in allowed]
+    if v2:return _rank_v2(pid,sid,query,hits,gaps,channels,limit,started)
     unique = {}
     for hit in hits:
         key = (hit['source_ref']['type'], hit['source_ref']['id'], hit.get('rule_id'))
@@ -155,6 +164,42 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
             'query': query, 'items': chosen, 'total_candidates': len(ranked), 'gaps': gaps,
             'read_scope': 'search_preview_not_evidence', 'external_requests': False,
             'timings_ms': {'total': round((time.perf_counter() - started) * 1000, 3)}}
+
+
+def _rank_v2(pid,sid,query,hits,gaps,channels,limit,started):
+    order=sorted(channels);merged={};groups={}
+    for channel in order:
+        candidates=[h for h in hits if h['channel']==channel]
+        if channel=='project':candidates.sort(key=lambda h:(-h.get('_full_score',0),h['id']))
+        groups[channel]=[]
+        for rank,hit in enumerate(candidates[:30],1):
+            key=(hit['source_ref']['type'],hit['source_ref']['id'],refs.digest(hit['source_ref']),hit.get('rule_id'))
+            value=merged.setdefault(key,{**hit,'channel_ranks':{},'selected_by':None})
+            value.pop('_full_score',None);value['channel_ranks'][channel]=rank
+            groups[channel].append(key)
+    chosen=[]
+    for channel in order:
+        if groups[channel] and len(chosen)<limit:
+            key=groups[channel][0]
+            if key not in chosen:chosen.append(key);merged[key]['selected_by']='channel_coverage'
+    remaining=sorted((key for key in merged if key not in chosen),key=lambda key:(
+        -sum(1/(60+r) for r in merged[key]['channel_ranks'].values()),
+        min(order.index(c) for c in merged[key]['channel_ranks']),str(key)))
+    for key in remaining[:limit-len(chosen)]:chosen.append(key);merged[key]['selected_by']='reciprocal_rank'
+    items=[merged[k] for k in chosen]
+    trace={'strategy_version':'channel_order_v2','channel_order':order,'candidate_keys':[list(k) for k in merged],
+           'selected':[{'source_ref':h['source_ref'],'channel_ranks':h['channel_ranks'],'selected_by':h['selected_by'],
+                        'upstream':h.get('upstream',{}),'matched_chunks':h.get('matched_chunks',[])} for h in items]}
+    from .task_transitions import active_owner
+    owner=active_owner();receipt=None
+    if owner and owner['project_id']==pid:
+        from .context_receipts import save
+        task=db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],))
+        receipt=save(task,'material_search','ranking',trace,scope_key=refs.digest({'query':query,'sid':sid}))
+    return {'schema':'writing.material_search.v2','project_id':pid,'section_id':sid,'query':query,'items':items,
+        'total_candidates':len(merged),'gaps':gaps,'ranking_trace':trace,'ranking_trace_ref':receipt,
+        'read_scope':'search_preview_not_evidence','external_requests':False,
+        'timings_ms':{'total':round((time.perf_counter()-started)*1000,3)}}
 
 
 def _entry(pid, ref, title, text, kind, *, locator=None, conditions=(), reference_ids=(), **extra):
@@ -227,6 +272,8 @@ def _empty_patch():
 def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, remote=True):
     """Resolve exact source handles. Client previews/text are never accepted."""
     _section(pid, sid); query = _query(query, 8)
+    from .quality_experiments import scoped_refs
+    experiment_scope=scoped_refs(pid)
     if not isinstance(candidates, list) or len(candidates) > 40 or type(max_chars) is not int or not 200 <= max_chars <= 200000:
         raise HTTPException(422, '素材读取范围或预算无效')
     groups = {key: [] for key in ('constraints', 'primary_evidence', 'guidance', 'derived_context')}
@@ -234,6 +281,7 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
     for candidate in candidates:
         if not isinstance(candidate, dict):raise HTTPException(422, '素材候选无效')
         ref = candidate.get('source_ref', candidate)
+        if experiment_scope is not None and not any(all(ref.get(k)==r.get(k) for k in ('type','id','version')) for r in experiment_scope):raise HTTPException(403,'材料超出实验登记范围')
         refs.validate(pid, [ref], remote=remote)
         key = (ref['type'], ref['id'])
         if key in seen:continue
@@ -254,14 +302,22 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                                material_use=policy.source_context(original, intent))
                 target = 'primary_evidence' if intent == 'research' else 'guidance'
                 if kind == 'unit':
-                    checked = units.read(pid, identity, remote=remote, before=0, after=0, max_chars=max(200, remaining), intent=intent)
+                    read_kwargs={}
+                    from .optimization import enabled
+                    if enabled('reading') and len(source['text'])>remaining:
+                        matched=candidate.get('upstream',{}).get('ranking_locator') or next(iter(candidate.get('matched_chunks',[])),{})
+                        at=matched.get('char_start',matched.get('start_cp'))
+                        if at is not None and remaining>=200:
+                            start=max(0,min(at-400,len(source['text'])-remaining));read_kwargs={'start':start,'end':min(len(source['text']),start+remaining)}
+                    checked = units.read(pid, identity, remote=remote, before=0, after=0, max_chars=min(40000,max(200, remaining)), intent=intent,**read_kwargs)
                     if checked['status'] != 'read':
                         gaps.append({'source_ref': ref, 'reason': checked.get('action', '完整单元超过剩余预算，未裁剪')});continue
                     entry['text'] = checked['text']; entry['read_scope'] = checked.get('scope', 'complete_unit')
+                    entry['reading_receipt_ref']=checked.get('reading_receipt_ref')
                     if intent == 'research':additions['knowledge_units'].append(checked)
                 elif intent == 'research':
                     additions['sources'].append({'id': identity, 'file_id': original['id'], 'location': locator, 'text': text})
-                if intent == 'guidance':
+                if intent == 'guidance' and experiment_scope is None:
                     # A ranked source can separate a teaching label from its
                     # example. Provide the full parsed teaching document.
                     from .document_reading import outline
@@ -303,7 +359,8 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                 gaps.append({'source_ref': ref, 'reason': '完整素材超过剩余读取预算，未截取内容'});continue
             remaining -= size; groups[target].append(entry)
             for name in patch:patch[name].extend(additions[name])
-            trace.append({'action': 'read', 'source_ref': ref, 'characters': size, 'read_scope': entry['read_scope'], 'actual_use': False})
+            trace.append({'action': 'read', 'source_ref': ref, 'characters': size, 'read_scope': entry['read_scope'], 'actual_use': False,
+                'reading_receipt_ref':entry.get('reading_receipt_ref'),'upstream':candidate.get('upstream',{}),'matched_chunks':candidate.get('matched_chunks',[])})
         except HTTPException as exc:
             # Explicit invalid handles/permissions fail closed; only a bounded
             # valid resource that cannot fit is represented as an optional gap.
@@ -323,16 +380,21 @@ def prepare(pid, sid, query, *, operation='generate', limit=8, max_chars=24000,
     findings = search(pid, sid, query, limit=limit, channels=channels, source_refs=source_refs, remote=remote)
     # Explicit handles are selected by the human/runtime; automatic search
     # results are navigation candidates and require server-side resolution.
-    candidates = [{'source_ref': ref} for ref in source_refs] if source_refs else findings['items']
-    optional = candidates if source_refs else [hit for hit in candidates if hit['source_ref']['type'] not in ('unit', 'source', 'rule_package')]
+    from .quality_experiments import scoped_refs
+    experiment_scope=scoped_refs(pid)
+    if experiment_scope is not None:source_refs=experiment_scope
+    from .optimization import enabled as optimization_enabled
+    ranked_reading=optimization_enabled('retrieval')
+    candidates = findings['items'] if experiment_scope is not None or ranked_reading else ([{'source_ref': ref} for ref in source_refs] if source_refs is not None else findings['items'])
+    optional = candidates if source_refs is not None or ranked_reading else [hit for hit in candidates if hit['source_ref']['type'] not in ('unit', 'source', 'rule_package')]
     bundle = read(pid, sid, optional, query, operation=operation, max_chars=max_chars, remote=remote)
     groups = {key: bundle[key] for key in ('constraints', 'primary_evidence', 'guidance', 'derived_context')}
     patch = bundle['context_patch']; gaps = bundle['gaps'] + findings['gaps']; trace = bundle['retrieval_trace']
     trace.insert(0, {'action': 'search', 'query': query, 'candidates': findings['total_candidates'],
-                     'source_refs': [hit['source_ref'] for hit in findings['items']], 'timings_ms': findings['timings_ms'], 'actual_use': False})
+                     'source_refs': [hit['source_ref'] for hit in findings['items']], 'ranking_trace_ref':findings.get('ranking_trace_ref'),'timings_ms': findings['timings_ms'], 'actual_use': False})
     enabled = set(CHANNELS if channels is None else channels)
     remaining = max(0, max_chars - sum(len(e['text']) for group in groups.values() for e in group))
-    if 'literature' in enabled and remaining and not source_refs:
+    if 'literature' in enabled and remaining and source_refs is None and not ranked_reading:
         if library_context is None:
             from .document_preparation import prepare as prepare_documents
             hits = [hit for hit in findings['items'] if hit['channel'] == 'literature']
@@ -356,7 +418,7 @@ def prepare(pid, sid, query, *, operation='generate', limit=8, max_chars=24000,
                 groups['primary_evidence'].append(_entry(pid, ref, source.get('name', '文献原文'), source['text'], 'literature', file_id=source['file_id'], locator=db.loads(source['locator'], {}), reference_ids=_book_ids(pid, source['file_id'])))
                 remaining -= len(source['text'])
         patch['document_readings'].extend(library_context.get('document_readings', []));gaps.extend(library_context.get('gaps', []))
-    if 'guidance' in enabled and remaining and not source_refs:
+    if 'guidance' in enabled and remaining and source_refs is None and not ranked_reading:
         if guidance_context is None:
             from .guidance_preparation import prepare as prepare_guidance
             guidance_context = prepare_guidance(pid, sid, query, max_chars=remaining)

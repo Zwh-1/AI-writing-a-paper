@@ -233,9 +233,13 @@ def compile_file(task,fid,mode='literal',progress=None,namespace=None):
                     adopted=adopt_candidates(pid,observed,candidates,doc,mode);adopted['run_ids']=new_runs;adopted['candidates']=candidates
                     db.execute("UPDATE knowledge_build_items SET status='completed',result_json=?,error=NULL,updated_at=? WHERE id=?",(db.dumps(adopted),db.now(),itemid))
                 except Exception as error:
+                    from .task_scheduling import WorkUnitYield
+                    if isinstance(error,WorkUnitYield):raise
                     state='outcome_unknown' if isinstance(error,provider.ProviderError) and error.unknown else 'completed_invalid' if isinstance(error,HTTPException) and isinstance(error.detail,dict) and error.detail.get('code') in ('KNOWLEDGE_OUTPUT_INVALID','INVALID_QUOTE') else 'failed'
                     db.execute('UPDATE knowledge_build_items SET status=?,error=?,updated_at=? WHERE id=?',(state,str(error)[:500],db.now(),itemid));raise
             assertions.extend(adopted['assertion_ids']);entities.extend(adopted['entity_ids'])
+            from .task_scheduling import boundary
+            boundary(task,{'file_id':fid,'unit_id':row['id'],'completed_range':[start,end]})
         if progress:progress(index+1,len(rows))
     pages=document_page(pid,original,doc,assertions,mode) if doc and assertions else []
     if doc:

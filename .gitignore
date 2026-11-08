@@ -42,6 +42,14 @@ docs/**
 # Public route manifests contain API paths and owners only.
 !docs/api-contract-v2.json
 
+# Public MCP design and acceptance manifests contain no user data or secrets.
+!docs/MCP接入覆盖索引_2026-11-08.json
+!docs/mcp/
+docs/mcp/*
+!docs/mcp/requirements.v1.json
+!docs/mcp/acceptance-record.template.json
+!docs/mcp/implementation-record.v1.json
+
 # Build copies of formula fonts come from the pinned npm dependency.
 frontend/public/mathlive-fonts/
 

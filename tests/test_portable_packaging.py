@@ -40,6 +40,12 @@ def test_explicit_small_profile_excludes_large_resources_and_retains_complete_ap
     assert not any('/jieba/lac_small/' in n for n in names)
     assert '.runtime/python-deps/jieba/__init__.py' in names
     assert not any(package._private(n) for n in names)
+    assert 'services/deepagents_worker/main.py' in names
+    assert '.runtime/deepagents-deps/deepagents/__init__.py' in names
+    assert '.runtime/deepagents-manifest.json' in names
+    assert 'deployment/requirements-deepagents.lock.txt' in names
+    sdk_manifest = json.loads((ROOT / '.runtime/deepagents-manifest.json').read_text(encoding='utf-8'))
+    assert {'.runtime/deepagents-deps/' + name for name in sdk_manifest['files']} <= names
 
 
 def test_dependency_dedup_keeps_the_actual_advanced_version_and_namespace(tmp_path):

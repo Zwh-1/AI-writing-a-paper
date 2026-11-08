@@ -38,7 +38,9 @@ def model_instance(name,download=False,cross=False):
             with _LOCK:cached=_MODELS.get(key)
             if cached is None:
                 cached=cls(model_name=name,cache_dir=str(ROOT/'.runtime/models'),specific_model_path=local['path'],local_files_only=True,threads=2)
-                with _LOCK:_MODELS[key]=cached
+                with _LOCK:
+                    _MODELS[key]=cached
+                    model_install._LOADED.setdefault(name,[]).append({'fingerprint':local['fingerprint'],'cross_encoder':cross,'instance_id':str(id(cached))})
         return cached
 
 
@@ -88,6 +90,11 @@ def build_index(pid,progress=None,knowledge=False):
         batch=changed[start:start+16];vectors=embed([embedding_text(s) for s in batch],cfg['model'])
         with db.transaction() as c:
             for s,v in zip(batch,vectors):c.execute('INSERT OR REPLACE INTO neural_vectors VALUES(?,?,?,?,?,?)',(s['id'],namespace,hashlib.sha256(embedding_text(s).encode()).hexdigest(),len(v),v.tobytes(),db.now()))
+        from .task_transitions import active_owner
+        owner=active_owner()
+        if owner:
+            from .task_scheduling import boundary
+            boundary(db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)),{'indexed_source':batch[-1]['id']})
     return {'model':cfg['model'],'indexed':len(changed),'sources':len(sources),'external_paper_requests':0,'engine':'FastEmbed ONNX CPU'}
 
 def reciprocal_rank_fusion(keyword,semantic,limit,rank_constant=60):
@@ -222,7 +229,7 @@ def _unit_vector(row,dimension):
 def _unit_candidates(rows,dimension):
     candidates=[];signature=hashlib.sha256()
     fields=('unit_id','chunk_id','parse_id','file_id','file_hash','input_hash',
-            'text_hash','current_hash','dimension')
+            'text_hash','current_hash','dimension','char_start','char_end')
     for row in sorted(rows,key=lambda value:(value['chunk_id'],value['unit_id'])):
         raw=row.get('vector')
         if (type(row.get('dimension')) is not int or row['dimension']!=dimension
@@ -293,6 +300,26 @@ def unit_dense_scores(pid,namespace,rows,query_vector,*,cache_enabled=True,limit
         value=float(score)
         if math.isfinite(value) and (identity not in best or value>best[identity]):best[identity]=value
     return sorted(best.items(),key=lambda pair:(-pair[1],pair[0]))[:limit],hit
+
+
+def unit_dense_hits(pid,namespace,rows,query_vector,*,cache_enabled=True,limit=100,max_chunks=3):
+    """Chunk identities stay attached to matrix rows; no original text is cached."""
+    from .ai_contracts.retrieval import MatchedChunkV1
+    keyed=[{**r,'unit_id':r['chunk_id']} for r in rows]
+    pairs,cache_hit=unit_dense_scores(pid,namespace+'.unit.chunk.hits.v1',keyed,query_vector,
+        cache_enabled=cache_enabled,limit=len(keyed))
+    by_id={r['chunk_id']:r for r in rows};grouped={}
+    for chunk_id,score in pairs:
+        row=by_id[chunk_id]
+        if type(row.get('char_start')) is not int or type(row.get('char_end')) is not int:continue
+        chunk=MatchedChunkV1(unit_id=row['unit_id'],chunk_id=chunk_id,start_cp=row['char_start'],end_cp=row['char_end'],
+            text_hash=row['text_hash'],parse_id=row['parse_id'],file_hash=row['file_hash'],channel='dense',score=score)
+        grouped.setdefault(row['unit_id'],[]).append(chunk.model_dump())
+    result=[]
+    for uid,chunks in grouped.items():
+        chunks.sort(key=lambda x:(-x['score'],x['start_cp'],x['chunk_id']))
+        result.append({'unit_id':uid,'score':chunks[0]['score'],'matched_chunks':chunks[:max_chunks]})
+    return sorted(result,key=lambda x:(-x['score'],x['unit_id']))[:limit],cache_hit
 
 
 def hybrid(pid,query,kind='research',limit=12,remote=False,force=False,knowledge=False,rerank_override=None,file_ids=None):

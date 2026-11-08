@@ -38,7 +38,7 @@ async def boundary(request,call_next):
     origin=request.headers.get('origin')
     configured_origins={value.strip() for value in os.environ.get('PAPER_ALLOWED_ORIGINS','').split(',') if value.strip()} if os.environ.get('PAPER_CONTAINER_DEPLOYMENT')=='1' else set()
     if origin and origin not in {f'http://127.0.0.1:{PORT}',f'http://localhost:{PORT}','http://127.0.0.1:5173','http://localhost:5173','http://testserver',*configured_origins}: return JSONResponse({'detail':'不允许的请求来源'},403)
-    public=request.url.path in ('/api/v1/health','/api/v1/session','/api/v1/studio/zotero/callback','/api/v2/studio/zotero/callback')
+    public=request.url.path in ('/api/v1/health','/api/v1/session','/api/v1/studio/zotero/callback','/api/v2/studio/zotero/callback','/api/v1/mcp/oauth/callback','/api/v2/mcp/oauth/callback')
     if request.url.path.startswith('/api/') and not public:
         if not secrets.compare_digest(request.cookies.get('paper_session',''),security.SESSION_TOKEN): return JSONResponse({'detail':'请通过启动器打开本机工作台'},401)
         if request.method not in ('GET','HEAD','OPTIONS') and not secrets.compare_digest(request.headers.get('x-csrf-token',''),security.SESSION_TOKEN): return JSONResponse({'detail':'会话校验失败'},403)
@@ -648,6 +648,8 @@ def task(tid):
     if t['kind']=='rules_ai':
         from .rule_review_receipts import receipt
         t['review_receipt']=receipt(t)
+    from .task_agents import view as agent_view
+    t['subagents']=agent_view(t)
     return t
 @app.post('/api/v1/tasks/{tid}/cancel')
 def cancel(tid):
@@ -655,10 +657,20 @@ def cancel(tid):
     with db.transaction():
         db.execute('UPDATE tasks SET cancel_requested=1,status=CASE WHEN status=\'queued\' THEN \'cancelled\' ELSE status END WHERE id=?',(tid,))
         db.execute("UPDATE tasks SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE project_id=? AND json_extract(payload,'$.parent_task_id')=? AND status IN ('queued','running')",(t['project_id'],tid))
+        from .task_agents import close_cancelled
+        for child in db.rows("SELECT * FROM tasks WHERE status='cancelled' AND (id=? OR (project_id=? AND json_extract(payload,'$.parent_task_id')=?))",(tid,t['project_id'],tid)):
+            close_cancelled(child)
+        from .deepagent_runtime import journal
+        for research in db.rows("SELECT r.* FROM deepagent_runs r JOIN tasks owner ON owner.id=r.task_id WHERE r.project_id=? AND owner.status='cancelled' AND (owner.id=? OR json_extract(owner.payload,'$.parent_task_id')=?) AND r.status NOT IN ('completed','limited','cancelled','stale')",(t['project_id'],tid,tid)):
+            journal.stop(db.one('SELECT * FROM tasks WHERE id=?',(research['task_id'],)),research,'cancelled','用户已从任务中心取消研究')
     return task(tid)
 @app.post('/api/v1/tasks/{tid}/retry')
 def retry(tid,body:dict):
     t=task(tid)
+    research=db.one("SELECT id FROM deepagent_runs WHERE task_id=? AND status NOT IN ('completed','limited') ORDER BY rowid DESC LIMIT 1",(tid,))
+    if research:
+        from .deepagent_runtime.api import resume as resume_research
+        return resume_research(t['project_id'],research['id'])
     if t['kind']=='write_paper':
         from .paper_writing import resume
         original=db.one('SELECT * FROM tasks WHERE id=?',(tid,))

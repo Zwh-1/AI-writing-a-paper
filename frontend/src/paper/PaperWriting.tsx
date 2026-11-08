@@ -14,12 +14,15 @@ import "./paperWriting.css";
 import DocumentPreview from "./DocumentPreview";
 import EvidenceTrace from "../writing/EvidenceTrace";
 import WritingFlowControls from "../writing/WritingFlowControls";
+import TaskAgentPanel from "../tasks/TaskAgentPanel";
+import { ensureInvestigation, investigationRequest, useInvestigation } from "../investigationContext";
 
 type Row = Record<string, any>;
 type Props = {
   pid: string;
   act: (fn: () => Promise<any>, message?: string) => Promise<any>;
   onChanged?: () => void;
+  investigation?: Row | null;
 };
 
 const amount = (value: number) =>
@@ -34,9 +37,10 @@ const resumable = [
 
 export function PaperWritingButton({ pid, act, onChanged }: Props) {
   const [open, setOpen] = useState(false);
+  const investigation = useInvestigation(pid);
   return (
     <>
-      <button className="btn primary" onClick={() => setOpen(true)}>
+      <button className="btn primary" disabled={investigation.loading || Boolean(investigation.error)} onClick={() => setOpen(true)}>
         <BookOpen size={17} />
         整篇论文写作
       </button>
@@ -45,6 +49,7 @@ export function PaperWritingButton({ pid, act, onChanged }: Props) {
           pid={pid}
           act={act}
           onChanged={onChanged}
+          investigation={investigation.session}
           onClose={() => setOpen(false)}
         />
       )}
@@ -65,12 +70,13 @@ function PaperWorkspace({
   act,
   onChanged,
   initialTask,
+  investigation,
   onClose,
 }: Props & { initialTask?: Row; onClose: () => void }) {
   const [task, setTask] = useState<Row | null>(initialTask ?? null);
   const [preview, setPreview] = useState<Row | null>(null);
   const [study, setStudy] = useState<Row | null>(null);
-  const [instruction, setInstruction] = useState("");
+  const [instruction, setInstruction] = useState<string>(investigation?.data.topic || "");
   const [route, setRoute] = useState("primary");
   const [budget, setBudget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,7 +108,10 @@ function PaperWorkspace({
         setPreview(data);
         if (!initial.current && !fresh.current && data.latest_task_id) {
           const previous = await api(`/tasks/${data.latest_task_id}`);
-          if (active) setTask(previous);
+          if (active) {
+            if (!investigation || previous.payload?.investigation_id === investigation.id) setTask(previous);
+            else setBudget(amount(data.budget.available));
+          }
         } else if (!initial.current) setBudget(amount(data.budget.available));
       })
       .catch((failure) => {
@@ -118,7 +127,7 @@ function PaperWorkspace({
         setStudy(data);
         if (!drafted.current && data?.requirement_draft) {
           drafted.current = true;
-          setInstruction((current) => (current.trim() ? current : data.requirement_draft));
+          setInstruction((current) => current.trim() && current !== investigation?.data.topic ? current : [investigation?.data.topic, data.requirement_draft].filter(Boolean).join("\n\n"));
         }
       })
       .catch(() => undefined);
@@ -243,10 +252,12 @@ function PaperWorkspace({
   const start = () =>
     perform(async () => {
       setPollError("");
+      const session = await ensureInvestigation(pid, { topic: instruction, goal: "full_article" }, initial.current?.payload?.investigation_id);
       const created = await api(`/projects/${pid}/paper-writing`, {
         method: "POST",
         headers: { "Idempotency-Key": startKey.current },
         body: JSON.stringify({
+          ...investigationRequest(session),
           instruction,
           provider_profile: route,
           budget_limit: Number(budget),
@@ -326,7 +337,7 @@ function PaperWorkspace({
       setStudy(data);
       if (data?.requirement_draft) {
         drafted.current = true;
-        setInstruction(data.requirement_draft);
+        setInstruction([investigation?.data.topic, data.requirement_draft].filter(Boolean).join("\n\n"));
       }
     } catch {
       /* 研判只是建议，读取失败不影响发起写作。 */
@@ -599,6 +610,7 @@ function PaperWorkspace({
                 {result.total_sections ?? plan.length} 章
               </span>
             </div>
+            <TaskAgentPanel task={task} />
             {!!task.payload?.revision_source_task_id && (
               <p className="paper-note">
                 第 {task.payload.revision_number} 轮整篇修订：保留 {result.retained_sections ?? 0} 章，

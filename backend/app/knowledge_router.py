@@ -165,6 +165,18 @@ def prepare_readings(pid,question,sid,plan,max_chars=30000):
     security.require_project(pid);section=security.require_section(sid)
     if section['project_id']!=pid:lineage.fail('INVALID_SECTION','章节不属于当前项目',404)
     remaining=max_chars;sessions={};gaps=[];completed=[]
+    from .optimization import enabled
+    if enabled('output'):
+        from .ai_contracts.responses import ReadingPlanV1
+        from . import resource_refs
+        typed=ReadingPlanV1(ranges=[{'source_ref':resource_refs.make(pid,'unit',p['unit_id']),'unit_id':p['unit_id'],
+            'start_cp':p.get('char_start'),'end_cp':p.get('char_end'),'reason':str(p.get('reason','question_scoped_reading'))} for p in plan if p.get('unit_id')],gaps=[]).model_dump()
+        resource_refs.validate(pid,[r['source_ref'] for r in typed['ranges']],remote=True)
+        from .task_transitions import active_owner
+        owner=active_owner()
+        if owner:
+            from .context_receipts import save
+            save(db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)),'reading_plan','reading_plan',typed,schema_version='reading.plan.v1')
     for item in plan:
         size=item['char_end']-item['char_start']
         if size>remaining:

@@ -215,7 +215,7 @@ def stable_input(value):
 def prepare(pid, section, context, knowledge, guidance, query, *, task=None, manifest=None):
     if task:
         from .ai_runtime.policy import frozen
-        if frozen(task).get('graph_version')=='chapter.graph.v3':
+        if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
             from .ai_graphs.chapter import run
             from .tasks import _validate_model_source_inputs,_validate_model_presend
             from .writing_retrieval import validate as validate_bundle
@@ -230,17 +230,43 @@ def prepare(pid, section, context, knowledge, guidance, query, *, task=None, man
             return state['context'],state['bundle'],state['plan'],state['coverage']
     from . import writing_argument, writing_retrieval
     policy = task_settings(pid)
+    investigation = context.pop('_investigation_input', None)
+    shared_bundle = None
+    if investigation:
+        from .investigations import writing_context
+        shared_bundle = writing_context(pid, section['id'], investigation, policy['max_material_chars'])
+        merge_context(context, writing_retrieval.for_writing(shared_bundle))
     context['manuscript_state'] = writing_argument.manuscript_state(context)
     context, coverage = writing_argument.scoped_context(context, policy['context_mode'])
     if not policy['enabled']:
         plan = writing_argument.build(pid, section, context, context.get('writing_brief', {}))
         context['argument_plan'] = writing_argument.for_model(plan)
-        return context, None, plan, coverage
+        return context, shared_bundle, plan, coverage
     bundle = writing_retrieval.prepare(pid, section['id'], query[:5000],
              operation=context.get('operation', 'generate'), max_chars=policy['max_material_chars'],
              library_context=knowledge, guidance_context=guidance)
+    if shared_bundle:
+        bundle = writing_retrieval.combine(pid, section['id'], [bundle, shared_bundle], query[:5000],
+                                           operation=context.get('operation', 'generate'))
     merge_context(context, writing_retrieval.for_writing(bundle))
     context['evidence_bundle'] = writing_retrieval.for_model(bundle)
+    from .optimization import enabled
+    if enabled('reading'):
+        from .ai_contracts.responses import ReadingPlanV1
+        ranges=[]
+        for unit in context.get('knowledge_units',[]):
+            uid=unit.get('unit_id') or unit.get('id')
+            from .resource_refs import make
+            for part in unit.get('passages',[]) or unit.get('passage_locations',[]):
+                ranges.append({'source_ref':make(pid,'unit',part.get('id',uid)),'unit_id':part.get('id',uid),
+                    'start_cp':part.get('range_start'),'end_cp':part.get('range_end'),'reason':'actual_reading_for_question'})
+        typed=ReadingPlanV1(ranges=ranges,gaps=[str(g.get('reason',g)) for g in bundle['gaps']]).model_dump()
+        context['reading_plan']=typed
+        from .task_transitions import active_owner
+        owner=active_owner()
+        if owner:
+            from .context_receipts import save
+            save(db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)),'material_reading','reading_plan',typed,schema_version='reading.plan.v1')
     # Build against the evidence actually collected, not the earlier inventory.
     plan = writing_argument.build(pid, section, context, context.get('writing_brief', {}))
     context['argument_plan'] = writing_argument.for_model(plan)
@@ -366,7 +392,7 @@ def _cached_call_locked(task, system, context, manifest, *, stage, index=0):
                 'http_requests_avoided':1,'new_budget_reserved':0})
             return {'text': security.safe_object(meta['output_blob']).read_text(encoding='utf-8'),
                     'run_id': run['id'], 'cache_hit': True,'local_response_cache_hit':True}
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     wire_system,wire_context,layout_meta=prompt_layout.prepare(task,system,context,stage,index=index)
     output=int(manifest.get('request_options',{}).get('max_output_tokens',provider.config().get('max_output_tokens',8192)))
     if token_upper_bound(wire_system,db.dumps(wire_context))+output>int(provider.config().get('context_limit',32000)):
@@ -840,7 +866,7 @@ def generate(task, section, system, context, manifest, parser):
 
 
 def _stage_budget(system, request, manifest):
-    from .source_payload import token_upper_bound
+    from .token_measurement import input_estimate as token_upper_bound
     from .prompt_layout import prepare as prepare_layout
     cfg = provider.config()
     output = int(manifest.get('request_options', {}).get('max_output_tokens', cfg.get('max_output_tokens',8192)))
@@ -1007,6 +1033,10 @@ def _semantic_request(section, paragraphs, context, local, chunk, sources, task=
 def _parse_semantic_response(text, claims):
     """Validate response structure before accepting any partial batch verdict."""
     value=provider.parse_json(text)
+    from .optimization import enabled
+    if enabled('output'):
+        from .ai_contracts.responses import SemanticResponseV1
+        value=SemanticResponseV1.model_validate(value).model_dump(exclude_none=True)
     if not isinstance(value,dict):raise ValueError('核验响应必须是JSON对象')
     actual=value.get('claim_reviews')
     if not isinstance(actual,list):raise ValueError('核验结果没有逐项主张列表claim_reviews')
@@ -1655,9 +1685,10 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
         dynamic = None
         if requests and research_calls < policy['max_tool_calls']:
             from .writing_tool_runtime import collect
-            dynamic = collect(task, section, query, operation=context.get('operation', 'generate'),
+            from .deepagent_runtime.policy import enabled as deep_enabled
+            dynamic = collect(task, section, query, operation='evidence_repair' if deep_enabled(task,context=context,manifest=manifest) else context.get('operation', 'generate'),
                               initial_context={'requests': requests, 'rules': context.get('rules'),
-                                               'terminology': context.get('terminology', [])},
+                                               'terminology': context.get('terminology', []),'candidate_hash':digest(current),'repair_iteration':iteration},
                               initial_manifest=manifest, max_rounds=policy['max_research_rounds'],
                               max_tool_calls=policy['max_tool_calls'] - research_calls)
             research_calls += len(dynamic.get('tool_observations', []))

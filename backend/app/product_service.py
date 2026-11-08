@@ -19,7 +19,7 @@ def _error(error):
     return str(error.detail.get('message', '来源不可用') if isinstance(error.detail, dict) else error.detail)
 
 
-def content(pid, ref, remote=False):
+def content(pid, ref, remote=False, *, max_text=MAX_TEXT):
     """Resolve the exact selected version. Never accept client-supplied content."""
     if not isinstance(ref, dict) or ref.get('type') not in LABELS:
         raise HTTPException(422, '该类型不支持产物复用')
@@ -124,7 +124,7 @@ def content(pid, ref, remote=False):
         title, text = '图谱论断', db.dumps(db.loads(row['proposition_json'], {}))
     if not text.strip():
         raise HTTPException(422, '产物没有可复用的文本，请在原功能中完善内容')
-    if len(text) > MAX_TEXT:
+    if max_text is not None and len(text) > max_text:
         raise HTTPException(422, '产物超过40000字符，请先在原功能中整理为较小范围')
     refs.validate(pid,[ref],remote)
     return {'title': title, 'text': text, 'source_ref': ref, 'kind': kind,

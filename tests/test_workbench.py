@@ -26,7 +26,11 @@ def client(tmp_path,monkeypatch):
         c.headers['X-CSRF-Token']=res.json()['csrf'];yield c
 
 def project(c,title='测试论文'):
-    r=c.post('/api/v1/projects',json={'title':title});assert r.status_code==200,r.text;return r.json()['id']
+    r=c.post('/api/v1/projects',json={'title':title});assert r.status_code==200,r.text
+    pid=r.json()['id']
+    # These fixtures provide single-response models. Research suites select auto/deep explicitly.
+    db.set_setting('research_policy:'+pid,{'depth':'standard'})
+    return pid
 def manual_package(c,p):
     r=c.post(f'/api/v1/projects/{p}/rules',json={'statement':'写作必须有依据，缺失数据明确标记待补。','modality':'mandatory','scope':'global'});assert r.status_code==200,r.text
     r=c.post(f'/api/v1/projects/{p}/rule-packages');assert r.status_code==200,r.text;return r.json()['id']

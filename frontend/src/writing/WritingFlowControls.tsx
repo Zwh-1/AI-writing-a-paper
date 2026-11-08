@@ -1,3 +1,4 @@
+import ResearchRunPanel from '../research/ResearchRunPanel';
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { GitBranch, LoaderCircle, RefreshCw, Save, Settings2 } from "lucide-react";
 import { writingApi, type WritingArgumentCard, type WritingArgumentPlan, type WritingFlowSettings } from "../api/writing";
@@ -86,7 +87,7 @@ export default function WritingFlowControls({ pid, sections, disabled = false, o
   };
   return <details className="writing-flow-controls" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary><Settings2 size={16} />写作流程与论证计划<span>高级设置</span></summary>
-    <div className="writing-flow-body">
+    <div className="writing-flow-body"><ResearchRunPanel pid={pid}/>
       <div className="writing-flow-tabs" role="tablist" aria-label="写作增强设置">
         <button className={tab === "settings" ? "active" : ""} role="tab" aria-selected={tab === "settings"} onClick={() => setTab("settings")} type="button"><Settings2 size={14} />流程设置</button>
         <button className={tab === "plan" ? "active" : ""} role="tab" aria-selected={tab === "plan"} onClick={() => setTab("plan")} type="button"><GitBranch size={14} />逐章论证计划</button>

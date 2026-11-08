@@ -169,7 +169,9 @@ def start(pid: str, body: dict, request: Request):
     route = body.get('provider_profile', 'primary')
     signature = digest({'instruction': instruction, 'provider_profile': route,
                         'budget_limit': body.get('budget_limit'), 'outline_revision': body.get('outline_revision'),
-                        'section_versions': body.get('section_versions')})
+                        'section_versions': body.get('section_versions'),
+                        'investigation_id': body.get('investigation_id'),
+                        'investigation_revision': body.get('investigation_revision')})
     key = request.headers.get('idempotency-key')
     if key:
         previous = db.one('SELECT * FROM tasks WHERE project_id=? AND idempotency_key=?', (pid, key))
@@ -189,12 +191,14 @@ def start(pid: str, body: dict, request: Request):
             raise HTTPException(409, '论文提纲或正文已变化，请刷新整篇写作预览')
         existing = db.one("SELECT * FROM tasks WHERE project_id=? AND kind=? AND status IN ('queued','running') LIMIT 1", (pid, KIND))
         if existing:
-            if db.loads(existing['payload'], {}).get('instruction') == instruction and db.loads(existing['payload'], {}).get('provider_profile') == route:
+            if db.loads(existing['payload'], {}).get('instruction') == instruction and db.loads(existing['payload'], {}).get('provider_profile') == route and db.loads(existing['payload'], {}).get('investigation_id') == body.get('investigation_id'):
                 return task_response(existing)
             raise HTTPException(409, '已有整篇写作任务正在执行，请先查看或取消该任务')
         payload = {'instruction': instruction, 'provider_profile': route, 'budget_limit': cap,
                    'snapshot': snapshot, 'snapshot_hash': digest(snapshot), 'generation_order': check['generation_order'],
                    'request_signature': signature}
+        if body.get('investigation_id') is not None:
+            payload.update(investigation_id=body['investigation_id'], investigation_revision=body.get('investigation_revision'))
         payload['whole_paper_review_profile_id']=review_profile(pid,route)
         task = tasks.enqueue(pid, KIND, payload, request.headers.get('idempotency-key'))
     return task_response(task)
@@ -1014,6 +1018,8 @@ def run(task):
             output.pop('in_progress_section_id', None)
             output.pop('invalid_output', None)
             checkpoint(task['id'], output)
+            from .task_scheduling import boundary
+            boundary(task,{'completed_sections':output['completed_sections']})
     validate_request(task)
     output['paper_sections'].sort(key=lambda s: (s['position'], s['section_id']))
     output['complete'] = True
@@ -1034,6 +1040,13 @@ def run(task):
     output['paper_obligations']=audit_obligations(output.get('paper_sections',[]))
     checkpoint(task['id'],output)
     output['whole_paper_review'] = _run_whole_paper_review(task, output, payload)
+    from .deepagent_runtime.policy import enabled as deep_enabled
+    if deep_enabled(task):
+        from .deepagent_runtime.paper import review as deep_review,directory as research_directory
+        output['research_directory']=research_directory(task)
+        checkpoint(task['id'],output)
+        output['deep_research_review']=deep_review(task,output,payload)
+        checkpoint(task['id'],output)
     # P2: a deterministic editing audit merges repeated evidence boundaries and
     # flags compressible disclaimer repetition.  It never rewrites facts; it only
     # records which passages are candidates for an edit round, so a later
@@ -1192,6 +1205,8 @@ def revise(pid: str, tid: str, body: dict, request: Request):
                'revision_instruction': instruction.strip(), 'revision_section_ids': [s for s in check['generation_order'] if s in scope],
                'selected_section_ids': sorted(selected), 'revision_findings': [findings[fid] for fid in dict.fromkeys(issue_ids)],
                'revision_number': source_payload.get('revision_number', 0) + 1, 'request_signature': signature}
+    if source_payload.get('investigation_id'):
+        payload['investigation_id']=source_payload['investigation_id']
     payload['whole_paper_review_profile_id']=review_profile(pid,route)
     task = tasks.enqueue(pid, KIND, payload, key)
     retained = [rebase_item(item, task) for item in output['paper_sections'] if item['section_id'] not in scope]

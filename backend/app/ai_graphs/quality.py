@@ -4,7 +4,7 @@ from ..ai_runtime.policy import frozen
 
 
 def action(task,section,name,inputs,operation):
-    if frozen(task).get('graph_version') not in ('chapter.graph.v2','chapter.graph.v3'):return operation()
+    if frozen(task).get('graph_version') not in ('chapter.graph.v2','chapter.graph.v3','chapter.graph.v4'):return operation()
     def validate(state):
         from ..tasks import _validate_model_source_inputs,_validate_model_presend
         _validate_model_source_inputs(task['project_id'],state['inputs'].get('manifest',{}))
@@ -16,7 +16,7 @@ def action(task,section,name,inputs,operation):
 def initial(task,section,paragraphs,context,manifest):
     from copy import deepcopy
     from .. import writing_flow as flow
-    if frozen(task).get('graph_version') not in ('chapter.graph.v2','chapter.graph.v3'):
+    if frozen(task).get('graph_version') not in ('chapter.graph.v2','chapter.graph.v3','chapter.graph.v4'):
         local=flow._local_quality(task,paragraphs,context,manifest)
         from ..ai_runtime.parallel import run as parallel
         checks=parallel(task,{'semantic':lambda:flow._semantic(task,section,paragraphs,deepcopy(context),deepcopy(manifest),local),

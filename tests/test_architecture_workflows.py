@@ -7,6 +7,7 @@ import zipfile
 import pytest
 from fastapi import HTTPException
 from test_workbench import client,project,file,section,save
+from task_test_helpers import dispatch_claimed
 from app import db,documents,security,tasks,model_install
 from app import research_records as records,reference_service,reading_service,parsing_service,resource_refs
 
@@ -37,7 +38,7 @@ def test_w01_adopted_layout_is_shared_by_reader_search_assistant_and_summary(cli
         payload=json.loads(user);assert 'UniqueLayoutPhrase' in payload['originals'][0]['text']
         return {'text':json.dumps({'text':'Bound to current layout.','citations':[payload['originals'][0]['source_id']]}),'run_id':'synthetic'}
     monkeypatch.setattr(tasks,'model_call',fake)
-    result=tasks.dispatch(assistant_service.send_message(pid,conversation['id'],{'text':'UniqueLayoutPhrase','use_knowledge':True}))
+    result=dispatch_claimed(assistant_service.send_message(pid,conversation['id'],{'text':'UniqueLayoutPhrase','use_knowledge':True}))
     source=result['message']['data']['citations'][0]['source_ref']
     assert source['type']=='unit' and resource_refs.resolve(pid,source)['current']
     assert reference['id']==db.one('SELECT id FROM bibliography WHERE file_id=?',(original['id'],))['id']
@@ -81,7 +82,7 @@ def test_webpage_is_available_as_a_versioned_shared_asset(client,monkeypatch):
     pid=project(client);original=file(client,pid,'Synthetic original.')
     monkeypatch.setattr(tasks,'model_call',lambda *args,**kwargs:{'text':json.dumps({'html':'<!doctype html><html><body>Derived page</body></html>'}),'run_id':'fake'})
     task=tasks.enqueue(pid,'studio',{'action':'webpage','file_id':original['id']})
-    result=tasks.dispatch(task)
+    result=dispatch_claimed(task)
     asset=asset_service.get(pid,result['artifact_id'])
     assert asset['kind']=='webpage' and asset['metadata']['source_refs'][0]['type']=='webpage'
     assert asset['asset_version_id'] and asset['metadata']['review_state']=='unverified'
@@ -139,7 +140,7 @@ def test_w07_task_handle_and_domain_record_are_distinct(client):
     assert response.json()['data']['resource_type']=='research_record'
     queued=client.post(f'/api/v2/projects/{pid}/exports',json={'format':'markdown'}).json()
     assert queued['meta']['kind']=='task' and queued['data']['task']['status']=='queued'
-    task=queued['data']['task'];result=tasks.dispatch(task)
+    task=queued['data']['task'];result=dispatch_claimed(task)
     assert result['format']=='markdown'
 
 

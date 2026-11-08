@@ -1,3 +1,4 @@
+import ResearchRunPanel from './research/ResearchRunPanel';
 import {useEffect,useState,type ReactNode} from 'react';
 import {get,post,label,useResource,Row} from './writingShared';
 import RepositoryEvidence from './RepositoryEvidence';
@@ -42,7 +43,7 @@ export default function AgentWriting({pid,tick,onOpenEditor,onOpenResearch,onOpe
         <h3>开始本节写作</h3>
         <p>按已确认的章节目标，读取项目资料、文献和代码证据，生成可审阅的正文候选。</p>
         {visibleSession&&<div className="wa-notice" role="status" aria-label="本节写作进度"><strong>{candidateCount?`已生成 ${candidateCount} 份候选稿`:`当前写作任务：${label(visibleSession.status)}`}</strong><p>当前会话：{label(visibleSession.status)}。{candidateCount?(['queued','running'].includes(visibleSession.status)?'候选已保存，核验正在进行；可先查看正文与已返回的记录。':'候选已保存，正文采用需明确审阅；核验疑点不会自动视为通过。'):'查看下方会话进度和实际阻塞原因。'}</p><button type="button" onClick={()=>{const panel=document.getElementById('writing-candidate-review')??document.getElementById('writing-session-review');panel?.scrollIntoView({behavior:'smooth',block:'start'});panel?.focus({preventScroll:true});}}>查看候选与核验</button></div>}
-        <form onSubmit={e=>{e.preventDefault();if(busy||activeChapterSession||(!isEnglishAbstract&&!preflight.data?.can_start))return;void act(async()=>{
+        <ResearchRunPanel pid={pid} sectionId={sid}/><form onSubmit={e=>{e.preventDefault();if(busy||activeChapterSession||(!isEnglishAbstract&&!preflight.data?.can_start))return;void act(async()=>{
           const [head,all]=await Promise.all([get(pid,'/writing-state'),get(pid,'/sections')]);
           const selected=all.find((s:Row)=>s.id===sid);
           if(!selected)throw new Error('当前章节已变化，请重新选择章节');

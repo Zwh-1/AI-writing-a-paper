@@ -1,0 +1,3138 @@
+{
+  "schema": "yantai.mcp.implementation_record.v1",
+  "recorded_at": "2026-11-08T07:24:04.857727+00:00",
+  "scope": [
+    "FR-001..FR-024",
+    "M01..M53"
+  ],
+  "complete": false,
+  "accepted_requirement_count": 0,
+  "required_requirement_count": 77,
+  "design_scope_manifest": {
+    "path": "D:\\桌面\\论文\\paper-workbench\\docs\\mcp\\requirements.v1.json",
+    "sha256": "b040e969cea454b4e938dd8cbacd3bb095c94f434a60dc8bf279d5cfe819f862"
+  },
+  "build_identity": {
+    "api_contract_hash": "588cd20f0bf1e17e9290f8b3fd4cd38845d3c470f4709eaed95f141d57d7c622",
+    "build_id": "24214cda0df72bf3d45e",
+    "capabilities": [
+      "actual_provider_identity_v1",
+      "cache_policy_v2",
+      "claim_window_verification_v2",
+      "fenced_node_receipts_v1",
+      "fenced_task_transitions_v1",
+      "graceful_drain_v1",
+      "hierarchical_context_v1",
+      "langchain_metered_gateway_v1",
+      "langchain_scoped_tools_v1",
+      "langchain_source_retriever_v1",
+      "langgraph_chapter_v1",
+      "mcp_host_v1",
+      "mcp_self_hosted_readonly_v1",
+      "official_api_manual_permission",
+      "progressive_skills_v1",
+      "project_memory_v1",
+      "prompt_layout_cache_v2",
+      "read_only_receipt_lookup_v1",
+      "request_execution_attempts_v1",
+      "restricted_revision_patch_v1",
+      "runtime_diagnostics_v1",
+      "task_obligations_v1",
+      "vector_figure_delivery_v1",
+      "worker_supervision_v1"
+    ],
+    "database_schema_version": 20,
+    "frontend_fingerprint": "38eae52b26d7505a7751d686ed170ee500958d07fba662eb81ee458988a2e7e7",
+    "generated_at": "2026-11-08T07:11:58.275264+00:00",
+    "schema": "runtime.build.v1",
+    "source_commit": "e4be59de5fb8d4365836fa9b558ee03dc053a951",
+    "source_dirty": true,
+    "source_files": 632,
+    "source_fingerprint": "baf1d2873e0ce57e4102f802ad1368d160ce58fb8db72c34f44dd0117cc6a152",
+    "version": "1.1.0"
+  },
+  "current_checkout_identity": {
+    "schema": "runtime.build.v1",
+    "version": "1.1.0",
+    "source_commit": "e4be59de5fb8d4365836fa9b558ee03dc053a951",
+    "source_dirty": true,
+    "source_fingerprint": "73a8311937d97f9070f2680cc88964ff1ef56135f0f08bcc5512091e426a84a7",
+    "source_files": 642,
+    "api_contract_hash": "588cd20f0bf1e17e9290f8b3fd4cd38845d3c470f4709eaed95f141d57d7c622",
+    "frontend_fingerprint": "38eae52b26d7505a7751d686ed170ee500958d07fba662eb81ee458988a2e7e7",
+    "capabilities": [
+      "actual_provider_identity_v1",
+      "cache_policy_v2",
+      "claim_window_verification_v2",
+      "fenced_node_receipts_v1",
+      "fenced_task_transitions_v1",
+      "graceful_drain_v1",
+      "hierarchical_context_v1",
+      "langchain_metered_gateway_v1",
+      "langchain_scoped_tools_v1",
+      "langchain_source_retriever_v1",
+      "langgraph_chapter_v1",
+      "mcp_host_v1",
+      "mcp_self_hosted_readonly_v1",
+      "official_api_manual_permission",
+      "progressive_skills_v1",
+      "project_memory_v1",
+      "prompt_layout_cache_v2",
+      "read_only_receipt_lookup_v1",
+      "request_execution_attempts_v1",
+      "restricted_revision_patch_v1",
+      "runtime_diagnostics_v1",
+      "task_obligations_v1",
+      "vector_figure_delivery_v1",
+      "worker_supervision_v1"
+    ],
+    "database_schema_version": 21,
+    "build_id": "6c40d268a3716cdda8cc",
+    "generated_at": "2026-11-08T07:24:04.857727+00:00"
+  },
+  "checkout_matches_verified_package": false,
+  "identity_scope": "已验证安装包和当时源码的回归证据；后续并行修改不继承本记录的测试结论",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.14",
+    "powershell_version": "7.6.5",
+    "powershell_edition": "Core",
+    "sdk": "mcp==2.3.0; mcp-types==2.3.0"
+  },
+  "tests": {
+    "total": 431,
+    "passed": 431,
+    "failed": 0,
+    "skipped": 0,
+    "mcp_test_count": 87,
+    "cases": [
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M01]",
+        "duration_seconds": 0.185,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M02]",
+        "duration_seconds": 0.019,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M03]",
+        "duration_seconds": 0.02,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M04]",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M05]",
+        "duration_seconds": 0.023,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M06]",
+        "duration_seconds": 0.026,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M07]",
+        "duration_seconds": 0.018,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M08]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M09]",
+        "duration_seconds": 0.019,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M10]",
+        "duration_seconds": 0.022,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M11]",
+        "duration_seconds": 0.023,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M12]",
+        "duration_seconds": 0.024,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M13]",
+        "duration_seconds": 0.023,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M14]",
+        "duration_seconds": 0.017,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M15]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M16]",
+        "duration_seconds": 0.012,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M17]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M18]",
+        "duration_seconds": 0.016,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M19]",
+        "duration_seconds": 0.016,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M20]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M21]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M22]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M23]",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M24]",
+        "duration_seconds": 0.017,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M25]",
+        "duration_seconds": 0.016,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M26]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M27]",
+        "duration_seconds": 0.017,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M28]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M29]",
+        "duration_seconds": 0.023,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M30]",
+        "duration_seconds": 0.025,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M31]",
+        "duration_seconds": 0.026,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M32]",
+        "duration_seconds": 0.027,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M33]",
+        "duration_seconds": 0.028,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M34]",
+        "duration_seconds": 0.029,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M35]",
+        "duration_seconds": 0.022,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M36]",
+        "duration_seconds": 0.026,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M37]",
+        "duration_seconds": 0.023,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M38]",
+        "duration_seconds": 0.029,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M39]",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M40]",
+        "duration_seconds": 0.027,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M41]",
+        "duration_seconds": 0.016,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M42]",
+        "duration_seconds": 0.022,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M43]",
+        "duration_seconds": 0.027,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M44]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M45]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M46]",
+        "duration_seconds": 0.016,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M47]",
+        "duration_seconds": 0.012,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M48]",
+        "duration_seconds": 0.018,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M49]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M50]",
+        "duration_seconds": 0.017,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M51]",
+        "duration_seconds": 0.018,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M52]",
+        "duration_seconds": 0.015,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_each_business_has_executable_input_output_contract[M53]",
+        "duration_seconds": 0.028,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_business_attachment_archived_and_verified_before_import",
+        "duration_seconds": 1.947,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_adapters.test_all_business_readiness_is_separate_from_contract_implementation",
+        "duration_seconds": 0.307,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_auth.test_real_oauth_pkce_tokens_are_encrypted_and_refresh_preserves_identity",
+        "duration_seconds": 4.261,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_bridge.test_assistant_checkpoint_resumes_pending_action_without_repeating_model_or_tool",
+        "duration_seconds": 5.996,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_bridge.test_assistant_capability_scope_excludes_knowledge_tools",
+        "duration_seconds": 2.325,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_bridge.test_writing_real_mcp_passage_is_evidence_and_cached_results_recheck_access[False]",
+        "duration_seconds": 9.964,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_bridge.test_writing_real_mcp_passage_is_evidence_and_cached_results_recheck_access[True]",
+        "duration_seconds": 9.107,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_builtin_real_stdio_discovery_call_and_replay",
+        "duration_seconds": 9.914,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_cross_project_and_unapproved_tool_never_create_call",
+        "duration_seconds": 2.743,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_source_permissions_and_cached_results_rechecked",
+        "duration_seconds": 7.308,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_freeze_disable_and_idempotency_conflicts",
+        "duration_seconds": 3.134,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_schema_rejects_nested_wrong_types_and_remote_refs",
+        "duration_seconds": 0.262,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_migration.test_v19_upgrade_creates_mcp_tables_atomically_and_repeated_start_is_safe",
+        "duration_seconds": 0.498,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_budget_reservations_invoice_idempotency_and_unknown_effect_remain_distinct",
+        "duration_seconds": 8.27,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_write_intent_is_single_logical_call_and_cannot_authorize_changed_arguments",
+        "duration_seconds": 3.247,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_resource_template_reads_real_source_and_import_is_idempotent_and_revocable",
+        "duration_seconds": 6.454,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_cancel_before_send_has_no_effect_and_after_send_retains_unknown",
+        "duration_seconds": 4.235,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_concurrent_reservations_cannot_exceed_binding_budget",
+        "duration_seconds": 5.226,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_policy_billing.test_currency_conflict_blocks_before_send_and_preserves_reason",
+        "duration_seconds": 3.118,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_stdio_generations[2026-07-28-2026-07-28]",
+        "duration_seconds": 1.653,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_stdio_generations[legacy-2025-11-25]",
+        "duration_seconds": 1.678,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_http_generations_and_response_modes[JSON-2026-07-28-2026-07-28]",
+        "duration_seconds": 2.269,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_http_generations_and_response_modes[JSON-legacy-2025-11-25]",
+        "duration_seconds": 1.726,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_http_generations_and_response_modes[SSE-2026-07-28-2026-07-28]",
+        "duration_seconds": 2.403,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_protocol.test_http_generations_and_response_modes[SSE-legacy-2025-11-25]",
+        "duration_seconds": 1.97,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_recovery.test_crash_after_durable_response_recovers_without_another_send",
+        "duration_seconds": 4.929,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_recovery.test_effect_then_disconnect_stays_unknown_and_is_not_replayed",
+        "duration_seconds": 3.7,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_recovery.test_user_input_continues_exact_original_request_and_rejects_changed_answer",
+        "duration_seconds": 5.993,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_recovery.test_reserved_but_unsent_is_safe_to_resume",
+        "duration_seconds": 4.919,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_self_hosted.test_local_business_providers_use_real_terms_memory_passages_ledger_and_products",
+        "duration_seconds": 21.774,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_self_hosted.test_domain_reference_is_checked_before_sending_or_creating_call",
+        "duration_seconds": 1.745,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_self_hosted.test_transfer_and_gc_preserve_mcp_blobs_restore_disables_calls_and_keeps_raw_bytes",
+        "duration_seconds": 5.037,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_self_hosted.test_backup_copy_revokes_services_and_pending_effects_without_changing_original",
+        "duration_seconds": 1.829,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_new_tasks_freeze_runtime_and_historical_tasks_remain_legacy",
+        "duration_seconds": 0.18,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_invalid_policy_rejected[body0]",
+        "duration_seconds": 0.125,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_invalid_policy_rejected[body1]",
+        "duration_seconds": 0.137,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_invalid_policy_rejected[body2]",
+        "duration_seconds": 0.13,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_invalid_policy_rejected[body3]",
+        "duration_seconds": 0.185,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_invalid_policy_rejected[body4]",
+        "duration_seconds": 0.173,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_gateway_uses_real_runnable_once_without_uploading_text",
+        "duration_seconds": 0.318,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_gateway_unknown_error_not_retried",
+        "duration_seconds": 0.199,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_graph_replays_committed_node_after_checkpoint_failure",
+        "duration_seconds": 0.513,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_graph_changed_input_does_not_reexecute",
+        "duration_seconds": 0.236,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_graph_unresolved_request_blocks_new_action",
+        "duration_seconds": 0.203,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_old_owner_cannot_commit_or_replay",
+        "duration_seconds": 0.171,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_receipt_validation_runs_again_after_permission_change",
+        "duration_seconds": 0.206,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_receipt_hash_mismatch_blocks_replay",
+        "duration_seconds": 0.188,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_independent_checks_propagate_owner_but_not_sql_connection",
+        "duration_seconds": 0.175,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_parallel_checks_do_not_split_shared_attempt_budget",
+        "duration_seconds": 0.179,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_parallel_schema_error_cannot_hide_an_unknown_remote_outcome",
+        "duration_seconds": 0.16,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_taskspec_uses_frozen_obligations_not_draft_claim_count",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_taskspec_binds_versions_without_repeating_raw_locator_metadata",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_evidence_selection_prioritizes_required_type_without_claiming_support",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_runtime_api_scopes_and_inventory",
+        "duration_seconds": 1.789,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_comparison_is_read_only_and_has_no_invented_semantic_score",
+        "duration_seconds": 0.189,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_runtime_migration_is_repeatable",
+        "duration_seconds": 0.185,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_actual_chapter_parallel_checks_and_obligation_views",
+        "duration_seconds": 1.463,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_actual_chapter_replay_keeps_paid_request_count",
+        "duration_seconds": 1.636,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[investigate-generate_unit]",
+        "duration_seconds": 0.235,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[investigate-revise_unit]",
+        "duration_seconds": 0.225,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[draft-generate_unit]",
+        "duration_seconds": 0.175,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[draft-revise_unit]",
+        "duration_seconds": 0.166,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[coherence-generate_unit]",
+        "duration_seconds": 0.199,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[coherence-revise_unit]",
+        "duration_seconds": 0.228,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[regression-generate_unit]",
+        "duration_seconds": 0.213,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_graph_routes_match_legacy_contract[regression-revise_unit]",
+        "duration_seconds": 0.218,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_backup_retains_graph_receipts_and_checkpoint_snapshot",
+        "duration_seconds": 0.401,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_node_identity_preserves_measured_fields_and_source_hash",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_framework_only_comparison_preserves_model_calls[legacy]",
+        "duration_seconds": 1.37,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_framework_only_comparison_preserves_model_calls[langgraph_v1]",
+        "duration_seconds": 2.749,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_synchronous_writer_claims_a_real_lease_and_rejects_duplicate_owner",
+        "duration_seconds": 2.859,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_internal_children_inherit_frozen_parent_not_new_defaults",
+        "duration_seconds": 0.528,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_agent_session_children_keep_first_step_protocol",
+        "duration_seconds": 1.627,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime.test_historical_agent_session_does_not_upgrade_next_step",
+        "duration_seconds": 1.546,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_verified_responsibility_requires_actual_claim_reviews",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_invalid_paragraph_indices_cannot_verify_obligations[indices0]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_invalid_paragraph_indices_cannot_verify_obligations[indices1]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_invalid_paragraph_indices_cannot_verify_obligations[indices2]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_invalid_paragraph_indices_cannot_verify_obligations[indices3]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_invalid_paragraph_indices_cannot_verify_obligations[None]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_disagreements_are_sticky_and_order_independent[statuses0]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_disagreements_are_sticky_and_order_independent[statuses1]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_disagreements_are_sticky_and_order_independent[statuses2]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_measurement_obligation_cannot_be_verified_by_static_literature",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_unknown_acceptance_checks_and_missing_dependencies_are_not_passed",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_cyclic_obligations_remain_unverified",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[fact_revisions]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[fact_versions]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[knowledge_unit_versions]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[document_reading_versions]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[source_read_scopes]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_contract_identity_tracks_each_immutable_dependency[related_revisions]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_traceable_executed_results_rank_before_static_definitions[test_run]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_traceable_executed_results_rank_before_static_definitions[data_result]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_traceable_executed_results_rank_before_static_definitions[run_result]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_requirement_taxonomy_uses_real_reading_and_evidence_types[test_definition-row0]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_requirement_taxonomy_uses_real_reading_and_evidence_types[reference-row1]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_requirement_taxonomy_uses_real_reading_and_evidence_types[source-row2]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_requirement_taxonomy_uses_real_reading_and_evidence_types[source-row3]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_code_selected_without_false_argument_gap",
+        "duration_seconds": 0.325,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_complete_matching_tasks_are_ready_for_human_comparison",
+        "duration_seconds": 0.502,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[fact_versions]",
+        "duration_seconds": 0.499,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[fact_revisions]",
+        "duration_seconds": 0.49,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[related_revisions]",
+        "duration_seconds": 0.478,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[knowledge_unit_versions]",
+        "duration_seconds": 0.508,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[document_reading_versions]",
+        "duration_seconds": 0.521,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[contract_version_id]",
+        "duration_seconds": 0.549,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_source_input_is_not_paired[writing_quality_policy]",
+        "duration_seconds": 0.519,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_changed_generation_parameters_are_not_paired",
+        "duration_seconds": 0.555,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_unusable_tasks_have_explicit_comparison_blockers[False-True-actual_provider_unknown]",
+        "duration_seconds": 0.564,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_unusable_tasks_have_explicit_comparison_blockers[True-False-candidate_missing]",
+        "duration_seconds": 0.518,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_physical_attempts_and_endpoint_switches_are_counted",
+        "duration_seconds": 0.602,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_task_budget_filter_does_not_return_project_total",
+        "duration_seconds": 0.721,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_reuse_and_failure_do_not_change_execution_latency",
+        "duration_seconds": 0.735,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_telemetry_window_is_explicit_and_reuse_only_has_no_execution_latency",
+        "duration_seconds": 0.485,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_all_displayed_evidence_relations_require_verified_quotes[supported-supports]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_all_displayed_evidence_relations_require_verified_quotes[contradicted-contradicts]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_all_displayed_evidence_relations_require_verified_quotes[partial-qualifies]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_actual_writer_emits_evidence_checked_obligations",
+        "duration_seconds": 3.026,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_registered_execution_artifact_satisfies_measurement_responsibility",
+        "duration_seconds": 0.567,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_runtime_regressions.test_semantic_batch_disagreement_survives_actual_stage_projection",
+        "duration_seconds": 2.599,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_gateway_uses_operation_for_skill_selection_and_exact_added_bytes",
+        "duration_seconds": 0.46,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_skills_do_not_trigger_on_substrings_or_trust_empty_usage_markers",
+        "duration_seconds": 0.39,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_explicit_instruction_budget_includes_host_framing",
+        "duration_seconds": 0.43,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[null]",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[[]]",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[{tools: [{}]}]",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[{contracts: [[]]}]",
+        "duration_seconds": 0.01,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[{host_resources: {file.txt: []}}]",
+        "duration_seconds": 0.009,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_malformed_skill_metadata_has_a_controlled_configuration_error[{operations: [\"\"]}]",
+        "duration_seconds": 0.009,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_junction_skill_root_is_rejected_before_discovery",
+        "duration_seconds": 0.005,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_duplicate_explicit_skill_ids_are_rejected",
+        "duration_seconds": 0.336,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_structural_repair_retains_generation_skill_guidance[draft-candidate_format_repair]",
+        "duration_seconds": 0.377,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_structural_repair_retains_generation_skill_guidance[argument_unit-unit_format_repair]",
+        "duration_seconds": 0.373,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch0-/api/v1]",
+        "duration_seconds": 0.328,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch0-/api/v2]",
+        "duration_seconds": 0.342,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch1-/api/v1]",
+        "duration_seconds": 0.344,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch1-/api/v2]",
+        "duration_seconds": 0.347,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch2-/api/v1]",
+        "duration_seconds": 0.376,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch2-/api/v2]",
+        "duration_seconds": 0.318,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch3-/api/v1]",
+        "duration_seconds": 0.36,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch3-/api/v2]",
+        "duration_seconds": 0.353,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch4-/api/v1]",
+        "duration_seconds": 0.319,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_api_rejects_bad_types_without_writes[patch4-/api/v2]",
+        "duration_seconds": 0.33,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_memory_budget_never_selects_only_one_conflicting_decision",
+        "duration_seconds": 0.363,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_empty_memory_snapshot_cannot_cross_projects",
+        "duration_seconds": 0.393,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_queued_assistant_blocks_changed_configuration_before_model[patch0]",
+        "duration_seconds": 0.77,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_queued_assistant_blocks_changed_configuration_before_model[patch1]",
+        "duration_seconds": 0.744,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_queued_assistant_blocks_changed_configuration_before_model[patch2]",
+        "duration_seconds": 0.744,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_assistant_rechecks_configuration_at_presend_boundary",
+        "duration_seconds": 0.905,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_assistant_keeps_returned_result_out_of_chat_when_agent_changes_in_flight",
+        "duration_seconds": 0.981,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_unchanged_assistant_and_old_payloads_keep_working[False]",
+        "duration_seconds": 1.018,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_unchanged_assistant_and_old_payloads_keep_working[True]",
+        "duration_seconds": 0.991,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_default_agent_capabilities_are_not_mutable_shared_state",
+        "duration_seconds": 0.341,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch0]",
+        "duration_seconds": 0.44,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch1]",
+        "duration_seconds": 0.437,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch2]",
+        "duration_seconds": 0.456,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch3]",
+        "duration_seconds": 0.478,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch4]",
+        "duration_seconds": 0.427,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_assistant_identifiers_are_rejected_before_enqueue[patch5]",
+        "duration_seconds": 0.457,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_agent_capabilities_produce_validation_errors[capabilities0]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_agent_capabilities_produce_validation_errors[capabilities1]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_bad_agent_capabilities_produce_validation_errors[True]",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_invalid_falsy_delivery_specs_do_not_silently_enable_defaults[value0]",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_invalid_falsy_delivery_specs_do_not_silently_enable_defaults[False]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_invalid_falsy_delivery_specs_do_not_silently_enable_defaults[]",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[0]",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[-1]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[nan]",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[inf]",
+        "duration_seconds": 0.003,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[True]",
+        "duration_seconds": 0.004,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_placement_quality_rejects_invalid_widths[50]",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_nonfinite_metadata_cannot_pass_figure_checks_or_leak_invalid_json",
+        "duration_seconds": 0.002,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_mcp_status_distinguishes_host_tools_from_protocol_support",
+        "duration_seconds": 4.15,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_agent_stage_after_settings_changes_inherits_server_owned_snapshots",
+        "duration_seconds": 1.517,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_public_payload_cannot_inject_an_old_skill_snapshot",
+        "duration_seconds": 0.554,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_ai_module_consistency.test_checkpoint_restore_rejects_conflicts_and_rolls_back_partial_restore",
+        "duration_seconds": 0.715,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_pure_literature_session_and_noncode_cache_ignore_repository_scope",
+        "duration_seconds": 2.245,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_material_read_cache_revalidates_without_repeating_read",
+        "duration_seconds": 1.786,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_tool_project_ownership_checked_before_cache",
+        "duration_seconds": 1.645,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_public_agent_launch_accepts_pure_literature_without_code_snapshot",
+        "duration_seconds": 1.699,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_shared_runtime_json_actions_checkpoint_and_replay",
+        "duration_seconds": 3.055,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_shared_runtime_unknown_outcome_never_resubmitted",
+        "duration_seconds": 2.245,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_scope_only_local_checkpoint_respects_parent_lease",
+        "duration_seconds": 1.814,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_runtime_resumes_pending_action_without_second_model_call",
+        "duration_seconds": 3.948,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_native_runtime_uses_parent_ledger_and_reuses_completed_response",
+        "duration_seconds": 4.866,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_runtime_model_costs_count_against_parent_task_budget",
+        "duration_seconds": 4.518,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_broker_tool_observation_flows_into_registered_evidence_and_downstream_context",
+        "duration_seconds": 3.998,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_only_acknowledged_parent_unknown_run_can_start_fresh_research_attempt",
+        "duration_seconds": 4.299,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_dynamic_material_read_and_evidence_registration_preserve_frozen_live_inputs[source]",
+        "duration_seconds": 2.225,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_dynamic_material_read_and_evidence_registration_preserve_frozen_live_inputs[unit]",
+        "duration_seconds": 2.283,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_existing_document_reading_changes_only_reading_clock_not_live_material_inputs",
+        "duration_seconds": 2.115,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_legacy_document_open_rebuild_is_visible_as_real_material_change",
+        "duration_seconds": 2.08,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_frozen_collect_defers_implicit_structure_build_and_still_reads_legacy_source",
+        "duration_seconds": 2.667,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_tool_runtime.test_frozen_reading_range_is_immutable_but_new_reading_can_collect_more",
+        "duration_seconds": 3.571,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_actual_pool_attempts_and_events_preserve_requested_and_actual_identity",
+        "duration_seconds": 1.766,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_pool_rechecks_actual_backup_before_any_second_http[capacity]",
+        "duration_seconds": 1.521,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_pool_rechecks_actual_backup_before_any_second_http[currency]",
+        "duration_seconds": 1.54,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_pool_rechecks_actual_backup_before_any_second_http[price]",
+        "duration_seconds": 1.543,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_remote_unknown_attempt_and_reservation_survive_without_another_send",
+        "duration_seconds": 1.367,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_late_task_transition_never_overwrites_new_attempt[succeeded]",
+        "duration_seconds": 0.355,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_late_task_transition_never_overwrites_new_attempt[cancelled]",
+        "duration_seconds": 0.401,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_late_task_transition_never_overwrites_new_attempt[failed]",
+        "duration_seconds": 0.386,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_late_progress_cannot_mutate_successor",
+        "duration_seconds": 0.363,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_unknown_receipt_without_verified_lookup_capability_sends_nothing",
+        "duration_seconds": 0.641,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_drain_blocks_new_work_but_never_deletes_queued_or_unknown_work",
+        "duration_seconds": 0.433,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_known_nonretryable_rejection_is_not_mislabeled_unknown_attempt[400]",
+        "duration_seconds": 1.11,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_known_nonretryable_rejection_is_not_mislabeled_unknown_attempt[422]",
+        "duration_seconds": 1.093,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_unknown_error_has_priority_even_when_transport_hooks_are_unavailable",
+        "duration_seconds": 1.087,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_actual_pool_hook_covers_stream_and_both_protocols[openai-False]",
+        "duration_seconds": 1.542,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_actual_pool_hook_covers_stream_and_both_protocols[openai-True]",
+        "duration_seconds": 1.613,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_actual_pool_hook_covers_stream_and_both_protocols[responses-False]",
+        "duration_seconds": 1.673,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_request_execution.test_actual_pool_hook_covers_stream_and_both_protocols[responses-True]",
+        "duration_seconds": 1.724,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_v2_wraps_success_and_preserves_request_id",
+        "duration_seconds": 0.268,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_v2_project_and_canonical_aliases",
+        "duration_seconds": 0.386,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_v2_errors_use_error_contract",
+        "duration_seconds": 0.283,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_authentication_errors_also_use_contract[/api/v2/projects]",
+        "duration_seconds": 0.297,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_authentication_errors_also_use_contract[/api/v2/model-profiles/primary]",
+        "duration_seconds": 0.292,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_csrf_and_origin_errors_are_wrapped",
+        "duration_seconds": 0.293,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_unknown_api_does_not_fall_back_to_html",
+        "duration_seconds": 0.268,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_unknown_provider_outcome_never_suggests_retry",
+        "duration_seconds": 0.286,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_v1_contract_remains_compatible",
+        "duration_seconds": 0.299,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_task_and_event_stream_keep_semantics",
+        "duration_seconds": 0.47,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_registry_and_openapi_agree_for_every_operation",
+        "duration_seconds": 0.23,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_generated_frontend_mappings_and_manifest_are_current",
+        "duration_seconds": 0.105,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_transport_preserves_downloads_headers_background_and_streams",
+        "duration_seconds": 0.05,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_json_validation_does_not_echo_submitted_secrets",
+        "duration_seconds": 0.258,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_v2.test_collaboration_uses_separate_auth_for_http_and_websocket",
+        "duration_seconds": 1.554,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_deepseek_default_and_gpt_usage_path",
+        "duration_seconds": 0.251,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_changing_gateway_keeps_key_and_clears_previous_balance_and_capabilities",
+        "duration_seconds": 0.661,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_protocol_change_drops_model_capabilities_but_keeps_account_balance",
+        "duration_seconds": 0.435,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_changing_model_resets_generation_status_without_dropping_scoped_list",
+        "duration_seconds": 0.454,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_legacy_capabilities_with_unknown_gateway_are_not_displayed",
+        "duration_seconds": 0.34,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_api_migration.test_cloudflare_html_is_not_reported_as_bad_key_or_zero_balance",
+        "duration_seconds": 0.812,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_auth_required",
+        "duration_seconds": 0.266,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_csrf_required",
+        "duration_seconds": 0.246,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_external_origin_rejected",
+        "duration_seconds": 0.247,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_project_persisted_and_brief_revision",
+        "duration_seconds": 0.429,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_file_hash_dedup",
+        "duration_seconds": 0.722,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_file_same_name_new_version",
+        "duration_seconds": 0.803,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_chinese_search_and_source_locator",
+        "duration_seconds": 0.574,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_local_only_excluded_from_remote_retrieval",
+        "duration_seconds": 0.711,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_example_is_not_research_evidence",
+        "duration_seconds": 0.617,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_rule_coverage_blocks_publication",
+        "duration_seconds": 0.61,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_page_manual_transcript_persists",
+        "duration_seconds": 0.873,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_rule_conflict_blocks",
+        "duration_seconds": 0.359,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_package_is_immutable_snapshot",
+        "duration_seconds": 0.457,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_no_rules_no_writing_call",
+        "duration_seconds": 0.33,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_applicable_rules_by_scope",
+        "duration_seconds": 0.406,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_revision_conflict_does_not_overwrite",
+        "duration_seconds": 0.394,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_locked_paragraph_protected",
+        "duration_seconds": 0.402,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_restore_creates_new_revision",
+        "duration_seconds": 0.398,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_fact_change_marks_abstract_stale",
+        "duration_seconds": 0.441,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_citation_cross_project_rejected",
+        "duration_seconds": 0.42,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_reference_and_citation_snapshot",
+        "duration_seconds": 0.694,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_review_records_unknown_and_missing",
+        "duration_seconds": 0.489,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_mentor_workflow",
+        "duration_seconds": 0.438,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_idempotency_prevents_duplicate_task",
+        "duration_seconds": 0.35,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_cancel_queued_task",
+        "duration_seconds": 0.378,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_unknown_retry_requires_acknowledgement",
+        "duration_seconds": 0.362,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_worker_recovery_does_not_resend_sent_request",
+        "duration_seconds": 0.409,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_writing_manifest_and_candidate_accept",
+        "duration_seconds": 2.426,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_block_local_only_rule_before_model_call",
+        "duration_seconds": 1.291,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_dpapi_key_not_returned_or_backed_up",
+        "duration_seconds": 0.506,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_docx_export_contains_text_and_snapshot",
+        "duration_seconds": 5.111,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_backup_restore_hash_and_credentials_exclusion",
+        "duration_seconds": 0.692,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_zip_traversal_restore_rejected",
+        "duration_seconds": 0.222,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_statistical_analysis_is_executed",
+        "duration_seconds": 1.488,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_model_json_contract",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_provider_endpoint_normalization",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_provider_protocol_contract[openai]",
+        "duration_seconds": 0.132,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_provider_protocol_contract[responses]",
+        "duration_seconds": 0.11,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_pptx_slide_order_uses_relationships",
+        "duration_seconds": 0.104,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_bibtex_and_ris_metadata_import",
+        "duration_seconds": 0.274,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_failed_rule_file_blocks_publish",
+        "duration_seconds": 0.158,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_batch_writing_creates_candidates_without_acceptance",
+        "duration_seconds": 0.213,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_histogram_generated_from_real_data",
+        "duration_seconds": 0.997,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_pdf_is_generated_without_office",
+        "duration_seconds": 3.178,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_review_history_retained",
+        "duration_seconds": 0.319,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_same_reference_different_nodes_keep_distinct_evidence",
+        "duration_seconds": 0.364,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_current_document_dependency_retained_after_manual_edit",
+        "duration_seconds": 0.318,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_semantic_review_records_model_judgment_as_unknown",
+        "duration_seconds": 0.531,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_null_and_duplicate_node_ids_are_normalized",
+        "duration_seconds": 0.181,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_paragraph_provenance_is_visible_in_research_map",
+        "duration_seconds": 0.322,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_cross_project_paragraph_evidence_is_rejected",
+        "duration_seconds": 0.308,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_ai_revision_preserves_locked_paragraph_and_table",
+        "duration_seconds": 0.936,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_invalid_charged_response_is_kept_for_user_review",
+        "duration_seconds": 0.923,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_changed_facts_prevent_accepting_old_candidate",
+        "duration_seconds": 1.125,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_export_uses_original_bibliography_snapshot",
+        "duration_seconds": 0.512,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_model_schema_rejects_nonarray_missing_materials",
+        "duration_seconds": 0.864,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_newer_database_version_is_not_silently_downgraded",
+        "duration_seconds": 0.097,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_existing_docx_draft_import_creates_real_baseline",
+        "duration_seconds": 0.301,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_reference_example_is_not_automatically_imported_as_own_draft",
+        "duration_seconds": 0.228,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_outline_candidate_acceptance_is_idempotent",
+        "duration_seconds": 0.2,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_uncited_registered_bibliography_does_not_satisfy_minimum",
+        "duration_seconds": 0.199,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_generation_probe_needs_user_key_without_creating_charge",
+        "duration_seconds": 0.168,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_provider_settings_reject_negative_prices",
+        "duration_seconds": 0.129,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_sources_without_formal_references_remain_linked",
+        "duration_seconds": 1.167,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_completed_paid_call_is_not_automatically_regenerated_on_recovery",
+        "duration_seconds": 0.185,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_archived_projects_are_hidden_and_recoverable",
+        "duration_seconds": 0.238,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_workbench.test_worker_survives_a_transient_database_error",
+        "duration_seconds": 0.118,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_exact_single_request_reconciles_conservative_account_amount",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_concurrent_requests_do_not_release_unknown_reservation",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_unmatched_tokens_do_not_release_unknown_reservation",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_currency_or_missing_stat_do_not_release_unknown_reservation",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_negative_or_infinite_costs_do_not_reconcile",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_provider_explicitly_excluding_cached_input_is_matched",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_exact_two_request_closed_interval_requires_count_and_token_totals",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_explicit_total_can_match_generated_tokens_omitted_from_completion_field",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_writing_agent_billing.test_unreported_total_or_mismatched_raw_usage_cannot_release_reservation",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_actual_identity_never_rewrites_requested_evidence_or_inherits_missing_fields",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_old_pool_without_actual_snapshot_is_unknown_and_nonpool_legacy_stays_readable",
+        "duration_seconds": 0.0,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_scopes_charge_a_touched_group_once_even_when_anchored_in_another_task",
+        "duration_seconds": 0.339,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_receipt_and_expense_ledger_show_actual_destination_without_rewriting_the_run",
+        "duration_seconds": 0.197,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_summary_reconciliation_matches_actual_account_model_and_protocol",
+        "duration_seconds": 0.216,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_strict_actual_attempt_preflight_excludes_only_its_current_hold",
+        "duration_seconds": 0.262,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_strict_generation_with_real_client_hooks_does_not_reject_its_own_reservation",
+        "duration_seconds": 0.396,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_provider_identity_budget.test_imported_receipt_matches_actual_pool_destination_and_preserves_requested_record",
+        "duration_seconds": 0.171,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_explicit_small_profile_excludes_large_resources_and_retains_complete_app",
+        "duration_seconds": 6.759,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_dependency_dedup_keeps_the_actual_advanced_version_and_namespace",
+        "duration_seconds": 0.012,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_default_is_one_archive_with_checked_shell_and_automatic_resource_downloads",
+        "duration_seconds": 7.167,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_explicit_offline_profile_keeps_browser_models_and_checked_shell",
+        "duration_seconds": 7.121,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_integrated_release_contains_graph_runtime_browser_and_models_together",
+        "duration_seconds": 18.664,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_integrated_manifest_requires_no_component_install_and_has_no_legacy_size_cap",
+        "duration_seconds": 0.142,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_size_budget_preserves_existing_release_and_reports_download_contract",
+        "duration_seconds": 0.285,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_browser_component_contains_only_the_matching_headless_shell",
+        "duration_seconds": 0.012,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_model_component_uses_existing_verified_files_and_rejects_modified_weights",
+        "duration_seconds": 0.012,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_offline_component_verify_only_install_and_idempotent_retry",
+        "duration_seconds": 0.04,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[../escape]",
+        "duration_seconds": 0.011,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[.runtime/models/local/abcd/../../../../escape]",
+        "duration_seconds": 0.011,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[.runtime/models/local/C:/escape]",
+        "duration_seconds": 0.011,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[.runtime/models/local/abcd\\\\escape]",
+        "duration_seconds": 0.011,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[data/workbench.sqlite3]",
+        "duration_seconds": 0.011,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_path_cannot_write_outside_its_resource_family[.runtime/browser/node.exe]",
+        "duration_seconds": 0.01,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_corrupt_component_is_fully_checked_before_any_public_file_is_added",
+        "duration_seconds": 0.019,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_modified_existing_component_is_not_silently_overwritten",
+        "duration_seconds": 0.014,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_component_version_and_browser_revision_must_match",
+        "duration_seconds": 0.019,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_private_filter_does_not_confuse_public_session_documentation",
+        "duration_seconds": 0.001,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_portable_packaging.test_missing_browser_is_not_reported_ready_just_because_node_exists",
+        "duration_seconds": 0.013,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w01_adopted_layout_is_shared_by_reader_search_assistant_and_summary",
+        "duration_seconds": 2.082,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w02_manual_and_connector_changes_share_history_and_graph_invalidation",
+        "duration_seconds": 0.623,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w03_annotation_note_has_explicit_owner_and_transitive_source",
+        "duration_seconds": 1.595,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_webpage_is_available_as_a_versioned_shared_asset",
+        "duration_seconds": 0.797,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w04_note_adoption_uses_writing_commit_and_remains_unverified",
+        "duration_seconds": 1.181,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w05_asset_versions_and_targeted_intents_do_not_replace_history",
+        "duration_seconds": 0.477,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w06_export_history_lists_real_files_for_each_format",
+        "duration_seconds": 1.468,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w07_task_handle_and_domain_record_are_distinct",
+        "duration_seconds": 0.486,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_message_execution_reuses_pending_task_and_restores_saved_result",
+        "duration_seconds": 0.691,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w08_changing_parse_invalidates_transitive_annotations_notes_and_drafts",
+        "duration_seconds": 1.527,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w09_complete_bundle_preserves_explicit_links_and_forkable_asset_versions",
+        "duration_seconds": 0.892,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_w10_online_offline_projection_matches_and_finds_current_layout",
+        "duration_seconds": 0.679,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_incremental_sync_detects_conflict_and_preserves_both_histories",
+        "duration_seconds": 0.429,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_typed_records_reject_cross_project_owner_and_invalid_field_types",
+        "duration_seconds": 0.546,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_legacy_note_source_permissions_are_not_lost_before_backfill",
+        "duration_seconds": 0.699,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_complete_fork_rebases_research_links_without_changing_original",
+        "duration_seconds": 2.913,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_schema16_knowledge_package_still_imports_with_unknown_provenance",
+        "duration_seconds": 1.155,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_architecture_workflows.test_incremental_fast_forward_is_idempotent_and_tombstones_remain_history",
+        "duration_seconds": 0.375,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_human_support_wins_over_later_model",
+        "duration_seconds": 2.28,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_conflicting_humans_require_append_only_adjudication",
+        "duration_seconds": 4.927,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_three_way_merge_combines_disjoint_edits_and_preserves_drafts",
+        "duration_seconds": 0.786,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_overlapping_edits_require_choice_and_reject_changed_head",
+        "duration_seconds": 0.766,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_maintenance_lists_all_stale_topics_not_just_six",
+        "duration_seconds": 2.427,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_maintenance_preserves_unprocessed_items_when_budget_blocks",
+        "duration_seconds": 1.056,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_argument_plan_retains_conditions_and_does_not_rank_incomparable_results",
+        "duration_seconds": 1.352,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_auto_route_does_not_spend_without_explicit_model_flag",
+        "duration_seconds": 0.329,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_explicit_backend_unavailable_is_not_silent_native_success",
+        "duration_seconds": 0.392,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_evaluation_report_does_not_claim_95_without_gold_and_reviews",
+        "duration_seconds": 0.441,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_complete_bundle_roundtrip_and_fork_preserve_originals",
+        "duration_seconds": 5.787,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_bundle_hash_and_traversal_fail_before_import",
+        "duration_seconds": 0.935,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_encrypted_cloud_requires_etag_and_preserves_remote_conflicts",
+        "duration_seconds": 1.812,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_cloud_never_uploads_local_only_sources",
+        "duration_seconds": 0.705,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_real_annotation_packet_keeps_human_fields_unset",
+        "duration_seconds": 12.312,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_local_backup_retains_knowledge_resource_files",
+        "duration_seconds": 0.771,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_fork_keeps_json_formatted_original_bytes_exact",
+        "duration_seconds": 2.418,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_assessment_updates_refresh_document_page_without_new_model_call",
+        "duration_seconds": 2.21,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_auto_official_route_requires_matching_ready_index_and_exposes_failure",
+        "duration_seconds": 0.883,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.test_knowledge_operations.test_human_review_metrics_require_real_counts_and_keep_history",
+        "duration_seconds": 0.429,
+        "outcome": "passed"
+      },
+      {
+        "name": "tests.mcp.test_integration.test_api_contract_errors_are_client_errors_and_redact_inputs",
+        "duration_seconds": 0.311,
+        "outcome": "passed"
+      }
+    ]
+  },
+  "browser": {
+    "passed": true,
+    "checks": [
+      "builtin_setup_discovers_real_sdk_tools_resources_and_prompt",
+      "real_tool_call_history_details_and_explicit_note_import",
+      "switch_project_does_not_show_previous_service_or_result",
+      "fourteen_workspace_entry_points_open_and_close_with_keyboard",
+      "narrow_viewport_no_document_horizontal_overflow"
+    ],
+    "page_errors": [],
+    "model_calls": 0,
+    "synthetic_data_only": true,
+    "tested_at": "2026-11-08T07:06:42.150Z"
+  },
+  "package": {
+    "version": "1.1.0",
+    "profile": "integrated",
+    "files": 28551,
+    "size_limit_bytes": null,
+    "source_commit": "e4be59de5fb8d4365836fa9b558ee03dc053a951",
+    "source_dirty": true,
+    "uncompressed_bytes": 2409839927,
+    "groups_raw_bytes": {
+      ".runtime/advanced-deps": 264129736,
+      ".runtime/browser": 104345785,
+      ".runtime/browsers": 283891695,
+      ".runtime/graphrag-deps": 893487473,
+      ".runtime/models": 391734617,
+      ".runtime/powershell": 256592846,
+      ".runtime/python-deps": 160844982,
+      ".runtime/python": 36864390,
+      ".runtime/writing-agent": 9163213,
+      "README.md": 30439,
+      "backend": 3771898,
+      "deployment": 6348,
+      "docs": 556778,
+      "frontend/collaboration.html": 31562,
+      "frontend/dist": 4250178,
+      "frontend/package.json": 956,
+      "prompts": 36184,
+      "requirements-advanced.lock.txt": 791,
+      "requirements-ai.lock.txt": 1405,
+      "requirements-graphrag.lock.txt": 2774,
+      "requirements.lock.txt": 2172,
+      "runner.py": 4852,
+      "scripts": 67029,
+      "skills": 6718,
+      "停止工作台.cmd": 374,
+      "停止论文工作台.ps1": 2730,
+      "准备便携资源.cmd": 497,
+      "准备截图浏览器.ps1": 1455,
+      "准备隔离执行环境.ps1": 1578,
+      "启动工作台.cmd": 395,
+      "启动论文工作台.ps1": 7008,
+      "安装便携组件.ps1": 1069
+    },
+    "build_id": "24214cda0df72bf3d45e",
+    "source_fingerprint": "baf1d2873e0ce57e4102f802ad1368d160ce58fb8db72c34f44dd0117cc6a152",
+    "api_contract_hash": "588cd20f0bf1e17e9290f8b3fd4cd38845d3c470f4709eaed95f141d57d7c622",
+    "frontend_fingerprint": "38eae52b26d7505a7751d686ed170ee500958d07fba662eb81ee458988a2e7e7",
+    "package": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-release\\砚台_MCP自托管开发验收版.zip",
+    "package_bytes": 997005211,
+    "package_mb": 997.01,
+    "package_mib": 950.82,
+    "groups_compressed_bytes": {
+      ".runtime/advanced-deps": 88383496,
+      ".runtime/browser": 37269712,
+      ".runtime/browsers": 119496729,
+      ".runtime/graphrag-deps": 283627576,
+      ".runtime/models": 279655304,
+      ".runtime/powershell": 105565656,
+      ".runtime/python-deps": 58545999,
+      ".runtime/python": 12436658,
+      ".runtime/writing-agent": 1649610,
+      "README.md": 13007,
+      "backend": 1231898,
+      "deployment": 3615,
+      "docs": 204184,
+      "frontend/collaboration.html": 10270,
+      "frontend/dist": 1971819,
+      "frontend/package.json": 358,
+      "prompts": 15753,
+      "requirements-advanced.lock.txt": 469,
+      "requirements-ai.lock.txt": 719,
+      "requirements-graphrag.lock.txt": 1357,
+      "requirements.lock.txt": 961,
+      "runner.py": 1825,
+      "scripts": 25263,
+      "skills": 4520,
+      "停止工作台.cmd": 231,
+      "停止论文工作台.ps1": 942,
+      "准备便携资源.cmd": 293,
+      "准备截图浏览器.ps1": 819,
+      "准备隔离执行环境.ps1": 948,
+      "启动工作台.cmd": 237,
+      "启动论文工作台.ps1": 2244,
+      "安装便携组件.ps1": 636
+    },
+    "sha256": "bf7917f1fe462acd31ae85203a2f76ee54ca5a40bd63678aa08635a4f087fd52",
+    "manifest_hashes_verified": true,
+    "user_data_included": false,
+    "api_key_included": false
+  },
+  "package_probe": {
+    "passed": true,
+    "checks": [
+      "extracted_runtime_discovers_24_real_tools_and_resources",
+      "extracted_runtime_stdio_call_and_idempotent_replay",
+      "extracted_runtime_stdio_two_protocol_generations",
+      "extracted_runtime_authenticated_http_two_protocol_generations",
+      "extracted_runtime_disable_denies_new_calls"
+    ],
+    "python": "3.12.14",
+    "build_identity": {
+      "api_contract_hash": "588cd20f0bf1e17e9290f8b3fd4cd38845d3c470f4709eaed95f141d57d7c622",
+      "build_id": "24214cda0df72bf3d45e",
+      "capabilities": [
+        "actual_provider_identity_v1",
+        "cache_policy_v2",
+        "claim_window_verification_v2",
+        "fenced_node_receipts_v1",
+        "fenced_task_transitions_v1",
+        "graceful_drain_v1",
+        "hierarchical_context_v1",
+        "langchain_metered_gateway_v1",
+        "langchain_scoped_tools_v1",
+        "langchain_source_retriever_v1",
+        "langgraph_chapter_v1",
+        "mcp_host_v1",
+        "mcp_self_hosted_readonly_v1",
+        "official_api_manual_permission",
+        "progressive_skills_v1",
+        "project_memory_v1",
+        "prompt_layout_cache_v2",
+        "read_only_receipt_lookup_v1",
+        "request_execution_attempts_v1",
+        "restricted_revision_patch_v1",
+        "runtime_diagnostics_v1",
+        "task_obligations_v1",
+        "vector_figure_delivery_v1",
+        "worker_supervision_v1"
+      ],
+      "database_schema_version": 20,
+      "frontend_fingerprint": "38eae52b26d7505a7751d686ed170ee500958d07fba662eb81ee458988a2e7e7",
+      "generated_at": "2026-11-08T07:11:58.275264+00:00",
+      "schema": "runtime.build.v1",
+      "source_commit": "e4be59de5fb8d4365836fa9b558ee03dc053a951",
+      "source_dirty": true,
+      "source_files": 632,
+      "source_fingerprint": "baf1d2873e0ce57e4102f802ad1368d160ce58fb8db72c34f44dd0117cc6a152",
+      "version": "1.1.0"
+    },
+    "synthetic_project_only": true,
+    "model_calls": 0
+  },
+  "package_browser": {
+    "passed": true,
+    "checks": [
+      "builtin_setup_discovers_real_sdk_tools_resources_and_prompt",
+      "real_tool_call_history_details_and_explicit_note_import",
+      "switch_project_does_not_show_previous_service_or_result",
+      "fourteen_workspace_entry_points_open_and_close_with_keyboard",
+      "narrow_viewport_no_document_horizontal_overflow"
+    ],
+    "runtime_build_id": "24214cda0df72bf3d45e",
+    "page_errors": [],
+    "model_calls": 0,
+    "synthetic_data_only": true,
+    "tested_at": "2026-11-08T07:22:47.846Z"
+  },
+  "evidence": [
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-implementation-tests\\regression.xml",
+      "sha256": "ca9492c1bec6606a18ab1f09af0ad0ce90ffaebd507dc65a35d6636a82cc8361"
+    },
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-implementation-tests\\final-contract-regression.xml",
+      "sha256": "2f622e735edd8a5b0da38488a26cf65ce712671af97333eab3368172be101047"
+    },
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-browser-20261108-v2\\browser-report.json",
+      "sha256": "a44c54928c91a0111d3ab180726b65461d381055635ac4da0d853cc7279df885"
+    },
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-release\\package-report.json",
+      "sha256": "944304410cff319a019d5bbf6fd965cec2887e02d296d51d7307b8f138029f90"
+    },
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-release\\package-probe.json",
+      "sha256": "17071ced1c421e5cdb86273544751142063ba1d313dce95a9a166d43bc0586a7"
+    },
+    {
+      "path": "D:\\桌面\\论文\\paper-workbench\\.runtime\\mcp-release\\browser-data\\browser-report.json",
+      "sha256": "3a52da26c04411374c6a5c793d9866fcfdeb162a8c3c6173454ef59c5b487b90"
+    }
+  ],
+  "requirements": [
+    {
+      "id": "FR-001",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-002",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-003",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-004",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-005",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-006",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-007",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-008",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-009",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-010",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-011",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-012",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-013",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-014",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-015",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-016",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-017",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-018",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-019",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-020",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-021",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-022",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-023",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "FR-024",
+      "status": "implementing",
+      "implementation": "platform_implementation_with_remaining_gaps",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M01",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M02",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M03",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M04",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M05",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M06",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M07",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M08",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M09",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M10",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M11",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M12",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M13",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M14",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M15",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M16",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M17",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M18",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M19",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M20",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M21",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M22",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M23",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M24",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M25",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M26",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M27",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M28",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M29",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M30",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M31",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M32",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M33",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M34",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M35",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M36",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M37",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M38",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M39",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M40",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M41",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M42",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M43",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M44",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M45",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M46",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M47",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M48",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M49",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M50",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M51",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M52",
+      "status": "offline_passed",
+      "implementation": "local_provider_and_domain_contract",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    },
+    {
+      "id": "M53",
+      "status": "implementing",
+      "implementation": "typed_contract_and_common_call_import_pipeline",
+      "accepted": false,
+      "planned_tests_promoted_to_passed": false,
+      "remaining": "需要逐项完成原规范的实际业务、采用、费用与恢复验收；本地合成测试不替代真实资料和人工验收"
+    }
+  ],
+  "optional_self_hosted": [
+    {
+      "id": "S01",
+      "status": "offline_passed",
+      "accepted": false
+    },
+    {
+      "id": "S02",
+      "status": "offline_passed",
+      "accepted": false
+    },
+    {
+      "id": "S03",
+      "status": "offline_passed",
+      "accepted": false
+    },
+    {
+      "id": "S04",
+      "status": "offline_passed",
+      "accepted": false
+    },
+    {
+      "id": "S05",
+      "status": "offline_passed",
+      "accepted": false
+    },
+    {
+      "id": "S06",
+      "status": "planned",
+      "accepted": false
+    },
+    {
+      "id": "S07",
+      "status": "planned",
+      "accepted": false
+    },
+    {
+      "id": "S08",
+      "status": "implementing",
+      "accepted": false
+    }
+  ],
+  "gates": {
+    "G0": "scope_baseline_retained",
+    "G1": "offline_protocol_matrix_passed",
+    "G2": "implementing",
+    "G3": "blocked_external_and_domain_work_remaining",
+    "G4": "incomplete",
+    "G5": "package_smoke_only"
+  },
+  "limitations": [
+    "53项DTO测试不等于53项业务完成",
+    "未进行付费模型、真实账号上传或外部写入",
+    "缺少专用领域采用流程、远端长任务、legacy补充输入、等待期间的stdio进程池和解析前帧内存上限",
+    "外部MCP Server为只读；S06/S07以及S08的外部取消/文件下载未完成",
+    "费用界面及只读账本摘要只包含最近500条；预算检查使用全量记录",
+    "工作区后续LangChain改动不在已验证安装包范围中"
+  ]
+}

@@ -3,6 +3,7 @@ import json
 import pytest
 from fastapi import HTTPException
 from test_workbench import client, project
+from task_test_helpers import dispatch_claimed
 from app import db, tasks, skill_runtime, project_memory as memory
 from app import assistant_service as assistant, research_records as records
 from app.ai_runtime import gateway, health, inventory
@@ -125,7 +126,7 @@ def test_queued_assistant_blocks_changed_configuration_before_model(client,monke
     assert frozen_body['agent_snapshot']['prompt']=='保留研究边界。'
     change_agent(pid,agent,patch)
     monkeypatch.setattr(tasks,'model_call',lambda *a,**k:pytest.fail('changed agent must not send'))
-    with pytest.raises(HTTPException) as error:tasks.dispatch(task)
+    with pytest.raises(HTTPException) as error:dispatch_claimed(task)
     assert error.value.status_code==409
     assert len(assistant.messages(pid,conversation['id']))==1
 
@@ -137,7 +138,7 @@ def test_assistant_rechecks_configuration_at_presend_boundary(client,monkeypatch
         tasks._validate_model_source_inputs(pid,manifest)
         pytest.fail('changed configuration passed preflight')
     monkeypatch.setattr(tasks,'model_call',model)
-    with pytest.raises(HTTPException) as error:tasks.dispatch(task)
+    with pytest.raises(HTTPException) as error:dispatch_claimed(task)
     assert error.value.status_code==409
     assert len(assistant.messages(pid,conversation['id']))==1
 
@@ -149,7 +150,7 @@ def test_assistant_keeps_returned_result_out_of_chat_when_agent_changes_in_fligh
         change_agent(pid,agent,{'capabilities':['notes']})
         return {'text':db.dumps({'text':'旧配置回复','citations':[]}),'run_id':'preserved-run'}
     monkeypatch.setattr(tasks,'model_call',model)
-    with pytest.raises(HTTPException) as error:tasks.dispatch(task)
+    with pytest.raises(HTTPException) as error:dispatch_claimed(task)
     assert error.value.status_code==409
     assert len(assistant.messages(pid,conversation['id']))==1
 
@@ -166,7 +167,7 @@ def test_unchanged_assistant_and_old_payloads_keep_working(client,monkeypatch,le
         assert manifest['assistant_agent_snapshot']['id']==agent['id']
         return {'text':db.dumps({'text':'已核对','citations':[]}),'run_id':'fixture'}
     monkeypatch.setattr(tasks,'model_call',model)
-    assert tasks.dispatch(task)['message']['data']['text']=='已核对'
+    assert dispatch_claimed(task)['message']['data']['text']=='已核对'
 
 
 def test_default_agent_capabilities_are_not_mutable_shared_state(client):
@@ -212,9 +213,11 @@ def test_nonfinite_metadata_cannot_pass_figure_checks_or_leak_invalid_json():
 def test_mcp_status_distinguishes_host_tools_from_protocol_support(client):
     pid=project(client)
     response=client.get(f'/api/v1/ai-runtime/projects/{pid}').json()
-    assert response['health']['integrations']['mcp']['status']=='not_implemented'
+    assert response['health']['integrations']['mcp']['status']=='needs_configuration'
+    assert response['health']['integrations']['mcp']['self_hosted_available'] is True
+    assert response['health']['integrations']['mcp']['business_acceptance']=='not_verified'
     assert response['health']['ready']
-    assert inventory.scan()['tool_protocols']['mcp']['implemented'] is False
+    assert inventory.scan()['tool_protocols']['mcp']['implemented'] is True
 
 
 def test_agent_stage_after_settings_changes_inherits_server_owned_snapshots(agent_env,monkeypatch):

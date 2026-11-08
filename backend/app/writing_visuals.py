@@ -156,7 +156,7 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
                 db.execute('UPDATE artifacts SET metadata=? WHERE id=?',(db.dumps(meta),asset['id']))
                 return {**asset,'metadata':meta}
         from .ai_runtime.policy import frozen
-        if frozen(task).get('graph_version')=='chapter.graph.v3':
+        if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
             from .ai_graphs.chapter import run
             from .tasks import _validate_model_source_inputs,_validate_model_presend
             # This node owns asset generation only. Random document node IDs are

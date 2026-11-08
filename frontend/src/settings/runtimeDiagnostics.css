@@ -6,3 +6,4 @@
 .runtime-cache-controls .field { max-width: 330px; }
 .runtime-warning { color: #9b6828; font-size: 12px; line-height: 1.8; }
 .runtime-diagnostics .data-table { font-size: 12px; }
+.runtime-json { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow-y: auto; }

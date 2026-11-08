@@ -63,3 +63,4 @@ class StartSessionInput(Strict):
     profile_id:str|None=None
     verification_profile_id:str|None=None
     budget_limit:float|None=Field(default=None,gt=0,strict=True,allow_inf_nan=False)
+    research_depth:Literal['standard','deep','auto']|None=None

@@ -98,7 +98,7 @@ def put_policy(pid,body:dict):
 @db.atomic
 def save_memory(pid,body:dict):
     security.require_project(pid)
-    allowed={'id','expected_revision','kind','subject','text','source_refs','section_id','supersedes'}
+    allowed={'id','expected_revision','kind','subject','text','source_refs','section_id','supersedes','priority'}
     if set(body)-allowed:raise HTTPException(422,'记忆字段无效')
     kind=body.get('kind');text=body.get('text');subject=body.get('subject','')
     if not isinstance(kind,str) or kind not in KINDS or not isinstance(text,str) or not 1<=len(text.strip())<=6000 or not isinstance(subject,str) or not 1<=len(subject.strip())<=200:raise HTTPException(422,'记忆类型、主题或内容无效')
@@ -111,6 +111,8 @@ def save_memory(pid,body:dict):
     if identity:
         old=records.get(pid,identity,'note')
         if not old['data'].get('memory_kind'):raise HTTPException(404,'记录不是项目记忆')
+    priority=body.get('priority',old['data'].get('priority','normal') if old else 'normal')
+    if priority not in ('required','preferred','normal'):raise HTTPException(422,'记忆优先级无效')
     refs=body.get('source_refs',deepcopy(old['data'].get('source_refs',[])) if old else [])
     if not isinstance(refs,list) or len(refs)>30:raise HTTPException(422,'记忆来源范围无效')
     resource_refs.validate(pid,refs)
@@ -124,10 +126,10 @@ def save_memory(pid,body:dict):
         if ref not in refs:refs=[*refs,ref]
     if kind=='chapter_navigation' and not versions:raise HTTPException(422,'章节导航须绑定正文版本')
     data={'title':'记忆：'+subject.strip(),'text':text.strip(),'memory_kind':kind,'subject':subject.strip(),
-          'memory_state':'active','source_refs':refs,'section_versions':versions,
+          'memory_state':'active','source_refs':refs,'section_versions':versions,'priority':priority,'selection_version':'task_relevant_v1',
           'classification':'derived_navigation' if kind=='chapter_navigation' else 'author_intent' if kind=='author_decision' else 'unverified_working_memory',
           'use_for_writing':False,'evidence':False}
-    duplicates=[x for x in _entries(pid) if x['data'].get('memory_state')=='active' and x['data'].get('memory_kind')==kind and x['data'].get('subject')==subject.strip() and x['data'].get('text')==text.strip() and x['data'].get('section_versions',{})==versions and x['data'].get('source_refs',[])==refs]
+    duplicates=[x for x in _entries(pid) if x['data'].get('memory_state')=='active' and x['data'].get('memory_kind')==kind and x['data'].get('subject')==subject.strip() and x['data'].get('text')==text.strip() and x['data'].get('section_versions',{})==versions and x['data'].get('source_refs',[])==refs and x['data'].get('priority','normal')==priority]
     duplicate=duplicates[0] if duplicates and not identity else None
     result=duplicate or records.save(pid,'note',data,identity=identity,expected_revision=body.get('expected_revision'))
     for previous in supersedes:
@@ -192,7 +194,7 @@ def snapshot(pid):
 
 
 @db.read_session()
-def context(pid,snap,query='',section_id=None):
+def context(pid,snap,query='',section_id=None,v2=False):
     if not snap or not snap['policy']['enabled']:return {'items':[],'deferred':[],'bytes':0,'evidence':False}
     rows=[];deferred=[]
     words=set(re.findall(r'[a-z0-9_]+|[\u4e00-\u9fff]{2}',query.lower()))
@@ -204,7 +206,9 @@ def context(pid,snap,query='',section_id=None):
             raw=security.safe_object(ref['blob']).read_bytes()
             if hashlib.sha256(raw).hexdigest()!=ref['hash']:raise HTTPException(409,'记忆快照损坏')
             data=db.loads(raw.decode())
-            score=(10 if data['memory_kind']=='author_decision' else 0)+(5 if section_id in data.get('section_versions',{}) else 0)+sum(word in data['subject'].lower()+' '+data['text'].lower() for word in words)
+            related=(5 if section_id in data.get('section_versions',{}) else 0)+sum(word in data['subject'].lower()+' '+data['text'].lower() for word in words)
+            score=(10 if data['memory_kind']=='author_decision' and not v2 else 0)+related
+            if v2:score+=(10000 if data.get('priority')=='required' else 1000 if data.get('priority')=='preferred' and related else 0)
             rows.append((score,ref,data))
         except HTTPException as error:
             if error.status_code!=404:raise
@@ -216,16 +220,21 @@ def context(pid,snap,query='',section_id=None):
     def item(ref,data):
         return {'id':ref['id'],'revision':ref['revision'],'kind':data['memory_kind'],'subject':data['subject'],
               'text':data['text'],'classification':data['classification'],'section_versions':data.get('section_versions',{}),
-              'source_refs':data.get('source_refs',[]),'evidence':False}
+              'source_refs':data.get('source_refs',[]),'evidence':False,'priority':data.get('priority','normal'),
+              'selection_reason':'required' if data.get('priority')=='required' else 'task_relevance' if v2 else 'legacy'}
     handled=set()
-    for _,ref,data in rows:
+    for score,ref,data in rows:
         if ref['id'] in handled:continue
         conflict=subjects.get(data['subject'],[]) if data['memory_kind']=='author_decision' else []
         # A budget must never silently choose one side of an unresolved decision.
         group=[item(*by_id[identity]) for identity in conflict] if len(conflict)>1 else [item(ref,data)]
         handled.update(x['id'] for x in group)
+        required=any(x['priority']=='required' for x in group)
+        if v2 and not required and score<=0:
+            deferred.extend({'id':x['id'],'reason':'unrelated'} for x in group);continue
         size=sum(len(db.dumps(x).encode()) for x in group)
         if used+size>snap['policy']['max_input_bytes']:
+            if v2 and required:raise HTTPException(409,{'code':'REQUIRED_MEMORY_BUDGET_EXCEEDED','message':'必需记忆及冲突组超过上下文预算'})
             deferred.extend({'id':x['id'],'reason':'memory_conflict_budget' if len(conflict)>1 else 'memory_budget'} for x in group)
             continue
         items.extend(group);used+=size
@@ -244,7 +253,8 @@ def task_context(pid,query='',section_id=None,task=None):
         from .ai_runtime.policy import frozen
         snap=frozen(task).get('memory')
     else:snap=snapshot(pid)
-    return context(pid,snap,query,section_id)
+    from .optimization import enabled
+    return context(pid,snap,query,section_id,v2=enabled('memory',task))
 
 
 def validate_context(pid,value):

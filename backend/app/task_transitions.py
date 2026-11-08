@@ -31,6 +31,11 @@ def assert_current(task):
     if not row or row['attempt']!=task.get('attempt',row['attempt']):
         raise InterruptedError('任务代次已变化，旧执行者不能继续提交')
     if row['cancel_requested'] or row['status']=='cancelled':raise InterruptedError('用户已请求取消')
+    stop=db.setting('task_stop:'+task['id']+':'+str(row['attempt']),None)
+    if stop:
+        error=TimeoutError('执行已受控停止：'+stop['reason']+'；已保存检查点和远端状态')
+        error.failure_phase='policy_before_http'
+        raise error
     return row
 
 

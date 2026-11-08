@@ -33,11 +33,14 @@ def node_input(value):
 
 
 def run(task, section, initial, stages, validate,*,namespace='chapter',routes=None):
+    from ..task_agents import call
+    def assigned(name,operation,value):
+        return call(task,f'{namespace}:{section["id"]}:{name}',name,lambda:operation(value),agent_role='writing_agent')
     policy = frozen(task)
     if policy['engine'] != 'langgraph_v1':
         state = initial
         for name, operation in stages:
-            state = operation(state)
+            state = assigned(name,operation,state)
         return state
     from langgraph.graph import StateGraph, START, END
     from langgraph.checkpoint.sqlite import SqliteSaver
@@ -65,7 +68,7 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
                     record(task, name, 'graph_node', 'completed', 0, run_id=run_id, action_id=name, reused=True)
                 else:
                     with span(task, name, 'graph_node', run_id=run_id, action_id=name, reused=False):
-                        output = operation(value)
+                        output = assigned(name,operation,value)
                         receipts.commit(task, run_id, name, input_hash, output, validate)
                 return {'state_ref': security.put_blob(db.dumps(output).encode('utf-8'))}
         return execute

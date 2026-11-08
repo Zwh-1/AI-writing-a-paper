@@ -216,6 +216,12 @@ def _decode(data):
 
 
 def generate(task):
+    from .task_agents import call
+    return call(task,'images:generate','image_generate',lambda:_generate(task),
+        agent_role='visual_agent',execution='model_stage')
+
+
+def _generate(task):
     from .paper_visuals import check_context,source_context,_asset_result
     payload=db.loads(task['payload'],{});pid=task['project_id'];context=payload['source_context']
     from .figure_standards import assert_ai_allowed,metadata as figure_metadata
@@ -244,6 +250,8 @@ def generate(task):
         'visual_context':context,'prompt_blob':security.put_blob(prompt.encode('utf-8')),
         'outgoing_context_hash':hashlib.sha256(prompt.encode()).hexdigest(),'source_artifact_id':payload.get('source_artifact_id'),
         'image_brief':payload['image_brief']}
+    from .task_agents import bind_manifest
+    manifest=bind_manifest(task,manifest)
     if reference is not None:manifest['reference_blob']=security.put_blob(reference)
     with db.transaction():
         pricing_basis=preflight(pid,cfg,key,images=True)

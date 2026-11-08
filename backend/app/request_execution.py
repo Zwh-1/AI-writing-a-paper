@@ -10,12 +10,29 @@ _LOGICAL=ContextVar('request_logical_intent',default=None)
 
 
 @contextmanager
-def logical_scope():
+def logical_scope(task=None,system=None,user=None):
     if _LOGICAL.get() is not None:
         yield
         return
-    token=_LOGICAL.set({'id':None})
-    try:yield
+    group={'id':None}
+    if task:
+        execution=db.one('SELECT work_cursor_blob FROM ai_task_execution WHERE task_id=?',(task['id'],))
+        saved_cursor=db.loads((execution or {}).get('work_cursor_blob'),{})
+        cursor=saved_cursor.get('retry',saved_cursor)
+        if cursor.get('retry_intent'):
+            expected=hashlib.sha256((system+'\n'+user).encode()).hexdigest()
+            if expected==cursor.get('request_hash'):group['id']=cursor['retry_intent']
+    token=_LOGICAL.set(group)
+    try:
+        yield
+        if task and group.get('id'):
+            execution=db.one('SELECT work_cursor_blob FROM ai_task_execution WHERE task_id=?',(task['id'],))
+            cursor=db.loads((execution or {}).get('work_cursor_blob'),{})
+            if cursor.get('retry',cursor).get('retry_intent')==group['id']:
+                from .task_scheduling import update
+                cursor.pop('retry',None)
+                if 'retry_intent' in cursor:cursor={}
+                update(task,work_cursor_blob=db.dumps(cursor),next_eligible_at=None)
     finally:_LOGICAL.reset(token)
 
 
@@ -75,11 +92,17 @@ def attempt(endpoint_id=None):
     with db.transaction() as connection:
         ordinal=connection.execute('SELECT COALESCE(MAX(ordinal),0)+1 FROM provider_attempts WHERE intent_id=?',
                                    (state['id'],)).fetchone()[0]
+        from . import provider
+        route=(provider._REQUEST.get() or {}).get('route') or 'deepseek'
+        used=connection.execute("SELECT COUNT(*) FROM request_execution_events WHERE intent_id=? AND event_type='attempt_prepared' AND COALESCE(json_extract(detail,'$.route'),'deepseek')=?",(state['id'],route)).fetchone()[0]
+        maximum=min(5,int(state['cfg'].get('max_attempts',5)))
+        if used>=maximum:
+            error=provider.ProviderError('共同路线尝试额度已耗尽，恢复不会补充次数');error.failure_phase='attempt_budget_before_http';error.attempt_budget_exhausted=True;raise error
         value={'id':db.uid(),'ordinal':ordinal,'phase':'prepared'}
         stamp=db.now()
         connection.execute('INSERT INTO provider_attempts(id,intent_id,ordinal,endpoint_id,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
                            (value['id'],state['id'],ordinal,endpoint_id,'prepared',stamp,stamp))
-        _event(state,'attempt_prepared',{'ordinal':ordinal,'endpoint_id':endpoint_id},value['id'])
+        _event(state,'attempt_prepared',{'ordinal':ordinal,'endpoint_id':endpoint_id,'route':route},value['id'])
     state['active']=value;state['last']=value
     try:
         yield value
@@ -106,17 +129,53 @@ def attempt(endpoint_id=None):
 
 
 def before_http(request,configuration,key):
+    try:return _before_http(request,configuration,key)
+    except Exception as error:
+        state=_SCOPE.get();attempt=(state or {}).get('active')
+        if attempt and attempt['phase'] not in ('send_started','response_received'):
+            error.failure_phase='cancel_before_http' if isinstance(error,InterruptedError) else 'attempt_preflight_before_http'
+        raise
+
+
+def _before_http(request,configuration,key):
     state=_SCOPE.get()
     if state is None or request.method not in ('POST','PUT','PATCH'):return
     value=state['active']
     if value is None:return
     from .task_transitions import assert_current
     assert_current(state['task'])
+    from .task_scheduling import check_deadline
+    check_deadline(state['task'])
     # The transport's frozen config and key are the actual endpoint identity.
     cfg=dict(configuration)
     try:body=json.loads(request.content)
     except (TypeError,ValueError):body={}
     if isinstance(body,dict) and isinstance(body.get('model'),str):cfg['model']=body['model']
+    from .provider_request import _PREPARED
+    prepared=_PREPARED.get()
+    if prepared is not None:
+        from .ai_contracts import digest,canonical
+        from .token_measurement import check
+        from .context_receipts import save
+        from .security import put_blob
+        from .provider_capabilities import identity as capability_identity
+        if (digest({'path':prepared.path,'body':body})!=prepared.wire_hash or
+            prepared.endpoint_identity!=capability_identity(cfg,key) or not request.url.path.endswith(prepared.path.removeprefix('/v1'))):
+            error=ValueError('实际请求与预检请求不一致，未发送请求');error.failure_phase='attempt_preflight_before_http';raise error
+        measurement=check(prepared,cfg)
+        receipt=save(state['task'],state['manifest'].get('writing_stage',state['task']['kind']),'wire_measurement',
+            measurement.model_dump(),scope_key=value['id'])
+        raw=canonical(prepared.model_dump()).encode()
+        prepared_blob=put_blob(raw)
+        from .reading_context import record_delivery
+        try:record_delivery(state['task'],prepared,state['manifest'],value['id'],prepared_blob)
+        except Exception as error:
+            error.failure_phase='attempt_preflight_before_http';raise
+        db.execute('INSERT INTO provider_attempt_details(attempt_id,project_id,task_id,prepared_blob,prepared_hash,measurement_receipt_id,last_transport_activity_at) VALUES(?,?,?,?,?,?,?)',
+            (value['id'],state['task']['project_id'],state['task']['id'],prepared_blob,hashlib.sha256(raw).hexdigest(),receipt,time.time()))
+        execution_policy=db.one('SELECT task_deadline_at FROM ai_task_execution WHERE task_id=?',(state['task']['id'],))
+        value['attempt_deadline']=min(time.time()+float(cfg.get('timeout_seconds',600)),
+            (execution_policy or {}).get('task_deadline_at') or float('inf'))
     identity={name:cfg.get(name) for name in ('base_url','model','protocol','currency','provider_endpoint_id')}
     identity['credential_hash']=hashlib.sha256(str(key or '').encode()).hexdigest()
     db.execute('UPDATE provider_attempts SET identity=?,updated_at=? WHERE id=?',
@@ -135,6 +194,35 @@ def before_http(request,configuration,key):
     db.execute('UPDATE provider_attempts SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),value['id']))
     db.execute('UPDATE request_intents SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),state['id']))
     _event(state,'send_started',{'method':request.method,'request_sha256':hashlib.sha256(request.content).hexdigest()},value['id'])
+
+
+def activity(semantic=False):
+    state=_SCOPE.get()
+    if state is None or state['active'] is None:return
+    from .task_transitions import assert_current
+    from .task_scheduling import check_deadline
+    from .provider import ProviderError
+    value=state['active'];now=time.time()
+    try:
+        assert_current(state['task']);check_deadline(state['task'])
+        if now>=value.get('attempt_deadline',float('inf')):raise TimeoutError('实际请求总时限已到')
+    except (InterruptedError,TimeoutError) as e:raise ProviderError(str(e)+'；远端执行仍可能继续',unknown=True) from e
+    if now-value.get('activity_saved',0)>=1:
+        db.execute('UPDATE provider_attempt_details SET last_transport_activity_at=? WHERE attempt_id=?',(now,value['id']))
+        if semantic:
+            from .task_scheduling import semantic as progress
+            progress(state['task'])
+        value['activity_saved']=now
+
+
+def terminal(outcome):
+    state=_SCOPE.get()
+    if state is None or state['active'] is None:return
+    from .ai_contracts import canonical
+    from .security import put_blob
+    raw=canonical(outcome).encode()
+    db.execute('UPDATE provider_attempt_details SET terminal_blob=?,terminal_hash=?,last_transport_activity_at=? WHERE attempt_id=?',
+        (put_blob(raw),hashlib.sha256(raw).hexdigest(),time.time(),state['active']['id']))
 
 
 def response_received(response):

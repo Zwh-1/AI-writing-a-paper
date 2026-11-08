@@ -22,6 +22,7 @@ def start(pid,body):
         fail(first['code'],first['message'],409 if first['code'] in ('PROFILE_STALE','SECTION_ARCHIVED','INPUT_VERSION_CHANGED') else 422,blockers=readiness['blockers'])
     profile=profiles.for_session(pid,b.profile_id)[0] if b.profile_id else profiles.current_default(pid)
     policy={'budget_limit':b.budget_limit if b.budget_limit is not None else readiness['default_budget']}
+    if b.research_depth is not None:policy['research_depth']=b.research_depth
     if b.verification_profile_id:
         profiles.for_session(pid,b.verification_profile_id)
         policy['stage_profiles']={stage:b.verification_profile_id for stage in ('judgment_check','annotation','semantic','coherence','regression')}
@@ -47,9 +48,10 @@ def create(pid,body):
     if head['contracts'].get(s['id'])!=contract['id']:fail('INPUT_VERSION_CHANGED','请选择当前已发布的章节任务',409)
     if not profile['configuration_current']:fail('PROFILE_STALE','模型配置已变化',409)
     policy={'max_revision_rounds':2,'accept_policy':'draft','budget_limit':p['budget'],'target_node_ids':b.target_node_ids}
-    allowed={'max_revision_rounds','accept_policy','budget_limit','stage_profiles','revision_instructions','revision_candidate_id'}
+    allowed={'max_revision_rounds','accept_policy','budget_limit','stage_profiles','revision_instructions','revision_candidate_id','research_depth'}
     if set(b.policy)-allowed:fail('INVALID_POLICY','会话策略包含未授权字段')
     policy.update(b.policy)
+    if policy.get('research_depth') is not None and policy['research_depth'] not in ('standard','deep','auto'):fail('INVALID_POLICY','研究深度无效')
     if policy['accept_policy'] not in ('draft','strict') or type(policy['max_revision_rounds']) is not int or not 0<=policy['max_revision_rounds']<=2:fail('INVALID_POLICY','采用或修订策略无效')
     if isinstance(policy['budget_limit'],bool) or not isinstance(policy['budget_limit'],(int,float)) or not 0<policy['budget_limit']<=p['budget']:fail('INVALID_POLICY','会话预算必须在项目预算之内')
     if not isinstance(policy.get('stage_profiles',{}),dict) or set(policy.get('stage_profiles',{}))-set(STAGES):fail('INVALID_POLICY','阶段配置名称或结构无效')
@@ -82,6 +84,9 @@ def enqueue(session_id,stage,iteration=0):
                              ('verification_scope_version','legacy_full'),('revision_protocol_version','full_candidate'),
                              ('evidence_range_schema','evidence.range.v1'),('dependency_projection_mode','shadow')):
             step_payload[field]=original.get(field,legacy)
+    else:
+        depth=db.loads(s['policy_json'],{}).get('research_depth')
+        if depth is not None:step_payload['research_depth']=depth
     from ..ai_runtime.policy import inherit_protocol
     with inherit_protocol(first):
         task=tasks.enqueue(s['project_id'],'agent_step',step_payload,'writing-step:'+identity)
@@ -266,8 +271,12 @@ def process_step(task,payload):
             db.execute('UPDATE writing_sessions SET status=?,updated_at=? WHERE id=?',(status,db.now(),session['id']))
         return out
     except Exception as error:
+        from ..task_scheduling import WorkUnitYield
+        if isinstance(error,WorkUnitYield):raise
         from ..summary_billing import BudgetExceeded
         status='cancelled' if isinstance(error,InterruptedError) else 'budget_blocked' if isinstance(error,BudgetExceeded) else 'outcome_unknown' if isinstance(error,provider.ProviderError) and error.unknown else 'stale' if isinstance(error,HTTPException) and error.status_code==409 else 'failed'
+        from ..deepagent_runtime.contracts import ResearchStop
+        if isinstance(error,ResearchStop):status=error.status if error.status in ('budget_blocked','outcome_unknown','cancelled','stale') else 'failed'
         with db.transaction():
             fresh=db.one('SELECT lease_epoch FROM writing_steps WHERE id=?',(st['id'],))
             if fresh and fresh['lease_epoch']==epoch:

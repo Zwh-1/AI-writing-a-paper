@@ -19,7 +19,11 @@ def call(task,operation,payload,file_ids=(),system='',images=None,source_refs=No
     tasks.event(task['id'],'请求模型：'+operation,25)
     result=tasks.model_call(task,BASE_SYSTEM+'\n'+system,db.dumps(payload),{'operation':'studio_'+operation,'file_ids':sorted(set(file_ids)),'studio_action':operation,'resource_refs':source_refs or [],**(manifest_extra or {})},images)
     for fid in file_ids:store.require_file(pid,fid,True)
-    value=provider.parse_json(result['text'])
+    try:value=provider.parse_json(result['text'])
+    except provider.ProviderError as error:
+        from .optimization import enabled
+        if enabled('reading',task):raise HTTPException(422,{'code':'STRUCTURED_RESPONSE_INVALID','run_id':result['run_id']}) from error
+        raise
     if not isinstance(value,dict):raise ValueError('模型返回格式无效；原响应和费用已保留在任务中心')
     return value,result['run_id']
 
@@ -51,6 +55,8 @@ def translate(task,body):
             if fresh['sha256']!=original['sha256'] or head!=parse_id:raise ValueError('原件解析版本已变化，未保存过期译文')
             data={'unit_id':unit['id'],'parse_id':parse_id,'source_hash':stamp,'language':language,'part':part,'parts':len(parts),'text':translated,'run_id':run}
             store.save(pid,'translation',data,previous['id'] if previous else None,fid,previous['revision'] if previous else None);saved+=1
+            from .task_scheduling import boundary
+            boundary(task,{'translation_unit':unit['id'],'part':part})
     return {'file_id':fid,'language':language,'saved_parts':saved,'cached_parts':cached}
 
 def abstract(task,body):
@@ -126,6 +132,8 @@ def _validate_ids(value,limit,label):
 
 
 def send_message(pid,cid,body):
+    research_mode=body.get('research_mode')
+    if research_mode is not None and research_mode not in ('standard','deep','auto'):raise HTTPException(422,'研究深度无效')
     conversation=store.get(pid,cid,'conversation');text=body.get('text','')
     if not isinstance(text,str) or not 1<=len(text.strip())<=30000:raise HTTPException(422,'消息须为1至30000字')
     active=db.one("SELECT id FROM tasks WHERE project_id=? AND kind='studio' AND json_extract(payload,'$.action')='chat' AND json_extract(payload,'$.conversation_id')=? AND status IN ('queued','running','outcome_unknown')",(pid,cid))
@@ -143,8 +151,13 @@ def send_message(pid,cid,body):
     chosen=next(item for item in agents(pid) if item['id']==agent)
     require_products(chosen,product_refs)
     if product_refs:
-        from .product_service import selection
-        selection(pid,product_refs,remote=True)
+        from .deepagent_runtime.policy import settings as research_settings
+        if (research_mode or research_settings(pid)['depth']) in ('deep','auto'):
+            if len(product_refs)>20:raise HTTPException(422,'请选择不超过20个产物')
+            resource_refs.validate(pid,product_refs,remote=True)
+        else:
+            from .product_service import selection
+            selection(pid,product_refs,remote=True)
     elif not isinstance(product_refs,list):raise HTTPException(422,'产物范围无效')
     with db.transaction():
         if db.one("SELECT id FROM tasks WHERE project_id=? AND kind='studio' AND json_extract(payload,'$.action')='chat' AND json_extract(payload,'$.conversation_id')=? AND status IN ('queued','running','outcome_unknown')",(pid,cid)):raise HTTPException(409,'当前对话仍有请求未结束')
@@ -154,16 +167,26 @@ def send_message(pid,cid,body):
         note_ids=body.get('note_ids',[])
         for identity in note_ids:store.notes.get(pid,identity)
         context={'note_ids':note_ids,'product_refs':product_refs}
+        if body.get('investigation_id') is not None:
+            context.update(investigation_id=body['investigation_id'], investigation_revision=body.get('investigation_revision'))
         if body.get('section_id'):
             from .assistant_context import section
             _,current,_,_,_=section(pid,body['section_id'],body.get('revision_id'))
             context.update(section_id=body['section_id'],revision_id=current['id'],allow_edit=body.get('allow_edit') is True)
-        task=tasks.enqueue(pid,'studio',{'action':'chat','conversation_id':cid,'message_id':message['id'],'agent_id':agent,'agent_snapshot':chosen,'provider_profile':chosen.get('model_profile','primary'),'file_ids':selected,'use_knowledge':body.get('use_knowledge',True),'asset_ids':body.get('asset_ids',[]),**context})
+        task=tasks.enqueue(pid,'studio',{'action':'chat','conversation_id':cid,'message_id':message['id'],'agent_id':agent,'agent_snapshot':chosen,'provider_profile':chosen.get('model_profile','primary'),'file_ids':selected,'use_knowledge':body.get('use_knowledge',True),'asset_ids':body.get('asset_ids',[]),**({'research_depth':research_mode} if research_mode is not None else {}),**context})
     return task
 
 def chat(task,body):
     pid=task['project_id'];cid=body['conversation_id'];conversation=store.get(pid,cid,'conversation');history=messages(pid,cid)
     pending=store.get(pid,body['message_id'],'message')
+    from .optimization import enabled
+    if enabled('reading',task):
+        from .conversation_history import catalog
+        frozen_messages=catalog(task,cid)['messages'];history=[]
+        for ref in frozen_messages:
+            row=store.get(pid,ref['id'],'message')
+            if row['revision']!=ref['revision'] or row['owner_id']!=cid:raise HTTPException(409,'冻结历史已变化')
+            history.append(row)
     if pending['owner_id']!=cid:raise ValueError('消息不属于本次对话')
     if any(row['data'].get('reply_to')==pending['id'] for row in history):return {'conversation_id':cid,'already_saved':True}
     agent=validate_agent_snapshot(pid,body['agent_snapshot']) if body.get('agent_snapshot') else agent_snapshot(pid,body['agent_id'])
@@ -178,14 +201,22 @@ def chat(task,body):
     for previous in provided_history:
         file_ids.extend(message_permissions(pid,previous['data']))
     remaining=48000
-    for fid in body.get('file_ids',[]) if 'document' in capabilities else []:
+    from .optimization import enabled
+    from .deepagent_runtime.policy import enabled as deep_enabled
+    optimized=enabled('reading',task) or deep_enabled(task);reading_scope=None
+    selected_files=body.get('file_ids',[]) if 'document' in capabilities else []
+    if optimized:
+        from .reading_context import prepare
+        originals,reading_scope=prepare(task,selected_files,pending['data']['text'],use_knowledge=bool(body.get('use_knowledge') and 'knowledge' in capabilities))
+        file_ids.extend(selected_files);file_ids.extend(item['file_id'] for item in originals)
+    for fid in selected_files if not optimized else []:
         original,_,units=store.file_units(pid,fid,True)
         for unit in units:
             if len(unit['text'])>remaining:break
             originals.append({'source_id':unit['id'],'file_id':fid,'name':original['name'],'locator':unit['locator'],'text':unit['text'],
                 'source_ref':resource_refs.make(pid,'unit',unit['id'],file_id=fid,parse_id=unit['parse_id'],locator=unit['locator'],content_hash=unit['content_hash'])});remaining-=len(unit['text'])
         file_ids.append(fid)
-    if body.get('use_knowledge') and 'knowledge' in capabilities:
+    if body.get('use_knowledge') and 'knowledge' in capabilities and not optimized:
         from .reference_knowledge import search
         hits=search(pid,pending['data']['text'][:4000],6,remote=True)
         for hit in hits['items']:
@@ -202,6 +233,14 @@ def chat(task,body):
         from .assistant_context import section
         section_row,document_revision,_,paragraphs,document_permission=section(pid,body['section_id'],body.get('revision_id'))
         document_context={'section_id':section_row['id'],'revision_id':document_revision['id'],'title':section_row['title'],'paragraphs':paragraphs}
+    from .investigations import frozen as investigation_input, chat_context, for_model as investigation_model
+    investigation=investigation_input(task)
+    investigation_gaps=[]
+    if investigation and ('document' in capabilities or investigation.get('origin') == 'task_inputs' and 'knowledge' in capabilities and body.get('use_knowledge')):
+        shared,investigation_gaps=chat_context(pid,investigation)
+        seen={item['source_id'] for item in originals}
+        originals.extend(item for item in shared if item['source_id'] not in seen)
+        file_ids.extend(item['file_id'] for item in shared)
     allowed={item['source_id']:item for item in originals}
     history_total=db.one("SELECT COUNT(*) n FROM studio_records WHERE project_id=? AND kind='message' AND owner_id=? AND deleted_at IS NULL",(pid,cid))['n']
     if history_total>len(history):
@@ -211,6 +250,9 @@ def chat(task,body):
     payload={**history_view,'project_memory':memory,'originals':originals,'assets':assets,
              'schema':{'text':'回复','citations':['仅从给定 source_id 选择']},'context_boundary':'提供的原件可能仅覆盖部分单元，不能声称已读未提供的全文'}
     payload['current_document']=document_context
+    if investigation:
+        payload['investigation']={**investigation_model(investigation),'gaps':investigation_gaps or investigation['gaps']}
+    if reading_scope:payload['reading_scope']=reading_scope
     input_refs=[item['source_ref'] for item in originals]
     input_refs.extend(ref for row in provided_history for ref in row['data'].get('source_refs',[]))
     input_refs.extend(resource_refs.make(pid,'asset',identity) for identity in asset_stamps)
@@ -219,10 +261,16 @@ def chat(task,body):
     if body.get('product_refs'):
         require_products(agent,body['product_refs'])
         from .product_service import selection
-        for product in selection(pid,body['product_refs'],remote=True):
-            images.extend(product['images'])
+        if deep_enabled(task):
+            from .deepagent_runtime.reading import product as research_product
+            products=[research_product(pid,ref) for ref in body['product_refs']]
+        else:products=selection(pid,body['product_refs'],remote=True)
+        for product in products:
+            images.extend(product.get('images',[]))
             input_refs.append(product['source_ref'])
-            payload['research_products'].append({key:product[key] for key in ('title','text','source_ref','kind','classification')})
+            payload['research_products'].append({key:product[key] for key in ('title','text','source_ref','kind','classification','units','parse_id') if key in product})
+            if deep_enabled(task):
+                ref=product['source_ref'];allowed[ref['id']]={'source_id':ref['id'],'file_id':ref.get('file_id'),'name':product['title'],'locator':ref.get('locator',{}),'source_ref':ref}
     if 'notes' in capabilities:
         for identity in body.get('note_ids',[]):
             note=store.notes.get(pid,identity);ref=resource_refs.make(pid,'note',identity)
@@ -234,9 +282,32 @@ def chat(task,body):
         payload['requirements']=['仅在用户要求修改正文时提出 operations；不可改变锁定段落、引用、公式或图表，未经用户采用不写入正文。']
     file_ids.extend(resource_refs.source_files(pid,input_refs))
     for item in memory['items']:input_refs.extend(item.get('source_refs',[]))
-    value,run=call(task,'chat',payload,file_ids,agent.get('prompt',''),images or None,source_refs=input_refs,
-                   manifest_extra={'project_memory':memory,'history_scope':history_view['history_scope'],'conversation_history':history_snapshot,
-                                   'assistant_agent_snapshot':agent})
+    from .mcp_integration.bridge import chat as legacy_chat
+    from .assistant_actions import chat as action_chat
+    mcp_chat=action_chat if optimized else legacy_chat
+    if deep_enabled(task):
+        from .deepagent_runtime.adapters import assistant_chat
+        mcp_chat=assistant_chat
+    value,run=mcp_chat(task,payload,agent.get('prompt',''),file_ids,images or None,input_refs,
+                      {'project_memory':memory,'history_scope':history_view['history_scope'],'conversation_history':history_snapshot,
+                       'assistant_agent_snapshot':agent},call)
+    extra_refs=value.pop('_mcp_source_refs',[])
+    mcp_call_ids=value.pop('_mcp_call_ids',[])
+    extra_history=value.pop('_history_messages',[])
+    extra_reading=value.pop('_reading_receipts',[])
+    research_run_id=value.pop('research_run_id',None)
+    history_snapshot['messages'].extend({'id':row['id'],'revision':row['revision']} for row in extra_history)
+    for ref in extra_refs:
+        resource_refs.validate(pid,[ref],remote=True)
+        if ref['type']=='unit':
+            from .knowledge_units import get as get_unit
+            original=get_unit(pid,ref['id'],True)
+            allowed[ref['id']]={'source_id':ref['id'],'file_id':original['file_id'],'name':original.get('name',''),'locator':original['locator'],'source_ref':ref}
+        if ref['type']=='source':
+            original=db.one('SELECT s.*,f.name FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(ref['id'],pid))
+            if original:allowed[ref['id']]={'source_id':ref['id'],'file_id':original['file_id'],'name':original['name'],'locator':original['locator'],'source_ref':ref}
+    input_refs.extend(extra_refs)
+    file_ids.extend(resource_refs.source_files(pid,extra_refs))
     validate_agent_snapshot(pid,agent)
     validate_history(pid,history_snapshot)
     from .project_memory import validate_context as validate_memory_context
@@ -249,6 +320,9 @@ def chat(task,body):
         from .assistant_context import section
         if section(pid,body['section_id'],document_revision['id'])[4]!=document_permission:raise ValueError('正文来源权限已经变化')
     text=value.get('text');selected=value.get('citations',[])
+    if optimized:
+        from .ai_contracts.responses import validate
+        value=validate('assistant.reply.v1',value);text=value['text'];selected=value['citations']
     if not isinstance(text,str) or not text.strip() or not isinstance(selected,list) or any(item not in allowed for item in selected):raise ValueError('回复或来源标识不符合约定，原响应已留存')
     for identity in selected:citations.append({key:allowed[identity].get(key) for key in ('source_id','file_id','name','locator','source_ref')})
     proposal=None
@@ -259,7 +333,8 @@ def chat(task,body):
         locked={paragraph['node_id'] for paragraph in document_context['paragraphs'] if paragraph['locked']}
         if any(operation['node_id'] in locked for operation in value['operations']):raise ValueError('助手提出了针对锁定段落的修改；候选未保存，原响应可在任务中心查看')
         proposal=store.save(pid,'proposal',{'operations':value['operations'],'base_revision_id':document_revision['id'],'permission_stamp':document_permission,'run_id':run,'task_id':task['id'],'source_refs':input_refs},owner=body['section_id'])
-    reply=store.save(pid,'message',{'role':'assistant','text':text,'citations':citations,'file_ids':sorted(set(file_ids)),'asset_stamps':asset_stamps,'source_revision_id':document_revision['id'] if document_revision else None,'proposal_id':proposal['id'] if proposal else None,'agent_id':agent['id'],'run_id':run,'reply_to':pending['id'],'source_refs':input_refs},owner=cid)
+    reply=store.save(pid,'message',{'role':'assistant','text':text,'citations':citations,'file_ids':sorted(set(file_ids)),'asset_stamps':asset_stamps,'source_revision_id':document_revision['id'] if document_revision else None,'proposal_id':proposal['id'] if proposal else None,'agent_id':agent['id'],'run_id':run,'reply_to':pending['id'],'source_refs':input_refs,'mcp_call_ids':mcp_call_ids,
+        'reading_scope':reading_scope,'additional_reading_receipts':extra_reading,'history_scope':{**history_view['history_scope'],'additional_messages':len(extra_history)},'gaps':value.get('gaps',[]),'research_run_id':research_run_id},owner=cid)
     return {'conversation_id':cid,'message':reply}
 
 def note_action(task,body):

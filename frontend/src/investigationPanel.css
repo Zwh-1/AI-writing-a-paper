@@ -1,0 +1,19 @@
+.investigation-panel{margin:0 0 22px;border:1px solid var(--border,#dbe5df);border-radius:10px;background:var(--surface,#fff);min-width:0}
+.investigation-panel>summary{padding:13px 16px;cursor:pointer;color:var(--primary,#286f5d);overflow-wrap:anywhere}
+.investigation-panel>summary>span{margin-left:12px;color:var(--text,#31453d)}
+.investigation-panel>summary>small{display:block;margin:5px 0 0 18px;color:var(--muted,#71827b)}
+.investigation-panel-body{display:grid;gap:14px;padding:2px 16px 16px;min-width:0}
+.investigation-panel-body>label,.investigation-panel-controls>label{display:grid;gap:6px;font-size:13px;min-width:0}
+.investigation-panel-body select,.investigation-panel-body textarea{width:100%;max-width:100%;box-sizing:border-box}
+.investigation-panel-controls,.investigation-panel-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;min-width:0}
+.investigation-panel-controls>label{flex:1;min-width:160px}
+.investigation-panel-actions>span{font-size:12px;color:var(--muted,#71827b)}
+.investigation-panel-materials>summary{cursor:pointer;padding:5px 0}
+.investigation-panel-materials>label{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;overflow-wrap:anywhere}
+.investigation-panel-materials input{width:auto;flex:none}
+.investigation-panel-history>div{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.investigation-panel-history h3{font-size:14px;margin:5px 0}
+.investigation-panel-history>p{font-size:13px;color:var(--muted,#71827b)}
+.investigation-history-task{display:flex;align-items:center;gap:12px;flex-wrap:wrap;width:100%;margin-top:7px;padding:10px 12px;border:1px solid var(--border,#dbe5df);border-radius:7px;background:transparent;text-align:left;color:inherit}
+.investigation-history-task small{margin-left:auto;color:var(--muted,#71827b)}
+@media(max-width:600px){.investigation-panel>summary>span{display:block;margin:6px 0 0 18px}.investigation-panel-controls{align-items:stretch}.investigation-panel-controls>label{flex-basis:100%}.investigation-history-task small{margin-left:0;flex-basis:100%}}

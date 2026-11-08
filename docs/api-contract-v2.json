@@ -172,6 +172,24 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/model-assets/verify",
+      "legacy_path": "/api/v1/ai-runtime/model-assets/verify",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/tokenizers/register",
+      "legacy_path": "/api/v1/ai-runtime/tokenizers/register",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/provider/account-usage/history",
       "legacy_path": "/api/v1/provider/account-usage/history",
@@ -313,6 +331,24 @@
       "canonical": false,
       "domain": "provider",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai-runtime/optimization",
+      "legacy_path": "/api/v1/ai-runtime/optimization",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/ai-runtime/optimization",
+      "legacy_path": "/api/v1/ai-runtime/optimization",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -493,6 +529,15 @@
       "canonical": false,
       "domain": "gpt-fallback",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/mcp/oauth/callback",
+      "legacy_path": "/api/v1/mcp/oauth/callback",
+      "canonical": true,
+      "domain": "mcp",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -739,6 +784,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/backup/actions/restore",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/restore",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/annotation-packet",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/annotation-packet",
@@ -763,6 +817,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_evaluation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/builtin/free-suite",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/builtin/free-suite",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -821,6 +884,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/imports/preview",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/imports/preview",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/provider-capabilities",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/provider-capabilities",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/comparisons",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/comparisons",
       "canonical": true,
@@ -835,6 +916,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/backup/preview",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/preview",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -871,6 +961,60 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/write-intents",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/write-intents",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/backup/bundle",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/bundle",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/server-grants",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/server-grants",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/server-grants",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/server-grants",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-assessments",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-assessments",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -928,6 +1072,42 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/capabilities",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/capabilities",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/usage-policy",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/usage-policy",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/usage-policy",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/usage-policy",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/backup/fetch",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/fetch",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/literature/abstract/translate",
       "legacy_path": "/api/v1/projects/{pid}/studio/abstract/translate",
@@ -979,6 +1159,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/storage-key",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/storage-key",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -1073,6 +1262,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/providers",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/providers",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/writing/diagnostic-dataset",
       "legacy_path": "/api/v1/projects/{pid}/diagnostic-dataset",
       "canonical": true,
@@ -1123,6 +1321,24 @@
       "canonical": true,
       "domain": "materials",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/bindings",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/bindings",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/bindings",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/bindings",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -1186,6 +1402,60 @@
       "canonical": true,
       "domain": "materials",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/imports",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/imports",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/metrics",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/metrics",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/builtin",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/builtin",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/integrations/mcp/backup/restore",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/restore",
+      "canonical": false,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -1312,6 +1582,15 @@
       "canonical": true,
       "domain": "outline",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/events",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/events",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -1478,6 +1757,33 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/costs",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/costs",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/execution-cost-preview",
       "legacy_path": "/api/v1/projects/{pid}/execution-cost-preview",
       "canonical": true,
@@ -1627,6 +1933,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.completion",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -2765,6 +3080,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/research/policy",
+      "legacy_path": "/api/v1/projects/{pid}/research-policy",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/research/policy",
+      "legacy_path": "/api/v1/projects/{pid}/research-policy",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/context-preview",
       "legacy_path": "/api/v1/projects/{pid}/context-preview",
       "canonical": true,
@@ -2980,6 +3313,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/investigations",
+      "legacy_path": "/api/v1/projects/{pid}/investigations",
+      "canonical": true,
+      "domain": "investigations",
+      "owner": "app.investigations",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/investigations",
+      "legacy_path": "/api/v1/projects/{pid}/investigations",
+      "canonical": true,
+      "domain": "investigations",
+      "owner": "app.investigations",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/products/reuse",
       "legacy_path": "/api/v1/projects/{pid}/products/reuse",
@@ -3166,6 +3517,24 @@
       "canonical": true,
       "domain": "sync",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/research/runs",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/research/runs",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
       "transport": "json"
     },
     {
@@ -3935,6 +4304,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{pid}/research-policy",
+      "legacy_path": "/api/v1/projects/{pid}/research-policy",
+      "canonical": false,
+      "domain": "research-policy",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{pid}/research-policy",
+      "legacy_path": "/api/v1/projects/{pid}/research-policy",
+      "canonical": false,
+      "domain": "research-policy",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/products",
       "legacy_path": "/api/v1/projects/{pid}/products",
       "canonical": true,
@@ -4264,6 +4651,24 @@
       "canonical": true,
       "domain": "citations",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/research-runs",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/research-runs",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
       "transport": "json"
     },
     {
@@ -5114,11 +5519,29 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments/{resource_id}/assessments",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments/{identity}/assessments",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/evaluations/{resource_id}/human-review",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/evaluations/{identity}/human-review",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_evaluation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}/actions/actions/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -5158,12 +5581,66 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/business/{business_id}/write-intents",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/business/{business_id}/write-intents",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/comparisons/{resource_id}/report",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/comparisons/{identity}/report",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/actions/disable",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/actions/disable",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/catalog-refresh",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/catalog-refresh",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/bindings/{binding_id}/authorization",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/bindings/{binding_id}/authorization",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/providers/{business_id}/credentials",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/providers/{business_id}/credentials",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments/{resource_id}/execute",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments/{identity}/execute",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -5182,6 +5659,42 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/actions/enable",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/actions/enable",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/write-intents/{intent_id}/decision",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/write-intents/{intent_id}/decision",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/actions/test",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/actions/test",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -5227,6 +5740,24 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/credentials",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/credentials",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments/{resource_id}/run",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments/{identity}/run",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -5281,6 +5812,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_evaluation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}/cost-receipts",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/cost-receipts",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -5365,6 +5905,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/business/{business_id}/calls",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/business/{business_id}/calls",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/writing/diagnostic-comparisons/{candidate_id}",
       "legacy_path": "/api/v1/projects/{pid}/diagnostic-comparisons/{cid}",
@@ -5389,6 +5938,24 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.completion",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/catalog",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/catalog",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments/{resource_id}",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments/{identity}",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -5536,6 +6103,15 @@
       "transport": "file"
     },
     {
+      "method": "DELETE",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/server-grants/{grant_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/server-grants/{grant_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/context-maintenance/restore/{resource_id}",
       "legacy_path": "/api/v1/projects/{pid}/context-maintenance/restore/{identity}",
@@ -5569,6 +6145,24 @@
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
+      "canonical": false,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/providers/{business_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/providers/{business_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -5653,6 +6247,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}/inputs",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/inputs",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/reading/webpages/{resource_id}/download",
       "legacy_path": "/api/v1/projects/{pid}/studio/webpages/{identity}/download",
@@ -5731,6 +6334,24 @@
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/bindings/{binding_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/bindings/{binding_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/bindings/{binding_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/bindings/{binding_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -5843,6 +6464,33 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/research/runs/{run_id}/actions/resume",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/resume",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/research/runs/{run_id}/actions/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/cancel",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs/{job_id}/result",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs/{job_id}/result",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/research-sync/conflicts/{conflict_id}",
       "legacy_path": "/api/v1/projects/{pid}/research-sync/conflicts/{identity}",
       "canonical": true,
@@ -5893,6 +6541,42 @@
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/tasks/{task_id}/execution",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/tasks/{tid}/execution",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
       "transport": "json"
     },
     {
@@ -6274,6 +6958,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/tasks/{task_id}/trace",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/tasks/{tid}/trace",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/reading-files/{file_id}/evidence",
       "legacy_path": "/api/v1/projects/{pid}/reading-files/{fid}/evidence",
@@ -6487,6 +7189,15 @@
       "canonical": false,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs/{job_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs/{job_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
       "transport": "json"
     },
     {
@@ -6757,6 +7468,24 @@
       "canonical": true,
       "domain": "sections",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/investigations/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/investigations/{identity}",
+      "canonical": true,
+      "domain": "investigations",
+      "owner": "app.investigations",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/investigations/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/investigations/{identity}",
+      "canonical": true,
+      "domain": "investigations",
+      "owner": "app.investigations",
       "transport": "json"
     },
     {
@@ -7099,6 +7828,33 @@
       "canonical": false,
       "domain": "evidence-knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/research/runs/{run_id}",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/research-runs/{run_id}/resume",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/resume",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/research-runs/{run_id}/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/cancel",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
       "transport": "json"
     },
     {
@@ -7508,6 +8264,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{pid}/research-runs/{run_id}",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{pid}/writing-sessions/{sid}",
       "legacy_path": "/api/v1/projects/{pid}/writing-sessions/{sid}",
       "canonical": false,
@@ -7616,6 +8381,33 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/actions/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/cancel",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/cancel",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization/{session_id}/actions/cancel",
+      "canonical": false,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization/{session_id}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization/{session_id}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}/disputes/{dispute_id}/resolve",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/disputes/{did}/resolve",
       "canonical": true,
@@ -7625,11 +8417,38 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/ai-runtime/projects/{project_id}/tasks/{task_id}/receipts/{resource_id}",
+      "legacy_path": "/api/v1/ai-runtime/projects/{pid}/tasks/{tid}/receipts/{identity}",
+      "canonical": true,
+      "domain": "ai-runtime",
+      "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/reading/documents/{file_id}/assets/{sha256}/read",
       "legacy_path": "/api/v1/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/read",
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs/{job_id}/actions/{action}",
+      "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs/{job_id}/actions/{action}",
+      "canonical": true,
+      "domain": "integrations",
+      "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/research/runs/{run_id}/artifacts/{artifact_id}",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/artifacts/{artifact_id}",
+      "canonical": true,
+      "domain": "research",
+      "owner": "app.deepagent_runtime.api",
       "transport": "json"
     },
     {
@@ -7657,6 +8476,15 @@
       "canonical": true,
       "domain": "continued-tables",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/research-runs/{run_id}/artifacts/{artifact_id}",
+      "legacy_path": "/api/v1/projects/{pid}/research-runs/{run_id}/artifacts/{artifact_id}",
+      "canonical": false,
+      "domain": "research-runs",
+      "owner": "app.deepagent_runtime.api",
       "transport": "json"
     },
     {

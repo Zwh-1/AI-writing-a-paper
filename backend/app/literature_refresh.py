@@ -235,14 +235,32 @@ def process(task,payload):
         data={'complete':not errors and len(results)==len(payload['file_ids']),'generation_id':gen,'updated':len(results),'total':len(payload['file_ids']),
             'files':results,'unresolved':errors,'recorded_cost':summary_billing.job_charge(root_task)}
         db.execute('UPDATE tasks SET result=? WHERE id=?',(db.dumps(data),task['id']));return data
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        pending={pool.submit(regenerate_file,task,root_task,gen,selected[fid],cfg):fid for fid in payload['file_ids']}
-        for future in as_completed(pending):
-            fid=pending[future]
-            try:results.append(future.result())
-            except Exception as error:errors.append({'file_id':fid,'name':selected[fid]['name'],'reason':security.redact(error)})
-            tasks.event(task['id'],f'文献内容重新生成 {len(results)}/{len(payload["file_ids"])} 篇',10+int(85*(len(results)+len(errors))/max(1,len(pending))))
-            snapshot()
+    from contextvars import copy_context
+    from .task_agents import call
+    def regenerate_assigned(fid):
+        return call(task,'literature:'+fid,selected[fid]['name'],
+            lambda:regenerate_file(task,root_task,gen,selected[fid],cfg),agent_role='document_agent')
+    def collect(fid,operation):
+        try:results.append(operation())
+        except Exception as error:
+            from .task_scheduling import WorkUnitYield
+            from .deepagent_runtime.contracts import ResearchStop
+            if isinstance(error,(InterruptedError,WorkUnitYield,TimeoutError,ResearchStop)) or isinstance(error,provider.ProviderError) and error.unknown:
+                snapshot();raise
+            errors.append({'file_id':fid,'name':selected[fid]['name'],'reason':security.redact(error)})
+        tasks.event(task['id'],f'文献内容重新生成 {len(results)}/{len(payload["file_ids"])} 篇',10+int(85*(len(results)+len(errors))/max(1,len(payload['file_ids']))))
+        snapshot()
+    # A SQL transaction and a shared retry allowance must remain on one thread.
+    if db._ACTIVE.get() is not None or provider._ATTEMPT_BUDGET.get() is not None:
+        for fid in payload['file_ids']:collect(fid,lambda:regenerate_assigned(fid))
+    else:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            pending={pool.submit(copy_context().run,regenerate_assigned,fid):fid for fid in payload['file_ids']}
+            try:
+                for future in as_completed(pending):collect(pending[future],future.result)
+            except BaseException:
+                for future in pending:future.cancel()
+                raise
     result=snapshot()
     if errors:result['pause_reason']='部分文献等待预算，旧总结及已完成的新结果均已保留' if any('预算' in e['reason'] for e in errors) else '部分文献存在来源或响应异常，已保留可用内容与原始响应'
     return result

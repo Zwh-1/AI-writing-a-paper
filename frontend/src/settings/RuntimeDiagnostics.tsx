@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, send } from "../client";
 import { version as appVersion } from "../../package.json";
 import "./runtimeDiagnostics.css";
+import OptimizationControls from './OptimizationControls';
 
 type Row = Record<string, any>;
 declare const __RUNTIME_FRONTEND_BUILD__: Row | null;
@@ -69,6 +70,7 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
     <p className="muted">这里显示实际加载的构建身份、执行器心跳及本地记录。新任务设置不会改变正在运行任务的输入布局。</p>
     {error && <p role="alert" className="settings-feedback error">{error}</p>}
     {message && <p role="status" className="settings-feedback success">{message}</p>}
+    <OptimizationControls pid={pid} />
     {aiPolicy && <fieldset className="settings-fieldset" disabled={busy}>
       <legend>AI 写作与执行</legend>
       <p className="muted">以下设置用于新任务；已创建任务保留原协议和检查点。生成内容仍需审阅后采用。</p>

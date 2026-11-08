@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from . import db, security
 from .product_adapters import EXTRA_TABLES
 
-RECORD_TYPES = {'note','agent','conversation','message','translation','annotation','comment','canvas','webpage','parse_result','search','deletion','proposal','guide'}
+RECORD_TYPES = {'note','agent','conversation','message','translation','annotation','comment','canvas','webpage','parse_result','search','deletion','proposal','guide','investigation'}
 _VISITING=ContextVar('resource_ref_visiting',default=frozenset())
 
 

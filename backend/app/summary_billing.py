@@ -70,10 +70,18 @@ def request_reservation(cfg,system,user):
     prices=[cfg.get('input_price'),cfg.get('output_price')]
     if not all(finite(v) for v in prices):
         return ceiling,{'method':'unknown_price_request_ceiling','currency':cfg.get('currency'),'prices_known':False}
-    upper=token_upper_bound(system,user);output=int(cfg.get('max_output_tokens',8192))
+    from .provider_request import _PREPARED
+    prepared=_PREPARED.get()
+    measurement=None
+    if prepared is not None:
+        from .token_measurement import check
+        measurement=check(prepared,cfg)
+    from .token_measurement import input_estimate
+    upper=measurement.input_budget_value if measurement else input_estimate(system,user,cfg)
+    output=int(cfg.get('max_output_tokens',8192))
     amount=(upper*prices[0]+output*prices[1])/1_000_000
     if amount>ceiling:raise BudgetExceeded('本次请求的保守费用上界超过单次费用上限；请缩小请求或调整明确的单次上限')
-    return amount,{'method':'utf8_bytes_upper_bound','input_token_upper_bound':upper,'output_token_limit':output,'input_price':prices[0],'output_price':prices[1],'currency':cfg.get('currency'),'prices_known':True,'cost_basis':'configured_price_estimate'}
+    return amount,{'method':measurement.method if measurement else 'utf8_bytes_upper_bound','wire_hash':measurement.wire_hash if measurement else None,'input_token_upper_bound':upper,'output_token_limit':output,'input_price':prices[0],'output_price':prices[1],'currency':cfg.get('currency'),'prices_known':True,'cost_basis':'configured_price_estimate'}
 
 
 def job_charge(job_id,route=None):

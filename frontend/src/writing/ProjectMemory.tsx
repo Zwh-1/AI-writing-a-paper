@@ -5,6 +5,7 @@ type Row = Record<string, any>;
 export default function ProjectMemory({ pid, disabled = false, sectionId, sections }: { pid: string; disabled?: boolean; sectionId?: string; sections: { id: string; title: string }[] }) {
   const [data, setData] = useState<Row | null>(null), [skills, setSkills] = useState<Row | null>(null);
   const [kind, setKind] = useState("author_decision"), [subject, setSubject] = useState(""), [text, setText] = useState("");
+  const [priority, setPriority] = useState("normal");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [maintenance, setMaintenance] = useState<Row | null>(null);
   const [preview, setPreview] = useState<Row | null>(null);
@@ -13,7 +14,7 @@ export default function ProjectMemory({ pid, disabled = false, sectionId, sectio
   const [offset, setOffset] = useState(0);
   const [comparisonIds, setComparisonIds] = useState(""), [comparison, setComparison] = useState<Row | null>(null);
   const [experimentBudget, setExperimentBudget] = useState(""), [experimentInstruction, setExperimentInstruction] = useState("");
-  const clearForm = () => { setEditing(null); setSupersedes([]); setSubject(""); setText(""); setBindToSection(false); };
+  const clearForm = () => { setEditing(null); setSupersedes([]); setSubject(""); setText(""); setBindToSection(false); setPriority("normal"); };
   useEffect(() => { if (!sections.some(section => section.id === contextSectionId)) setContextSectionId(sectionId ?? sections[0]?.id ?? ""); }, [sections, sectionId, contextSectionId]);
   useEffect(() => setPreview(null), [contextSectionId]);
   const load = async () => { const [memory, catalogue] = await Promise.all([api(`/projects/${pid}/memory?offset=${offset}`), api(`/projects/${pid}/skills`)]); setData(memory); setSkills(catalogue); };
@@ -27,7 +28,7 @@ export default function ProjectMemory({ pid, disabled = false, sectionId, sectio
       <label>上下文章节<select value={contextSectionId} onChange={e => setContextSectionId(e.target.value)}>{!sections.length && <option value="">尚无章节</option>}{sections.map(section => <option key={section.id} value={section.id}>{section.title}</option>)}</select></label>
       <button className="btn" type="button" disabled={!contextSectionId} onClick={() => void act(async () => setPreview(await api(`/projects/${pid}/context-preview?section_id=${encodeURIComponent(contextSectionId)}`)), "上下文预览已更新")}>预览所选章上下文</button>
       {preview && <p role="status">完整读取 {preview.provided_section_ids.length} 章，其他 {preview.catalogue_section_ids.length} 章提供导航；载入 {preview.memory.items.length} 条记忆。衔接层输入保守估计 {preview.input_upper_bound.toLocaleString()}，实际写作还需加入规则和证据。</p>}
-      {preview && !!preview.memory.deferred?.length && <p>有 {preview.memory.deferred.length} 条记忆因版本、来源权限或输入预算未载入，可核对记忆状态后重新准备任务。</p>}
+      {preview && !!preview.memory.deferred?.length && <details><summary>未载入的记忆（{preview.memory.deferred.length} 条）</summary><ul>{preview.memory.deferred.map((row: Row, index: number) => <li key={row.id || index}>{row.subject || row.id}：{row.reason}</li>)}</ul></details>}
       <label><input type="checkbox" checked={data.policy.enabled} onChange={e => void act(() => send(`/projects/${pid}/memory/policy`, { enabled: e.target.checked }, "PUT"), "记忆设置已保存，应用于新任务")} />新任务使用项目记忆</label>
       <div className="form-grid">
         <label>记忆输入上限（字节）<input type="number" min={1000} max={32000} value={data.policy.max_input_bytes} onChange={e => setData({ ...data, policy: { ...data.policy, max_input_bytes: Number(e.target.value) } })} /></label>
@@ -37,17 +38,18 @@ export default function ProjectMemory({ pid, disabled = false, sectionId, sectio
       <button className="btn" type="button" onClick={() => void act(() => send(`/projects/${pid}/memory/policy`, data.policy, "PUT"), "记忆设置已保存，应用于新任务")}>保存记忆设置</button>
       <button className="btn" type="button" onClick={() => void act(() => send(`/projects/${pid}/memory/rebuild-chapters`, {}), "章节导航已更新，未调用模型")}>重建章节导航</button>
       {!!data.conflicts.length && <p role="alert">有 {data.conflicts.length} 组作者决定主题相同，请核对并明确替代旧决定。</p>}
-      <form onSubmit={e => { e.preventDefault(); void act(async () => { await send(`/projects/${pid}/memory`, { kind, subject, text, supersedes, ...(editing ? { id: editing.id, expected_revision: editing.revision } : bindToSection && contextSectionId ? { section_id: contextSectionId } : {}) }); clearForm(); }, editing ? "记忆新版本已保存，旧版本保留" : "项目记忆已保存"); }}>
+      <form onSubmit={e => { e.preventDefault(); void act(async () => { await send(`/projects/${pid}/memory`, { kind, subject, text, priority, supersedes, ...(editing ? { id: editing.id, expected_revision: editing.revision } : bindToSection && contextSectionId ? { section_id: contextSectionId } : {}) }); clearForm(); }, editing ? "记忆新版本已保存，旧版本保留" : "项目记忆已保存"); }}>
         {editing && <p role="status">正在编辑「{editing.data.subject}」第 {editing.revision} 版，来源与章节版本关联继续保留。</p>}
         <label>记忆类型<select value={kind} onChange={e => { setKind(e.target.value); setSupersedes([]); }}>{Object.entries(labels).filter(([id]) => id !== "chapter_navigation").map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
         <label>主题<input required maxLength={200} value={subject} onChange={e => { setSubject(e.target.value); setSupersedes([]); }} /></label>
+        <label>选取优先级<select value={priority} onChange={e => setPriority(e.target.value)}><option value="normal">按任务相关性选取</option><option value="preferred">优先选取</option><option value="required">必须载入（容量不足时停止任务）</option></select></label>
         <label>内容<textarea required maxLength={6000} rows={3} value={text} onChange={e => setText(e.target.value)} /></label>
         {!editing && <label><input type="checkbox" disabled={!contextSectionId} checked={bindToSection} onChange={e => setBindToSection(e.target.checked)} />关联所选章节的当前正文版本</label>}
         {kind === "author_decision" && data.entries.filter((row: Row) => row.id !== editing?.id && row.state === "current" && row.data.memory_kind === kind && row.data.subject === subject.trim()).map((row: Row) => <label key={row.id}><input type="checkbox" checked={supersedes.includes(row.id)} onChange={e => setSupersedes(e.target.checked ? [...supersedes, row.id] : supersedes.filter(id => id !== row.id))} />明确替代旧决定：{row.data.text}</label>)}
         <button className="btn primary" type="submit">{editing ? "保存记忆新版本" : "保存项目记忆"}</button>
         {(editing || supersedes.length > 0) && <button className="btn" type="button" onClick={clearForm}>取消编辑</button>}
       </form>
-      <ul>{data.entries.map((row: Row) => <li key={row.id}><strong>{row.data.subject}</strong> · {labels[row.data.memory_kind]} · {({ current: "当前", stale: "已过期", unavailable: "来源不可用", superseded: "已替代" } as Row)[row.state]}<p>{row.data.text}</p>{row.state === "current" && row.data.memory_kind !== "chapter_navigation" && <button type="button" className="btn" onClick={() => { setEditing(row); setKind(row.data.memory_kind); setSubject(row.data.subject); setText(row.data.text); setSupersedes([]); }}>编辑记忆</button>}<button type="button" className="btn" onClick={() => void act(async () => { await send(`/projects/${pid}/memory/${row.id}?expected_revision=${row.revision}`, {}, "DELETE"); if (editing?.id === row.id) clearForm(); }, "记忆已移除，历史版本保留")}>移除记忆</button></li>)}</ul>
+      <ul>{data.entries.map((row: Row) => <li key={row.id}><strong>{row.data.subject}</strong> · {labels[row.data.memory_kind]} · {({ required: "必须载入", preferred: "优先选取", normal: "按相关性选取" } as Row)[row.data.priority || 'normal']} · {({ current: "当前", stale: "已过期", unavailable: "来源不可用", superseded: "已替代" } as Row)[row.state]}<p>{row.data.text}</p>{row.state === "current" && row.data.memory_kind !== "chapter_navigation" && <button type="button" className="btn" onClick={() => { setEditing(row); setKind(row.data.memory_kind); setSubject(row.data.subject); setText(row.data.text); setPriority(row.data.priority || 'normal'); setSupersedes([]); }}>编辑记忆</button>}<button type="button" className="btn" onClick={() => void act(async () => { await send(`/projects/${pid}/memory/${row.id}?expected_revision=${row.revision}`, {}, "DELETE"); if (editing?.id === row.id) clearForm(); }, "记忆已移除，历史版本保留")}>移除记忆</button></li>)}</ul>
       <p>共 {data.total} 条记忆，本页 {data.entries.length} 条；上下文检索会在全部有效记忆中选择。</p>
       <button type="button" className="btn" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - data.limit))}>上一页记忆</button>
       <button type="button" className="btn" disabled={offset + data.limit >= data.total} onClick={() => setOffset(offset + data.limit)}>下一页记忆</button>

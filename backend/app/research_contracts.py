@@ -76,9 +76,15 @@ class Search(Content):
 class Deletion(Content):
     items: list[dict[str, Any]] = Field(default_factory=list)
 
+class Investigation(Content):
+    topic: str = Field(min_length=1, max_length=6000)
+    goal: Literal['quick_write','full_article','research'] = 'quick_write'
+    section_id: str | None = None
+    file_ids: list[str] = Field(default_factory=list, max_length=20)
+
 MODELS = {'note':Note,'agent':Agent,'conversation':Conversation,'message':Message,'translation':Translation,
     'annotation':Annotation,'comment':Comment,'canvas':Canvas,'webpage':Webpage,'parse_result':ParseResult,
-    'search':Search,'deletion':Deletion,'proposal':Proposal,'guide':Guide}
+    'search':Search,'deletion':Deletion,'proposal':Proposal,'guide':Guide,'investigation':Investigation}
 
 def validate_record(kind, data):
     if kind not in MODELS or not isinstance(data,dict):raise HTTPException(422,'研究记录类型或内容无效')

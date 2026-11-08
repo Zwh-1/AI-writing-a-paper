@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, apiUrl, send } from "../client";
 import { base, Row, TaskStatus, useStudioTask } from "../research/shared";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
+const MCPSettings = lazy(() => import('./MCPSettings'));
 
 export default function StudioSettings({
   pid,
@@ -62,6 +63,7 @@ export default function StudioSettings({
     config = parsing?.providers?.[provider] || {};
   return (
     <section>
+      <Suspense fallback={<p>正在加载工具设置…</p>}><MCPSettings pid={pid} /></Suspense>
       <TaskStatus task={task} />
       {health && (
         <div className="studio-card" role="status">

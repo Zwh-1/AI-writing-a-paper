@@ -67,15 +67,31 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
     The caller owns step/session lifecycle. Its step must point at the running
     parent task, preserving cancellation, request accounting and lease guards.
     """
+    from .deepagent_runtime.policy import enabled as deep_enabled
+    if deep_enabled(task,context=payload,manifest=manifest):
+        from .deepagent_runtime.adapters import investigate
+        return investigate(task,step,session,profile,payload,manifest,allowed_tools=allowed_tools)
     from .writing_agent.coordinator import assert_lease
     config = profile['configuration']
+    from .quality_experiments import scoped_refs
+    if scoped_refs(session['project_id']) is not None:
+        scoped_tools={'search_writing_materials','read_writing_materials'}
+        allowed_tools=scoped_tools if allowed_tools is None else set(allowed_tools)&scoped_tools
     rounds = max_rounds if max_rounds is not None else config.get('max_turns', 6)
     maximum = max_tool_calls if max_tool_calls is not None else config.get('max_tool_calls', 24)
     if type(rounds) is not int or not 1 <= rounds <= 6 or type(maximum) is not int or not 1 <= maximum <= 24:
         fail('INVALID_POLICY', '取材轮数或工具次数超出范围')
     native = config.get('tool_mode', 'json') == 'native'
+    from .optimization import for_task
+    from . import assistant_actions as actions
+    optimized=bool(for_task(task))
     catalog = tools.investigation_catalog(native=native,include_knowledge=bool(manifest.get('knowledge_refs')),
                             include_code=bool(session.get('target_snapshot_id')),allowed_tools=allowed_tools)
+    from .mcp_integration.catalog import tools_for_task
+    mcp_tools=tools_for_task(task,'collect_materials')
+    if allowed_tools is not None:mcp_tools=[tool for tool in mcp_tools if tool['alias'] in allowed_tools]
+    catalog.extend(tool['schema'] if native else {'name':tool['alias'],'description':tool['schema']['function']['description'],
+                   'parameters':tool['entry']['input_schema']} for tool in mcp_tools)
     permitted = {tool['function']['name'] if native else tool['name'] for tool in catalog}
     from .ai_runtime.policy import frozen
     skills=frozen(task).get('skills')
@@ -84,13 +100,27 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
     else:
         catalog=[tool for tool in catalog if (tool['function']['name'] if native else tool['name'])!='load_skill']
         permitted.discard('load_skill')
+    full_catalog=deepcopy(catalog);selection=None
+    if optimized:
+        from .tool_selection import select,name
+        discovery={'name':'discover_tools','description':'从本次冻结目录按问题发现工具，不扩大权限','parameters':{'type':'object','properties':{'query':{'type':'string'}},'required':['query'],'additionalProperties':False}}
+        catalog.append({'type':'function','function':discovery} if native else discovery)
+        full_catalog=deepcopy(catalog)
+        base={'search_writing_materials','read_writing_materials','open_literature_document','read_document_outline','read_document_range'}
+        base.add('discover_tools')
+        required=base&{name(t) for t in catalog}
+        from .optimization import enabled
+        if enabled('tools',task):catalog,selection=select(task,'collect_materials',full_catalog,db.dumps(payload.get('query',payload.get('instruction',''))),required)
+        else:catalog=deepcopy(full_catalog);selection={'strategy':'legacy','catalog_hash':digest(full_catalog)}
+        permitted={name(t) for t in catalog}
     system = tools.investigation_system(system or prompts.INVESTIGATE,session.get('target_snapshot_id'))
+    if optimized:system+='\n新动作契约：JSON完成动作为 {"action":"final","reply":{"text":"取材总结","citations":[],"gaps":[]}}；调用动作为 {"action":"tool","name":"允许工具名","arguments":{...}}。'
     assert_active = assert_active or (lambda: assert_lease(step['id'], manifest['lease_epoch']))
     epoch=manifest.get('lease_epoch',step.get('lease_epoch',0))
     original = unblob(step['output_blob']) if step.get('output_blob') else {}
     checkpoint = original.get('runtime_checkpoint')
     fingerprint = digest([VERSION, profile['route_fingerprint'], payload, system,
-                          sorted(permitted), rounds, maximum])
+                          full_catalog if optimized else sorted(permitted), rounds, maximum])
     if checkpoint and checkpoint.get('fingerprint') != fingerprint:
         fail('INPUT_VERSION_CHANGED', '取材检查点的上下文或配置已变化', 409)
     # Preserve the checkpoint identity used by earlier task versions; the
@@ -102,39 +132,68 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                       'items': None, 'evidence_ids': [e['id'] for e in payload.get('evidence', [])
                                                    if e['id'] in manifest.get('source_evidence', {})],
                       'pending': None, 'observations': []}
+    if optimized:
+        actions.initialize(checkpoint)
+        checkpoint.setdefault('catalog_selection',selection)
+        checkpoint.setdefault('selected_catalog',catalog)
+        catalog=checkpoint['selected_catalog']
+        permitted={name(t) for t in catalog}
 
     def finish(summary, limited=False, reason=None):
         result = {'summary': str(summary)[:6000],
                   'evidence_ids': current_evidence(session['project_id'], checkpoint['evidence_ids']),
                   'limit_reached': limited, 'tool_observation_ids': checkpoint['observations']}
         read_rows=db.rows("SELECT result_blob FROM tool_observations WHERE step_id=? AND tool_name='read_writing_materials' ORDER BY rowid",(step['id'],))
-        if read_rows:result['material_bundles']=[unblob(row['result_blob'])['data'] for row in read_rows]
+        if read_rows:result['material_bundles']=[value['data'] for row in read_rows if isinstance((value:=unblob(row['result_blob'])).get('data'),dict)]
         if reason:
             result['unresolved'] = [reason]
         return result
 
-    while checkpoint['turn'] < rounds:
+    while checkpoint['pending'] or (len(checkpoint.get('counted_run_ids',[])) if optimized else checkpoint['turn']) < rounds:
         assert_active()
         messages, items = checkpoint['messages'], checkpoint['items']
         if not checkpoint['pending']:
+            from .mcp_integration.bridge import validate_observations
+            validate_observations(task, step['id'])
             _, cfg, _ = profiles.for_session(session['project_id'], profile['id'])
             frame = {'messages': messages, 'tools': catalog if native else []}
             if items is not None:
                 frame['items'] = items
-            if token_upper_bound(system, db.dumps(frame)) + int(cfg.get('max_output_tokens', 8192)) > int(cfg.get('context_limit', 32000)):
+            from .token_measurement import input_estimate
+            if input_estimate(system, db.dumps(frame),{**cfg,'agent_transport':native}) + int(cfg.get('max_output_tokens', 8192)) > int(cfg.get('context_limit', 32000)):
                 return finish('调查输入达到上限，保留实际读取的依据；未读取目录不作为证据。', True, 'context_limit')
             _save(step['id'], checkpoint, assert_active,epoch)
-            response = provider_adapter.call(task, profile, system, payload,
-                {**manifest, 'investigation_round': checkpoint['turn']},
-                catalog if native else None, messages, items)
+            with actions.response_scope(checkpoint,lambda:_save(step['id'],checkpoint,assert_active,epoch),rounds) if optimized else __import__('contextlib').nullcontext():
+                response = provider_adapter.call(task, profile, system, payload,
+                    {**manifest, 'investigation_round': checkpoint['turn']},
+                    catalog if native else None, messages, items)
+            if optimized:
+                actions.response(checkpoint,response.get('run_id') or digest(response),rounds)
+                _save(step['id'], checkpoint, assert_active,epoch)
             calls = response.get('tool_calls', [])
+            if native and calls:
+                identities=[c.get('id') for c in calls]
+                if any(not isinstance(i,str) or not i for i in identities) or len(set(identities))!=len(identities):
+                    fail('INVALID_TOOL_CALL','原生批次调用ID必须非空且唯一')
             if native and calls:
                 if response.get('message'):
                     messages.append(response['message'])
                 if response.get('items'):
                     checkpoint['items'] = (items if items is not None else messages[:1]) + response['items']
             elif not native:
-                action = provider.parse_json(response['text'])
+                try:
+                    action = provider.parse_json(response['text'])
+                    if optimized:
+                        from .ai_contracts.responses import action as validate_action
+                        action=validate_action(action)
+                except (provider.ProviderError,__import__('pydantic').ValidationError):
+                    if not optimized:raise
+                    messages.extend([{'role':'assistant','content':response['text']},{'role':'user','content':db.dumps(actions.structure_feedback(checkpoint))}])
+                    checkpoint['turn']+=1;_save(step['id'],checkpoint,assert_active,epoch);continue
+                if optimized and action.get('action')=='final':
+                    from .ai_contracts.responses import action as validate_action
+                    validated=validate_action(action)
+                    return finish(validated['reply']['text'],bool(validated['reply']['gaps']),'; '.join(validated['reply']['gaps']) or None)
                 if action.get('action') == 'done':
                     return finish(action.get('summary', '取材完成'))
                 if action.get('action') != 'tool':
@@ -149,17 +208,57 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
         pending = checkpoint['pending']
         while pending['index'] < len(pending['calls']):
             assert_active()
-            if checkpoint['count'] >= maximum:
+            if checkpoint['count'] >= maximum and (not optimized or pending['calls'][pending['index']].get('id') not in checkpoint['counted_call_ids']):
                 return finish('调查工具次数到限，保留已读取材料。', True, 'tool_limit')
             call = pending['calls'][pending['index']]
             if call.get('name') not in permitted:
                 fail('TOOL_DENIED', '工具不在本次取材允许范围', 403)
+            raw_arguments=call.get('arguments')
+            parse_error=False
             try:
-                arguments = call['arguments'] if isinstance(call['arguments'], dict) else json.loads(call['arguments'])
+                arguments = raw_arguments if isinstance(raw_arguments, dict) else json.loads(raw_arguments)
+                if not isinstance(arguments,dict):raise ValueError('object required')
             except (ValueError, TypeError, KeyError):
-                fail('INVALID_TOOL_ARGUMENTS', '工具参数必须是JSON对象')
-            result = tools.execute(session['project_id'], step['id'], call['name'], arguments,
-                                   call['id'], session.get('target_snapshot_id'))
+                if not optimized:fail('INVALID_TOOL_ARGUMENTS', '工具参数必须是JSON对象')
+                arguments=raw_arguments;parse_error=True
+            if optimized:
+                actions.admit(checkpoint,{**call,'arguments':arguments},maximum)
+                checkpoint['count']=len(checkpoint['counted_call_ids'])
+                _save(step['id'],checkpoint,assert_active,epoch)
+            try:
+                prior_error=db.one("SELECT * FROM tool_observations WHERE step_id=? AND call_id=? AND status='recoverable_error'",(step['id'],call['id'])) if optimized else None
+                if optimized and not parse_error and not prior_error:
+                    from jsonschema import validate as validate_arguments
+                    from jsonschema.exceptions import ValidationError as SchemaError
+                    schema=next((t.get('function') or t)['parameters'] for t in catalog if (t.get('function') or t)['name']==call['name'])
+                    try:validate_arguments(arguments,schema)
+                    except SchemaError:fail('INVALID_TOOL_ARGUMENTS','参数不符合本次目录Schema')
+                if prior_error:
+                    if prior_error['arguments_blob']!=blob(arguments) or prior_error['tool_name']!=call['name']:fail('TOOL_CALL_CONFLICT','旧调用ID不能改变参数',409)
+                    result=unblob(prior_error['result_blob'])
+                elif parse_error:fail('INVALID_TOOL_ARGUMENTS','工具参数必须是JSON对象')
+                elif optimized and call['name']=='discover_tools':
+                    from .tool_selection import discover,name
+                    additions,receipt=discover(full_catalog,arguments.get('query',''))
+                    expanded=[*catalog,*[t for t in additions if name(t) not in {name(x) for x in catalog}]]
+                    if len(db.dumps(expanded).encode())>24000:fail('TOOL_RESULT_TOO_LARGE','扩展目录超过容量')
+                    catalog[:]=expanded;checkpoint['selected_catalog']=catalog;permitted.update(name(t) for t in additions)
+                    result={'data':{'tools':additions,'selection':receipt}}
+                elif call['name'].startswith('mcp__'):
+                    from .mcp_integration.bridge import execute as execute_mcp
+                    result=execute_mcp(task,call['name'],arguments,call['id'],'collect_materials',step['id'])
+                else:
+                    result = tools.execute(session['project_id'], step['id'], call['name'], arguments,
+                                           call['id'], session.get('target_snapshot_id'))
+            except (HTTPException,__import__('pydantic').ValidationError) as error:
+                if not optimized:raise
+                result=actions.recoverable(checkpoint,{**call,'arguments':arguments},error)
+                with db.transaction():
+                    assert_active()
+                    prior=db.one('SELECT * FROM tool_observations WHERE step_id=? AND call_id=?',(step['id'],call['id']))
+                    if not prior:db.execute('INSERT INTO tool_observations VALUES(?,?,?,?,?,?,?,?,?)',
+                        (db.uid(),step['id'],call['id'],call['name'],blob(arguments),blob(result),'recoverable_error',digest(result),digest(full_catalog)))
+                    _save(step['id'],checkpoint,assert_active,epoch)
             if result.get('data', {}).get('evidence_id'):
                 checkpoint['evidence_ids'].append(result['data']['evidence_id'])
             checkpoint['evidence_ids'].extend(result.get('observed_evidence_ids', []))
@@ -175,9 +274,12 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                     checkpoint['items'].append({'type': 'function_call_output', 'call_id': call['id'], 'output': db.dumps(model_result)})
             else:
                 messages.append({'role': 'user', 'content': db.dumps({'tool_result': model_result})})
-            checkpoint['count'] += 1
+            if not optimized:checkpoint['count'] += 1
             pending['index'] += 1
             _save(step['id'], checkpoint, assert_active,epoch)
+            if optimized:
+                from .task_scheduling import boundary
+                boundary(task,{'writing_step_id':step['id'],'pending_index':pending['index']})
         checkpoint['pending'] = None
         checkpoint['turn'] += 1
         _save(step['id'], checkpoint, assert_active,epoch)
@@ -235,7 +337,10 @@ def ensure_scope(task, section, operation, manifest=None, *, stage='writing_flow
     own = security.require_section(section['id'])
     if own['project_id'] != pid:
         fail('NOT_FOUND', '章节不属于当前项目', 404)
-    profile = profiles.get(pid, profile_id) if profile_id else profiles.current_default(pid)
+    body=db.loads(task.get('payload'),{}) if isinstance(task.get('payload'),str) else task.get('payload',{})
+    profile = (profiles.get(pid, profile_id) if profile_id else
+               profiles.create(pid,{'role':'investigate','configuration':{'route':'gpt','tool_mode':'native'}})
+               if body.get('provider_profile')=='gpt' else profiles.current_default(pid))
     payload = {'operation': operation, 'stage': stage, 'input_key': input_key}
     session, step = _scope(task, section, profile, payload, deepcopy(manifest or {}), budget_limit)
     if step['stage'] != stage:
@@ -312,6 +417,8 @@ def collect(task, section, query, *, operation='generate', initial_context=None,
     payload={**payload,'research_checkpoint':step['id']}
     system = prompts.BOUNDARY + ' 这是写作取材调查。JSON动作模式每次只输出 {"action":"tool","name":"工具名","arguments":{...}} 或 {"action":"done","summary":"已读依据及剩余缺口"}。先search_writing_materials，再read_writing_materials读取选定候选；具体缺口可用文献原文、章节和已登记证据工具继续核对。检索预览不能作为原文证据。没有代码快照时不请求代码工具。'
     allowed = set(tools.SPECS) - {'request_check', 'record_document_findings'}
+    from .mcp_integration.catalog import tools_for_task
+    allowed.update(tool['alias'] for tool in tools_for_task(task, 'collect_materials'))
     try:
         result = run_investigation(task, step, session, profile, payload, manifest,
                     system=system, max_rounds=max_rounds, max_tool_calls=max_tool_calls,
@@ -324,6 +431,8 @@ def collect(task, section, query, *, operation='generate', initial_context=None,
             db.execute("UPDATE writing_sessions SET status='completed',updated_at=? WHERE id=?", (db.now(), session['id']))
         return finished
     except Exception as error:
+        from .task_scheduling import WorkUnitYield
+        if isinstance(error,WorkUnitYield):raise
         from .summary_billing import BudgetExceeded
         status = ('cancelled' if isinstance(error, InterruptedError) else
                   'budget_blocked' if isinstance(error, BudgetExceeded) else
@@ -346,9 +455,9 @@ def _collect_result(pid, session, step, result):
     for row in rows:
         value = unblob(row['result_blob'])
         materials.append({'tool_name': row['tool_name'], **_model_observation(row['tool_name'], value)})
-        if row['tool_name'] == 'read_writing_materials':
+        if row['tool_name'] == 'read_writing_materials' and isinstance(value.get('data'),dict):
             bundles.append(value['data'])
-        if row['tool_name'] in ('read_section', 'read_section_range'):
+        if row['tool_name'] in ('read_section', 'read_section_range') and row['status']!='recoverable_error':
             arguments = unblob(row['arguments_blob'])
             manifest['related_revisions'][arguments['section_id']] = arguments['revision_id']
     for identity in result['evidence_ids']:
@@ -379,6 +488,9 @@ def augment_context(pid, context, manifest, investigation):
     adds the other material classes and their version guards without treating
     a personal note or a teaching example as verified research evidence.
     """
+    for key in ('research_questions','research_findings','research_gaps'):
+        if key in investigation:context[key]=deepcopy(investigation[key])
+    if investigation.get('research_run_id'):manifest['research_run_id']=investigation['research_run_id']
     if not investigation.get('material_bundles'):
         return context
     from . import writing_retrieval
@@ -403,6 +515,9 @@ def augment_context(pid, context, manifest, investigation):
 def _validate_result(pid, result):
     from .resource_refs import validate
     manifest = result.get('manifest', {})
+    if manifest.get('writing_research_step_id'):
+        from .mcp_integration.bridge import validate_observations
+        validate_observations({'project_id': pid}, manifest['writing_research_step_id'])
     validate(pid, manifest.get('resource_refs', []), remote=True)
     for sid, rid in manifest.get('related_revisions', {}).items():
         from .writing_agent.provenance import revision_permissions

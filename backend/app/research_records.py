@@ -3,7 +3,7 @@ import hashlib
 from fastapi import HTTPException
 from . import db, security
 
-KINDS={'note','agent','conversation','message','translation','annotation','comment','canvas','webpage','parse_result','search','deletion','proposal','guide'}
+KINDS={'note','agent','conversation','message','translation','annotation','comment','canvas','webpage','parse_result','search','deletion','proposal','guide','investigation'}
 
 def digest(value):
     return hashlib.sha256(db.dumps(value).encode('utf-8')).hexdigest()

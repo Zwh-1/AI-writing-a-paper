@@ -128,6 +128,8 @@ def refresh_repository(pid, progress=None):
 def prepare(pid,section,query,task_id=None):
     from .writing_agent import evidence, repository
     from .writing_agent.common import unblob
+    from .quality_experiments import scope_keys
+    experiment_scope=scope_keys(pid)
     head=db.one('SELECT * FROM writing_project_state WHERE project_id=?',(pid,))
     core=db.one('SELECT * FROM thesis_core_versions WHERE id=? AND project_id=?',(head['core_version_id'],pid)) if head and head['core_version_id'] else None
     cid=db.loads(head['contract_heads_json'],{}).get(section['id']) if head else None
@@ -159,6 +161,9 @@ def prepare(pid,section,query,task_id=None):
     claim_ids=[*c.get('claim_versions',[]),*(db.loads(core['content_json'],{}).get('claim_versions',[]) if core else [])]
     for claim in claim_ids:
         pinned.update(r['evidence_id'] for r in db.rows('SELECT evidence_id FROM claim_evidence_links WHERE claim_version_id=?',(claim,)))
+    if experiment_scope is not None:
+        ids=[identity for identity in ids if ('evidence',identity) in experiment_scope]
+        pinned.intersection_update(ids)
     items=[];gaps=[]
     for identity in ids:
         item=evidence.get(pid,identity,remote=True)
@@ -179,12 +184,12 @@ def prepare(pid,section,query,task_id=None):
     if section['kind']=='results':
         known={item['id'] for item in items}
         for row in db.rows("SELECT id FROM evidence_items WHERE project_id=? AND origin_type='artifact' AND kind IN ('test_run','data_result') AND validity='current' ORDER BY created_at DESC,id LIMIT 12",(pid,)):
-            if row['id'] in known or not evidence.allowed_remote(pid,row['id']):continue
+            if row['id'] in known or experiment_scope is not None and ('evidence',row['id']) not in experiment_scope or not evidence.allowed_remote(pid,row['id']):continue
             item=evidence.get(pid,row['id'],remote=True)
             if item['version_current']:
                 items.append(item);known.add(item['id'])
     grounding=None
-    if snapshot:
+    if snapshot and experiment_scope is None:
         snap=db.one('SELECT * FROM repository_snapshots WHERE id=? AND project_id=?',(snapshot,pid))
         binding=db.one('SELECT * FROM repository_bindings WHERE id=?',(snap['binding_id'],)) if snap else None
         if snap and binding and binding['egress_policy']=='selected_content':
@@ -208,6 +213,7 @@ def prepare(pid,section,query,task_id=None):
     formatting=resolve(pid,section=section)
     assets=[]
     for a in db.rows("SELECT * FROM artifacts WHERE project_id=? AND kind IN ('figure','table') ORDER BY created_at,id",(pid,)):
+        if experiment_scope is not None and ('asset',a['id']) not in experiment_scope:continue
         meta=db.loads(a['metadata'],{})
         if meta.get('egress','local_only')!='selected_content' or meta.get('source_file_id') and not security.file_allows_remote(meta['source_file_id'],pid):continue
         stale=False

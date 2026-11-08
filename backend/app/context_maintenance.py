@@ -19,9 +19,9 @@ def candidates(pid,days=30):
     cutoff=(datetime.now(timezone.utc)-timedelta(days=days)).isoformat()
     rows=db.rows("SELECT t.* FROM tasks t WHERE t.project_id=? AND t.status IN ('succeeded','cancelled') AND t.created_at<? "
         "AND NOT EXISTS(SELECT 1 FROM generation_runs g WHERE g.task_id=t.id AND (g.status IN ('pending','sent','outcome_unknown') OR g.cost IS NULL)) "
-        "AND (EXISTS(SELECT 1 FROM ai_runtime_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM ai_node_receipts r WHERE r.task_id=t.id)) ORDER BY t.created_at LIMIT 100",(pid,cutoff))
+        "AND (EXISTS(SELECT 1 FROM ai_runtime_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM ai_node_receipts r WHERE r.task_id=t.id) OR EXISTS(SELECT 1 FROM ai_trace_links l WHERE l.task_id=t.id) OR EXISTS(SELECT 1 FROM ai_context_receipts r WHERE r.task_id=t.id)) ORDER BY t.created_at LIMIT 100",(pid,cutoff))
     archived={identity for item in db.setting('context_archives:'+pid,[]) if not item.get('restored') for identity in item.get('task_ids',[])}
-    return [row for row in rows if row['id'] not in archived]
+    return [row for row in rows if row['id'] not in archived and not db.one("SELECT o.id FROM deepagent_operations o WHERE o.run_id IN (SELECT id FROM deepagent_runs WHERE task_id=?) AND o.state IN ('running','sending','outcome_unknown','awaiting_input') LIMIT 1",(row['id'],))]
 
 
 @router.get('/projects/{pid}/context-maintenance')
@@ -29,7 +29,7 @@ def preview(pid,keep_days:int=30):
     rows=candidates(pid,keep_days)
     return {'task_ids':[x['id'] for x in rows],'keep_days':keep_days,
             'archives':db.setting('context_archives:'+pid,[]),
-            'preserved':['request_ledgers','node_receipts','source_objects','task_protocols','project_memory_versions']}
+            'preserved':['request_ledgers','node_receipts','source_objects','task_protocols','project_memory_versions','context_receipts','provider_attempt_details','task_execution','quality_assessments']}
 
 
 def _idle():
@@ -58,7 +58,10 @@ def archive(pid,body:dict):
             for table in ('checkpoints','writes'):
                 if not c.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone():continue
                 checkpoint_rows[table]=[_encode(row) for thread in sorted(threads) for row in c.execute('SELECT * FROM '+table+' WHERE thread_id=?',(thread,))]
-    value={'project_id':pid,'task_ids':[r['id'] for r in rows],'events':events,'checkpoints':checkpoint_rows,'created_at':db.now()}
+    optimization={table:[record for task in rows for record in db.rows('SELECT * FROM '+table+' WHERE task_id=?',(task['id'],))] for table in ('ai_context_receipts','provider_attempt_details','ai_task_execution','ai_trace_links')}
+    value={'project_id':pid,'task_ids':[r['id'] for r in rows],'events':events,'checkpoints':checkpoint_rows,'optimization_records':optimization,'created_at':db.now()}
+    research_runs=[r for task in rows for r in db.rows('SELECT * FROM deepagent_runs WHERE task_id=?',(task['id'],))]
+    value['research_records']={'deepagent_runs':research_runs,**{table:[r for run in research_runs for r in db.rows('SELECT * FROM '+table+' WHERE run_id=?',(run['id'],))] for table in ('deepagent_executions','deepagent_operations','deepagent_artifacts')}}
     raw=db.dumps(value).encode();sha=security.put_blob(raw);identity=db.uid()
     archives=db.setting('context_archives:'+pid,[])
     entry={'id':identity,'blob':sha,'hash':hashlib.sha256(raw).hexdigest(),'tasks':len(rows),'task_ids':value['task_ids'],'events':len(events),
@@ -78,6 +81,9 @@ def _prune(pid,entry,value,checkpoint_rows):
         if not row or row['status'] not in ('succeeded','cancelled'):raise HTTPException(409,'归档任务已恢复运行，保留已保存归档，未继续清理')
     events=value['events'];checkpoint=Path(db.DB_PATH).parent/'ai-graph-checkpoints.sqlite3'
     for row in events:db.execute('DELETE FROM ai_runtime_events WHERE id=?',(row['id'],))
+    # Business receipts and execution evidence remain queryable; only the
+    # reconstructible trace index is pruned with the observation archive.
+    for row in value.get('optimization_records',{}).get('ai_trace_links',[]):db.execute('DELETE FROM ai_trace_links WHERE id=?',(row['id'],))
     if checkpoint_rows:
         with closing(sqlite3.connect(checkpoint)) as c:
             for table,values in checkpoint_rows.items():
@@ -97,6 +103,21 @@ def restore(pid,identity):
     if hashlib.sha256(raw).hexdigest()!=entry['hash']:raise HTTPException(409,'上下文归档完整性校验失败')
     value=db.loads(raw.decode())
     if value['project_id']!=pid:raise HTTPException(403,'归档不属于项目')
+    for table,rows in value.get('research_records',{}).items():
+        if table not in ('deepagent_runs','deepagent_executions','deepagent_operations','deepagent_artifacts'):raise HTTPException(409,'研究归档类型无效')
+        for row in rows:
+            if row.get('project_id')!=pid:raise HTTPException(403,'研究归档不属于项目')
+            old=db.one('SELECT * FROM '+table+' WHERE id=?',(row['id'],))
+            if old!=row:raise HTTPException(409,'研究业务记录与归档不一致，保留现场，未覆盖')
+    for table,rows in value.get('optimization_records',{}).items():
+        if table not in ('ai_context_receipts','provider_attempt_details','ai_task_execution','ai_trace_links'):raise HTTPException(409,'归档记录类型无效')
+        primary='attempt_id' if table=='provider_attempt_details' else 'task_id' if table=='ai_task_execution' else 'id'
+        for row in rows:
+            if row.get('project_id')!=pid:raise HTTPException(403,'归档记录不属于项目')
+            old=db.one('SELECT * FROM '+table+' WHERE '+primary+'=?',(row[primary],))
+            if old and old!=row:raise HTTPException(409,'优化归档与现有记录冲突，未覆盖')
+            if not old:
+                columns=list(row);db.execute('INSERT INTO '+table+'('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',list(row.values()))
     for row in value['events']:
         old=db.one('SELECT * FROM ai_runtime_events WHERE id=?',(row['id'],))
         if old and old!=row:raise HTTPException(409,'运行记录标识冲突')

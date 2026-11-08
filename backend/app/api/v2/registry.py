@@ -69,7 +69,7 @@ def canonical_suffix(suffix, service):
                 return prefix + routes[capability] + tail[len('/'+capability):]
         if resource in WRITING:
             return prefix + "writing/" + WRITING[resource] + tail
-        domains = {"evidence-knowledge": "knowledge/sources", "knowledge-base": "knowledge/search-index",
+        domains = {"research-policy":"research/policy","research-runs":"research/runs","evidence-knowledge": "knowledge/sources", "knowledge-base": "knowledge/search-index",
                    "document-reading": "reading", "paper-visuals": "visuals", "expenses": "billing/entries",
                    "ai-autopilot": "automation", "source-workspace": "workspace"}
         if resource in domains:

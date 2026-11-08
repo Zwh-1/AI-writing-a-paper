@@ -120,6 +120,8 @@ def main():
         blobmap={}
         if mode=='fork':
             original_blobs={r['sha256'] for r in tables.get('files',[])}|{r['sha256'] for r in tables.get('artifacts',[]) if r.get('sha256')}
+            original_blobs.update(r['raw_blob'] for r in tables.get('mcp_results',[]))
+            original_blobs.update(r['raw_blob'] for r in tables.get('mcp_call_attempts',[]) if r.get('raw_blob'))
             for entry in manifest['files']:
                 if not entry.startswith('objects/'):continue
                 if entry.split('/')[-1] in original_blobs:continue
@@ -144,6 +146,13 @@ def main():
                             if field in original:row[field]=original[field]
                     if table=='projects' and title:row['title']=title[:500]
                     if table=='repository_bindings':row.update(root_path_local='',egress_policy='local_only',scope_revision=row['scope_revision']+1)
+                    if table=='mcp_servers':row['state']='disabled'
+                    if table=='mcp_provider_profiles':row.update(config_json='{}',revision=row['revision']+1)
+                    if table=='mcp_bindings':row['enabled']=0;row['revision']+=1
+                    if table=='mcp_jobs' and row['state'] in ('pending','running'):row['state']='outcome_unknown'
+                    if table=='mcp_write_intents' and row['state'] in ('pending','approved'):row['state']='revoked'
+                    if table=='mcp_calls' and row['state'] in ('prepared','reserved','sending','response_received','awaiting_input'):
+                        row['state']='needs_review';row['cancel_requested']=1
                     if table=='tasks' and row['status'] in ('queued','running'):row['status']='incomplete';row['error']='从完整知识包恢复，未自动重复执行'
                     if table=='knowledge_maintenance_items' and row['status']=='running':row['status']='queued'
                     if table=='knowledge_artifacts':

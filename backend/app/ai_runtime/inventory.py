@@ -32,8 +32,8 @@ def scan(root=None):
                               'transport_boundary': name.endswith(('provider.generate', 'provider.pool_generate'))})
     return {'schema': 'ai.entry.inventory.v1',
             'tool_protocols': {'host_registry': 'writing_agent.tools.SPECS',
-                'mcp': {'implemented': False, 'registered_servers': 0,
-                        'note': '宿主工具和LangChain StructuredTool封装不等于MCP协议支持'}},
+                'mcp': {'implemented': (root/'mcp_integration'/'client.py').is_file(),
+                        'note': '官方SDK协议客户端与项目后端服务；源码存在不代表全业务已验收'}},
             'dedicated_adapters':[{'module':'image_generation.py','protocol':'images',
                 'execution':'existing_dedicated_images_transport_and_budget_ledger'}],
             'entries': [{'id': item[0], 'label': item[1], 'modules': list(item[2:])} for item in ENTRIES],

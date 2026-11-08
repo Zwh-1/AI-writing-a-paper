@@ -5,6 +5,7 @@ import json
 import pytest
 from fastapi import HTTPException
 from test_workbench import client, project, file, section, save
+from task_test_helpers import dispatch_claimed
 from app import db, documents, security, tasks, material_summary, research_records as records
 from app import product_service as products, resource_refs as refs, asset_service, assistant_service
 
@@ -100,7 +101,7 @@ def test_chat_reads_selected_products_and_retains_sources(client, monkeypatch):
         assert source in manifest['resource_refs']
         return {'text': json.dumps({'text': 'Discussing the actual result.', 'citations': []}), 'run_id': 'synthetic'}
     monkeypatch.setattr(tasks, 'model_call', fake)
-    result = tasks.dispatch(assistant_service.send_message(pid, conversation['id'], {'text': 'Explain the selected result.', 'product_refs': [source], 'use_knowledge': False}))
+    result = dispatch_claimed(assistant_service.send_message(pid, conversation['id'], {'text': 'Explain the selected result.', 'product_refs': [source], 'use_knowledge': False}))
     assert seen and source in result['message']['source_refs']
     assert source in records.get(pid, result['message']['data']['reply_to'])['source_refs']
 

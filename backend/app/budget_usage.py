@@ -49,6 +49,9 @@ def _charge(pid,task_ids=None,manifest_scope=None,task_or_scope=False,exclude_ru
         found=db.rows('SELECT id,amount FROM generation_billing_groups WHERE project_id=? AND id IN ('+','.join('?' for _ in groups)+')',[pid,*sorted(groups)])
         if {row['id'] for row in found}!=groups:raise ValueError('Budget billing-group membership is inconsistent')
         for row in found:total+=_amount(row['amount'])
+    from .mcp_integration.billing import charge as tool_charge
+    from .expense_evidence import budget_currency
+    total+=tool_charge(pid,task_ids=task_ids,currency=budget_currency(pid),manifest_scope=scope,task_or_scope=task_or_scope)
     try:result=float(total)
     except (OverflowError,InvalidOperation) as error:raise ValueError('Budget charge exceeds supported range') from error
     if not math.isfinite(result):raise ValueError('Budget charge exceeds supported range')

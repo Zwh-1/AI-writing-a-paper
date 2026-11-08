@@ -2,6 +2,9 @@
 from importlib import import_module
 
 DOMAIN_ROUTERS = (
+    "deepagent_runtime.api",
+    "investigations",
+    "mcp_integration.api",
     "academic_standards",
     "skill_runtime",
     "project_memory",

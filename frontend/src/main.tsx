@@ -5,6 +5,7 @@ import ProductLink from './products/ProductLink';
 import ResearchSettings from './settings/ResearchSettings';
 import ResearchSync from './settings/ResearchSync';
 import RuntimeDiagnostics from './settings/RuntimeDiagnostics';
+import { mcpContexts } from './mcp/contexts';
 import {useTask} from './tasks/useCommand';
 import SentenceLocator from "./SentenceLocator";
 import WritingSources from "./WritingSources";
@@ -16,14 +17,18 @@ import { projectWorkspaces, projectPageLabel, projectBreadcrumb, readWorkspacePa
 import type { ViewMutationRecord } from "@tiptap/pm/view";
 import OutlineWorkspace from "./outline/OutlineWorkspace";
 import { PaperWritingButton, PaperTaskDialog } from "./paper/PaperWriting";
+import TaskAgentPanel from "./tasks/TaskAgentPanel";
 import DocumentPreview from "./paper/DocumentPreview";
 import EvidenceTrace from "./writing/EvidenceTrace";
+import InvestigationPanel from "./InvestigationPanel";
+import { ensureInvestigation, investigationRequest, useInvestigation } from "./investigationContext";
 const RulesWorkspace = lazy(() => import("./RulesWorkspace"));
 const MaterialsWorkspace = lazy(() => import("./materials/MaterialsWorkspace"));
 const AgentWriting = lazy(() => import("./AgentWriting"));
 const ReferencesWorkspace = lazy(() => import("./references/ReferencesWorkspace"));
 const ResearchStudio = lazy(() => import("./studio/Studio"));
 const ProductWorkspace = lazy(() => import('./products/ProductWorkspace'));
+const MCPWorkspace = lazy(() => import('./settings/MCPSettings'));
 import EditorTools from "./editor/EditorTools";
 import { InlineMath, CommentRanges } from "./editor/EditorExtensions";
 import "./studio/studio.css";
@@ -377,11 +382,11 @@ function WorkspaceLoading({ page, message }: { page: string; message: string }) 
 
 const taskVerified = (task: Row) =>
   Boolean(task.acknowledged_at) || task.status === "acknowledged";
-function taskGroups(tasks: Row[]) {
+function taskGroups(tasks: Row[], includeCompleted = false) {
   const groups: { task: Row; count: number; ids: string[] }[] = [];
   const index = new Map<string, number>();
   for (const task of tasks) {
-    if (["succeeded", "cancelled"].includes(task.status)) continue;
+    if (!includeCompleted && ["succeeded", "cancelled"].includes(task.status)) continue;
     const grouped = ["failed", "budget_blocked", "incomplete"].includes(task.status) && !task.acknowledged_at;
     const key = grouped ? `${task.kind}:${task.status}:${task.error ?? task.phase ?? ""}` : task.id;
     const existing = index.get(key);
@@ -430,6 +435,8 @@ function App() {
     [toastError, setToastError] = useState(false),
     [newProject, setNewProject] = useState(false),
     [showTasks, setShowTasks] = useState(false),
+    [taskHistory, setTaskHistory] = useState<Row[]>([]),
+    [showMcp, setShowMcp] = useState(false),
     [taskDetail, setTaskDetail] = useState<Row | null>(null),
     [allTasks, setAllTasks] = useState<Row[]>([]);
   const lastTaskSig = useRef("");
@@ -437,7 +444,7 @@ function App() {
   useEffect(()=>listenWorkspace((projectId,location)=>{
     if(projectId!==pid)return;
     if(location.sectionId)localStorage.setItem('paper_section',location.sectionId);
-    setPage(location.page);
+    setPage(location.page === "investigation" ? "outline" : location.page);
   }),[pid]);
   useEffect(() => {
     const navigate = (event: Event) => {
@@ -531,9 +538,10 @@ function App() {
     const poll = () => {
       if (polling || !alive) return;
       polling = true;
-      api("/tasks?summary=true&active_only=true" + (pid ? "&project_id=" + pid : ""), { signal: controller.signal })
+      api("/tasks?summary=true" + (showTasks ? "" : "&active_only=true") + (pid ? "&project_id=" + pid : ""), { signal: controller.signal })
         .then((d) => {
           if (!alive) return;
+          if (showTasks) setTaskHistory(d);
           const visible = d.filter((t: Row) => !["succeeded", "cancelled"].includes(t.status));
           setAllTasks(visible);
           const sig = visible.map((t: Row) => t.id + t.status).join();
@@ -550,7 +558,7 @@ function App() {
       clearInterval(id);
       controller.abort();
     };
-  }, [ready, pid]);
+  }, [ready, pid, showTasks]);
   const taskOpen = async (t: Row) => {
     try {
       setTaskDetail(await api("/tasks/" + t.id));
@@ -610,7 +618,7 @@ function App() {
     taskOpen,
     archiveProject,
   };
-  const groupedTasks = taskGroups(allTasks);
+  const groupedTasks = taskGroups(showTasks ? taskHistory.filter((t) => !pid || t.project_id === pid) : allTasks, showTasks);
   return (
     <AppContext.Provider value={ctx}>
       <div className="app-shell">
@@ -707,6 +715,7 @@ function App() {
               </span>
             </div>
             <div className="topbar-right">
+              {pid && <button className="task-trigger" onClick={() => setShowMcp(true)} aria-label="本页的外部工具与资料"><Sparkles size={16} />外部工具</button>}
               <BudgetEntry />
               <button
                 className="task-trigger"
@@ -736,11 +745,12 @@ function App() {
               </Empty>
             ) : (
               <>
+                {["outline", "editor", "studio"].includes(page) && <InvestigationPanel key={pid} pid={pid} act={act} onChanged={refresh} onTaskOpen={taskOpen}/>}
                 {page === "overview" && <Overview />}
                 {page === "materials" && <Materials />}
                 {page === "rules" && <Rules />}
                 {page === "outline" && <Outline />}
-                {page === "editor" && <Writing />}
+                {page === "editor" && <Writing key={pid} />}
                 {page === "agent-writing" && <Suspense fallback={<WorkspaceLoading page="agent-writing" message="正在打开有据写作…" />}><AgentWriting pid={pid} tick={tick} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />} onOpenEditor={(sectionId)=>{localStorage.setItem("paper_section",sectionId);setPage("editor");}} onOpenResearch={()=>setPage("research")} onOpenProject={()=>setPage("overview")} onOpenSettings={()=>setPage("settings")} onOpenRules={()=>setPage("rules")} /></Suspense>}
                 {page === "research" && <Research />}
                 {page === "studio" && <Suspense fallback={<WorkspaceLoading page="studio" message="正在打开研究助手…" />}><ResearchStudio key={pid} pid={pid} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />} onOpenSection={(sectionId)=>{localStorage.setItem("paper_section",sectionId);setPage("editor");}} /></Suspense>}
@@ -843,11 +853,12 @@ function App() {
           </form>
         </Modal>
       )}
+      {showMcp && pid && <WorkspaceDialog title={`${projectPageLabel(page) || (page === 'overview' ? '项目概览' : '接口与设置')} · 外部工具与资料`} wide onClose={() => setShowMcp(false)}><Suspense fallback={<p>正在加载工具与业务合同…</p>}><MCPWorkspace key={pid + ':' + page} pid={pid} businessIds={mcpContexts[page]} /></Suspense></WorkspaceDialog>}
       {showTasks && (
         <Modal title="任务中心" wide onClose={() => setShowTasks(false)}>
           {groupedTasks.length ? (
             groupedTasks.map(({ task: t, count, ids }) => (
-              <div className="task-row" key={t.id}>
+              <div className="task-row" key={t.id} data-task-id={t.id}>
                 <div className="task-icon">
                   {t.status === "running" ? (
                     <LoaderCircle className="spin" size={18} />
@@ -873,6 +884,7 @@ function App() {
                         ocr_local: "本地页面OCR",
                         ocr_local_batch: "本地批量OCR",
                         rules_ai: "AI结构化规则整理",
+                        material_summary: "资料总结",
                         materials_rules_autopilot: "资料与规则 AI 托管",
                         autopilot_exception_repair: "修复资料与规则例外",
                         outline_ai: "规划提纲",
@@ -1829,6 +1841,8 @@ const Footnote = Node.create({
 });
 function Writing() {
   const { pid, tick, act, notify, setPage, refresh } = useApp();
+  const investigation = useInvestigation(pid);
+  const previousTopic = useRef("");
   const { data: sections } = useLoad("/projects/" + pid + "/sections", tick);
   const [sid, setSid] = useState(localStorage.getItem("paper_section") ?? "");
   const { data: content } = useLoad(
@@ -1849,6 +1863,20 @@ function Writing() {
     [saveState, setSaveState] = useState("已保存"),
     [sourceFile, setSourceFile] = useState<Row | null>(null),
     [panel, setPanel] = useState("sources");
+  useEffect(() => {
+    const session = investigation.session;
+    if (!session) {
+      if (!investigation.loading && !investigation.id) {
+        setInstruction(value => value === previousTopic.current ? "" : value);
+        previousTopic.current = "";
+      }
+      return;
+    }
+    const oldTopic = previousTopic.current;
+    setInstruction(value => !value.trim() || value === oldTopic ? session.data.topic : value);
+    previousTopic.current = session.data.topic;
+    if (session.data.section_id) setSid(session.data.section_id);
+  }, [investigation.session?.id, investigation.session?.revision, investigation.id]);
   useEffect(() => {
     if (sections?.length && !sections.some((s: Row) => s.id === sid))
       setSid(sections[0].id);
@@ -1931,13 +1959,16 @@ function Writing() {
               onGenerate={async (targetNodeIds: string[] = []) => {
                 const latest = await api("/sections/" + sid + "/content");
                 await act(
-                  () =>
-                    send("/sections/" + sid + "/writing-tasks", {
+                  async () => {
+                    const session = await ensureInvestigation(pid, { topic: instruction.trim() || latest.section.title, section_id: sid, goal: "quick_write" });
+                    return send("/sections/" + sid + "/writing-tasks", {
+                      ...investigationRequest(session),
                       operation: latest.section.kind === "abstract_en" ? "translate" : operation,
                       base_revision_id: latest.section.current_revision_id,
                       instruction,
                       target_node_ids: targetNodeIds,
-                    }),
+                    });
+                  },
                   latest.section.kind === "abstract_en"
                     ? "英文摘要翻译候选已创建；请在任务中心审阅后采用"
                     : "写作任务已创建；完成后在任务中心审阅候选稿",
@@ -2704,6 +2735,7 @@ function TaskDetail({ task, onClose }: { task: Row; onClose: () => void }) {
   if (t.kind === "paper_image") {
     const asset = result.asset;
     return <Modal title="gpt-image-2 图片结果" wide onClose={onClose}>
+      <TaskAgentPanel task={t} />
       <div className="inline"><Badge value={t.status} /><strong>{t.phase || "GPT 生图与修改"}</strong></div>
       {t.error && <div className="alert">{t.error}</div>}
       {asset && <><img alt={asset.name} src={apiUrl("/images/" + asset.sha256)} style={{display:"block",maxWidth:"100%",maxHeight:540,objectFit:"contain",margin:"16px auto"}} /><p>{asset.name} · {parse(asset.metadata).width} × {parse(asset.metadata).height} px</p><p>图片保存在“论文图表”的本项目列表中，核对后可从写作工作台插入正文。</p><a className="btn" href={apiUrl(`/projects/${pid}/paper-visuals/${asset.id}/download?format=png`)} download>下载 PNG</a></>}
@@ -2720,6 +2752,7 @@ function TaskDetail({ task, onClose }: { task: Row; onClose: () => void }) {
       "已保存当前结果，并重新排队恢复未完成范围",
     );
     return <Modal title="任务结果与托管恢复" wide onClose={onClose}>
+      <TaskAgentPanel task={t} />
       <div className="inline"><Badge value={t.status} /><strong>{t.phase || "资料与规则 AI 托管"}</strong></div>
       {t.error && <div className="alert">{t.error}</div>}
       <div className="task-recovery-summary">
@@ -2745,6 +2778,7 @@ function TaskDetail({ task, onClose }: { task: Row; onClose: () => void }) {
       "已保存当前规则结果，并重新排队恢复未完成批次",
     );
     return <Modal title="规则整理结果与恢复" wide onClose={onClose}>
+      <TaskAgentPanel task={t} />
       <div className="inline"><Badge value={t.status} /><strong>{t.phase || "AI 结构化规则整理"}</strong></div>
       {t.error && <div className="alert">{t.error}</div>}
       <div className="task-recovery-summary">
@@ -2765,6 +2799,7 @@ function TaskDetail({ task, onClose }: { task: Row; onClose: () => void }) {
   }
   return (
     <Modal title="任务结果与候选审阅" wide onClose={onClose}>
+      <TaskAgentPanel task={t} />
       <div className="inline">
         <Badge value={t.status} />
         <span>{t.phase}</span>

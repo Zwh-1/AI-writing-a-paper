@@ -24,10 +24,12 @@ def _save(value):
 
 
 def status():
+    from .deepagent_runtime.health import status as research_status
+    deepagents=research_status()
     try:
-        return json.loads((ROOT / '.runtime/portable-resources.json').read_text(encoding='utf-8'))
+        return {**json.loads((ROOT / '.runtime/portable-resources.json').read_text(encoding='utf-8')),'deepagents':deepagents}
     except (OSError, ValueError):
-        return {'state': 'pending', 'message': '首次启动后自动准备截图浏览器和本地检索模型。'}
+        return {'state': 'pending', 'message': '首次启动后自动准备截图浏览器和本地检索模型。','deepagents':deepagents}
 
 
 def start_background():

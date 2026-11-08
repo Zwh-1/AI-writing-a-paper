@@ -5,6 +5,7 @@ import pytest
 from fastapi import HTTPException
 from test_workbench import client,project,file,section,save,manual_package
 from test_studio import mock_model,response,studio
+from task_test_helpers import dispatch_claimed
 from app import db,tasks,security,documents
 from app import studio_store as store,studio_ai as ai,studio_context as context,studio_imports as imports,studio_exports as exports,studio_parsing as parsing,studio_reading as reading
 
@@ -40,12 +41,12 @@ def test_asset_text_content_reaches_assistant_and_permission_is_rechecked(client
     pid=project(client);aid=db.uid();sha=security.put_blob(b'Actual table cells: count=12, outcome=unknown.')
     db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,'findings.json','data',sha,db.dumps({'egress':'selected_content'}),db.now()))
     conversation=store.save(pid,'conversation',{'title':'Read an asset'});calls=mock_model(monkeypatch,{'text':'Read asset content','citations':[]})
-    task=ai.send_message(pid,conversation['id'],{'text':'read it','asset_ids':[aid],'use_knowledge':False});tasks.dispatch(task)
+    task=ai.send_message(pid,conversation['id'],{'text':'read it','asset_ids':[aid],'use_knowledge':False});dispatch_claimed(task)
     assert 'count=12' in calls[0]['payload']['assets'][0]['text']
     db.execute("UPDATE tasks SET status='succeeded' WHERE id=?",(task['id'],));db.execute('UPDATE artifacts SET metadata=? WHERE id=?',(db.dumps({'egress':'local_only'}),aid))
     task=ai.send_message(pid,conversation['id'],{'text':'continue','use_knowledge':False})
     monkeypatch.setattr(tasks,'model_call',lambda *args,**kwargs:pytest.fail('Revoked asset-derived history cannot be sent'))
-    with pytest.raises(HTTPException):tasks.dispatch(task)
+    with pytest.raises(HTTPException):dispatch_claimed(task)
 
 def test_image_asset_uses_vision_payload(client,monkeypatch):
     from PIL import Image
@@ -54,7 +55,7 @@ def test_image_asset_uses_vision_payload(client,monkeypatch):
     captured=[]
     def model(task,system,user,manifest,images=None):captured.extend(images or []);return {'text':'{"text":"Image reply","citations":[]}','run_id':'vision'}
     monkeypatch.setattr(tasks,'model_call',model);conversation=store.save(pid,'conversation',{'title':'vision'})
-    tasks.dispatch(ai.send_message(pid,conversation['id'],{'text':'describe','asset_ids':[aid],'use_knowledge':False}))
+    dispatch_claimed(ai.send_message(pid,conversation['id'],{'text':'describe','asset_ids':[aid],'use_knowledge':False}))
     assert len(captured)==1 and captured[0]['mime']=='image/png' and captured[0]['data']
 
 def test_document_chat_proposal_needs_adoption_and_preserves_inline_nodes(client,monkeypatch):
@@ -62,7 +63,7 @@ def test_document_chat_proposal_needs_adoption_and_preserves_inline_nodes(client
     revision=documents.current(security.require_section(sid));node=json.loads(revision['document'])['content'][0]
     conversation=store.save(pid,'conversation',{'title':'edit chapter'})
     calls=mock_model(monkeypatch,{'text':'Suggested revision','citations':[],'operations':[{'node_id':node['attrs']['nodeId'],'before':'requiring clarification','after':'with explicit conditions'}]})
-    task=ai.send_message(pid,conversation['id'],{'text':'clarify','section_id':sid,'revision_id':revision['id'],'allow_edit':True,'use_knowledge':False});reply=tasks.dispatch(task)
+    task=ai.send_message(pid,conversation['id'],{'text':'clarify','section_id':sid,'revision_id':revision['id'],'allow_edit':True,'use_knowledge':False});reply=dispatch_claimed(task)
     assert calls[0]['payload']['current_document']['paragraphs'][0]['text']==revision['text']
     assert documents.current(security.require_section(sid))['id']==revision['id']
     proposal=store.get(pid,reply['message']['data']['proposal_id'],'proposal');adopted=context.adopt(pid,proposal['id'],proposal['revision'])
@@ -115,7 +116,7 @@ def test_abstract_view_does_not_show_translation_after_source_changed(client):
 def test_guide_requires_real_quotes_and_locates_original_units(client,monkeypatch):
     pid=project(client);original=file(client,pid,'A result holds only for this sample.');unit=reading.document(pid,original['id'])['units'][0]
     mock_model(monkeypatch,{'summary':'A limited result','keypoints':[{'unit_id':unit['id'],'quote':'only for this sample','text':'限定样本'}],'questions':['Can it generalize?'],'limitations':['仅当前样本']})
-    task=tasks.enqueue(pid,'studio',{'action':'guide','file_id':original['id']});tasks.dispatch(task)
+    task=tasks.enqueue(pid,'studio',{'action':'guide','file_id':original['id']});dispatch_claimed(task)
     assert reading.document(pid,original['id'])['guide']['data']['keypoints'][0]['unit_id']==unit['id']
 
 def test_complete_sync_refuses_silent_omission_of_studio_records(client):

@@ -241,6 +241,11 @@ def read(pid, uid, remote=False, before=1, after=1, max_chars=16000, start=None,
     cache=_READ_CACHE.get();key=('read',pid,uid,remote,before,after,max_chars,start,end,intent)
     if cache is not None and key in cache:return deepcopy(cache[key])
     result=_read_uncached(pid,uid,remote,before,after,max_chars,start,end,intent)
+    from .optimization import current
+    if current():
+        from .reading_context import receipt
+        ref,value=receipt(pid,result,requested={'unit_id':uid,'before':before,'after':after,'start_cp':start,'end_cp':end},origin={'kind':'unit_read'})
+        result={**result,'reading_receipt_ref':ref,'reading_receipt':value}
     if cache is not None:cache[key]=deepcopy(result)
     return result
 

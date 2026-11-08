@@ -211,7 +211,7 @@ def generate(task,payload):
         limit=min(16000,max(2000,int(cfg['context_limit'])*2-6000))
         chunks=bounded_page_chunks(pages,cfg,f['name']);covered={p['page'] for chunk in chunks for p in chunk}
         used_models=set()
-        def call(content,allowed,stage,cache_key,progress):
+        def summarize_part(content,allowed,stage,cache_key,progress):
             cached=db.one('SELECT data FROM material_summary_parts WHERE file_id=? AND cache_key=?',(fid,cache_key))
             if cached:
                 tasks.event(task['id'],'复用缓存：'+stage,progress)
@@ -228,7 +228,13 @@ def generate(task,payload):
             value=validated(provider.parse_json(response['text']),allowed)
             actual=response.get('provider_snapshot',{}).get('model',cfg['model']);used_models.add(actual)
             db.execute('INSERT OR REPLACE INTO material_summary_parts VALUES(?,?,?,?)',(fid,cache_key,db.dumps({**value,'_models':[actual]}),db.now()))
+            from .task_scheduling import boundary
+            boundary(task,{'summary_file_id':fid,'cache_key':cache_key})
             return value
+        def call(content,allowed,stage,cache_key,progress):
+            from .task_agents import call as delegate
+            return delegate(task,'summary:'+cache_key,stage,
+                lambda:summarize_part(content,allowed,stage,cache_key,progress),agent_role='document_agent')
         nodes=[]
         for index,chunk in enumerate(chunks):
             key=digest([signature,chunk]);nodes.append(call({'name':f['name'],'material_pages':chunk},set(p['page'] for p in chunk),f'整理第 {index+1}/{len(chunks)} 段（原文第 {min(p["page"] for p in chunk)}–{max(p["page"] for p in chunk)} 页）',key,10+int(index/max(1,len(chunks))*60)))
