@@ -108,6 +108,8 @@ def checkpoints(task,payload):
 
 def source_scope(pid,file_ids=None):
     sources=db.rows("SELECT s.*,f.project_id,f.egress,f.sha256 AS file_sha256,f.name AS source_file,p.page_number,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.role='rules' AND f.active=1 AND f.status='ready' AND (p.id IS NULL OR p.review_state!='not_applicable') ORDER BY f.id,p.page_number,s.id",(pid,))
+    from .content_view import current_rule_sources
+    sources=current_rule_sources(pid,sources)
     superseded=db.setting('document_observation_supersessions',{})
     return [s for s in sources if s['id'] not in superseded and (not file_ids or s['file_id'] in file_ids) and s['method']!='document_rule_context' and db.loads(s['locator'],{}).get('kind') not in ('rule_excerpt','document_rule_context') and s['text'].strip()]
 
@@ -252,7 +254,7 @@ def extract_ai(task,payload):
         phase=f'第 {index+1}/{len(chunks)} 批：已完成 {snapshot()["processed_source_units"]}/{len(sources)} 个片段';pct=int(5+snapshot()['completed_batches']/len(chunks)*85)
         event(task['id'],phase,pct)
         for s in chunk:db.execute("UPDATE rule_work_items SET state='running',task_id=?,attempts=attempts+1,updated_at=? WHERE project_id=? AND item_key=?",(task['id'],db.now(),pid,s['item_key']))
-        manifest={'file_ids':sorted({s['file_id'] for s in chunk}),'source_ids':sorted({s['id'] for s in chunk}),'purpose':'rule_extraction','batch':index,'batch_key':batch_key(chunk),'item_keys':[s['item_key'] for s in chunk],'progress_phase':phase+' · 正在接收模型输出','progress_percent':pct,'streaming_text':True,'recovery_attempt':depth,'request_options':{'max_output_tokens':4096,'reasoning_effort':'low'}}
+        manifest={'file_ids':sorted({s['file_id'] for s in chunk}),'source_ids':sorted({s['id'] for s in chunk}),'purpose':'rule_extraction','batch':index,'batch_key':batch_key(chunk),'item_keys':[s['item_key'] for s in chunk],'progress_phase':phase+' · 正在接收模型输出','progress_percent':pct,'streaming_text':True,'recovery_attempt':depth,'request_options':{'max_output_tokens':4096}}
         if job_id:manifest['rule_job_id']=job_id
         content=unit_content(chunk) if payload.get('unit_evidence') else source_payload.content(chunk)
         selected_system=UNIT_SYSTEM if payload.get('unit_evidence') else SYSTEM
@@ -260,7 +262,6 @@ def extract_ai(task,payload):
         def request(gpt):
             selected={**task,'payload':db.dumps({**payload,'provider_profile':'gpt' if gpt else 'primary'})}
             selected_cfg=runtime.request_config(model_routing.config() if gpt else provider.config(),4096,not gpt)
-            if gpt:selected_cfg['reasoning_effort']='low'
             reservation,_=summary_billing.request_reservation(selected_cfg,selected_system,content)
             job=db.one('SELECT * FROM rule_jobs WHERE id=?',(job_id,)) if job_id else None
             job_blocked=bool(job and (summary_billing.job_charge(job_id)+reservation>job['budget_limit'] or gpt and summary_billing.job_charge(job_id,'gpt')+reservation>job['gpt_budget']))

@@ -5,6 +5,7 @@ from . import db
 from .config import DATA
 from .security import safe_object
 from .parsers import tokens
+from services.pdf_layout import split_ocr_lines,reading_order,text_issues,marginalia
 
 def _recognize_tesseract(path,language):
     import csv,shutil
@@ -16,7 +17,7 @@ def _recognize_tesseract(path,language):
     grouped={}
     for row in csv.DictReader(io.StringIO(result.stdout.decode('utf-8',errors='replace')),delimiter='\t'):
         if not row.get('text','').strip() or float(row.get('conf','-1'))<0:continue
-        key=(row['block_num'],row['par_num'],row['line_num']);grouped.setdefault(key,[]).append({'text':row['text'],'box':{'x':float(row['left']),'y':float(row['top']),'width':float(row['width']),'height':float(row['height'])}})
+        key=(row['block_num'],row['par_num'],row['line_num']);grouped.setdefault(key,[]).append({'text':row['text'],'confidence':float(row['conf'])/100,'box':{'x':float(row['left']),'y':float(row['top']),'width':float(row['width']),'height':float(row['height'])}})
     lines=[{'text':' '.join(word['text'] for word in words),'raw_text':' '.join(word['text'] for word in words),'words':words} for words in grouped.values()]
     return {'text':'\n'.join(line['text'] for line in lines),'lines':lines,'language':language}
 
@@ -90,7 +91,7 @@ def capabilities():
 async def recognize_path(path,language='zh-Hans-CN'):
     return await asyncio.to_thread(_ocr_process,'ocr-image',{'path':str(Path(path).resolve()),'language':language})
 
-OCR_VERSION = 2
+OCR_VERSION = 3
 
 def _normal(text):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
@@ -143,8 +144,14 @@ def _recognize_image(path, asset_sha, language):
                 if duplicate:continue
             lines.append(current)
     image.close()
-    lines.sort(key=lambda line:(round(line.get('y',0)/10),line.get('x',0)))
-    result={'asset_sha256':asset_sha,'ocr_version':OCR_VERSION,'text':'\n'.join(line['text'] for line in lines),'lines':lines,'language':language,'image_size':[width,height],'tiles':len(regions),'external_requests':False}
+    raw_lines=lines
+    lines=reading_order(split_ocr_lines(lines,width),width)
+    text='\n'.join(line['text'] for line in lines)
+    issues=text_issues(text)
+    confidences=[word['confidence'] for line in lines for word in line.get('words',[]) if isinstance(word.get('confidence'),(int,float))]
+    if confidences and sum(confidences)/len(confidences)<.6:issues.append('low_ocr_confidence')
+    result={'asset_sha256':asset_sha,'ocr_version':OCR_VERSION,'text':text,'raw_text':'\n'.join(line['text'] for line in raw_lines),'lines':lines,'language':language,'image_size':[width,height],'tiles':len(regions),'external_requests':False,'issues':issues,'reading_order':'geometric_columns'}
+    if issues:return result
     temp=cache_path.with_name(cache_path.name+'.'+db.uid()+'.tmp')
     try:
         temp.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8');os.replace(temp,cache_path)
@@ -199,23 +206,89 @@ def page_ocr(page_id,language='zh-Hans-CN'):
     with db.transaction() as c:
         for result in recognized:
             all_text.append(result['text'])
+            if result.get('issues'):errors.append('识别文本质量不足，需对照原页核对：'+','.join(result['issues']))
             # Store the complete image observation. A line repeated in native
             # text still has its own position and cannot be dropped from OCR.
             candidate=result['text']
             added=False
             for start,fragment in [(0,candidate)]:
                 if not fragment.strip():continue
-                old=c.execute("SELECT id FROM sources WHERE page_id=? AND method='windows_ocr' AND text=?",(page_id,fragment)).fetchone()
+                from .document_observations import current_source_sql
+                old=c.execute("SELECT s.id FROM sources s WHERE s.page_id=? AND s.method='windows_ocr' AND (s.text=? OR json_extract(s.locator,'$.recognition[0].unfiltered_text')=?) AND json_extract(s.locator,'$.asset_sha256')=? AND json_extract(s.locator,'$.ocr_version')=? AND "+current_source_sql(),(page_id,fragment,fragment,result['asset_sha256'],OCR_VERSION)).fetchone()
                 if old:source_ids.append(old['id']);continue
                 sid=db.uid();locator={'kind':'windows_ocr','page':page['page_number'],'asset_sha256':result['asset_sha256'],'ocr_version':OCR_VERSION,'char_start':start,'char_end':len(candidate),'storage_scope':'complete_image_observation','origin':result['origin'],'recognition':[result]}
                 c.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,page['file_id'],page_id,db.dumps(locator),fragment,fragment,kind,'windows_ocr',0));c.execute('INSERT INTO source_fts VALUES(?,?)',(sid,tokens(fragment)));source_ids.append(sid);added=True
+                if page['extension']=='.pdf':
+                    mapping=db.setting('document_observation_supersessions',{})
+                    old_rows=c.execute("SELECT id,text,locator FROM sources WHERE page_id=? AND method='windows_ocr' AND verified=0 AND id!=? AND json_extract(locator,'$.asset_sha256')=?",(page_id,sid,result['asset_sha256'])).fetchall()
+                    for prior in old_rows:
+                        old_locator=db.loads(prior['locator'],{})
+                        if prior['id'] in mapping or old_locator.get('ocr_version')==OCR_VERSION:continue
+                        mapping[prior['id']]={'replacement_source_id':sid,'reason':'pdf_ocr_layout_upgrade'}
+                        existing_page=c.execute('SELECT text FROM pages WHERE id=?',(page_id,)).fetchone()
+                        if prior['text'] and prior['text'] in existing_page['text']:
+                            c.execute('UPDATE pages SET text=? WHERE id=?',(existing_page['text'].replace(prior['text'],''),page_id))
+                    db.set_setting('document_observation_supersessions',mapping)
             if added:new_parts.append(candidate)
         if new_parts:
             c.execute("UPDATE pages SET text=text||?,review_state='unreviewed' WHERE id=?",('\n[本地OCR候选，需对照原页核对]\n'+'\n\n'.join(new_parts),page_id))
     text='\n\n'.join(x for x in all_text if x.strip())
+    if page['extension']=='.pdf':warnings.append('普通 OCR 仅提供文字候选，图片含义、公式上下标和二维结构需对照原页或使用高级解析')
     diagnostic={'ocr_state':'partial' if errors and recognized else 'failed' if errors else 'complete' if text else 'no_text','ocr_chars':len(text),'asset_count':len(assets),'recognized_assets':len(recognized),'errors':errors,'warnings':warnings,'language':language,'ocr_version':OCR_VERSION,'completed_at':db.now()}
     record=db.setting(material_quality.key(file['id']),{'sha256':file['sha256'],'page_states':{}})
     record.setdefault('page_states',{}).setdefault(page_id,{}).update(diagnostic);material_quality.save(file['id'],record)
+    if page['extension']=='.pdf':
+        clean_pdf_ocr_margins(file['id'])
+        mapping=db.setting('document_observation_supersessions',{})
+        current_ids=[]
+        for identity in source_ids:
+            seen=set()
+            while identity in mapping and identity not in seen:
+                seen.add(identity);identity=mapping[identity]['replacement_source_id']
+            current_ids.append(identity)
+        source_ids=current_ids
+        text='\n\n'.join(row['text'] for identity in current_ids if (row:=db.one('SELECT text FROM sources WHERE id=?',(identity,))))
     from .reference_knowledge import sync_document
     sync_document(file['id'])
     return {'page_id':page_id,'text':text,'source_ids':source_ids,'engine':'Windows.Media.Ocr','external_requests':False,'requires_human_review':True,'language':language,'diagnostic':diagnostic}
+
+
+@db.atomic
+def clean_pdf_ocr_margins(file_id):
+    """Project page furniture out of PDF body text; keep full OCR and source IDs.
+
+    New sources supersede machine candidates. Reviewed pages and verified
+    sources are never rewritten, and their historical text stays addressable.
+    """
+    from .document_observations import current_source_sql
+    rows=db.rows("SELECT s.*,p.page_number,p.review_state FROM sources s JOIN pages p ON p.id=s.page_id WHERE s.file_id=? AND s.method='windows_ocr' AND "+current_source_sql()+" ORDER BY p.page_number",(file_id,))
+    entries=[]
+    for row in rows:
+        loc=db.loads(row['locator'],{})
+        recognition=loc.get('recognition',[])
+        if len(recognition)!=1:continue
+        result=recognition[0]
+        if result.get('origin',{}).get('kind')!='pdf_page' or not result.get('image_size'):continue
+        entries.append((row,loc,result))
+    pages=[{'number':row['page_number'],'lines':result.get('lines',[])+result.get('excluded_marginalia',[]),'height':result['image_size'][1]} for row,_,result in entries]
+    removed=marginalia(pages)
+    mapping=db.setting('document_observation_supersessions',{})
+    changed=False
+    for (row,loc,result),indices in zip(entries,removed):
+        indices={index for index in indices if index<len(result.get('lines',[]))}
+        if not indices or row['verified'] or row['review_state']!='unreviewed':continue
+        lines=[line for index,line in enumerate(result.get('lines',[])) if index not in indices]
+        text='\n'.join(line['text'] for line in lines)
+        if text==row['text']:continue
+        identity=db.uid()
+        updated={**result,'text':text,'raw_text':result.get('raw_text',result['text']),'unfiltered_text':result['text'],
+                 'body_text':text,'lines':lines,'excluded_marginalia':[result['lines'][index] for index in sorted(indices)]}
+        locator={**loc,'recognition':[updated],'char_start':0,'char_end':len(text),'projection_kind':'pdf_body','raw_source_id':row['id']}
+        db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(identity,row['file_id'],row['page_id'],db.dumps(locator),text,text,row['kind'],'windows_ocr',0))
+        if text.strip():db.execute('INSERT INTO source_fts VALUES(?,?)',(identity,tokens(text)))
+        mapping[row['id']]={'replacement_source_id':identity,'reason':'pdf_margin_projection'}
+        page=db.one('SELECT text FROM pages WHERE id=?',(row['page_id'],))
+        if row['text'] and row['text'] in page['text']:
+            db.execute('UPDATE pages SET text=? WHERE id=?',(page['text'].replace(row['text'],text),row['page_id']))
+        changed=True
+    if changed:db.set_setting('document_observation_supersessions',mapping)

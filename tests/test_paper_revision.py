@@ -29,6 +29,7 @@ def test_revision_keeps_other_chapters_and_updates_conclusion_and_both_abstracts
     assert response.status_code == 200, response.text
     child = response.json()
     assert child['payload']['revision_section_ids'] == [e['sections'][i]['id'] for i in (3, 4, 0, 1)]
+    assert child['payload']['writing_plan'] == db.loads(db.one('SELECT payload FROM tasks WHERE id=?', (source_id,))['payload'], {})['writing_plan']
     assert child['result']['retained_sections'] == 1
     assert not db.rows('SELECT * FROM revisions')
     revised = completed(child['id'])
@@ -163,10 +164,18 @@ def test_revision_revalidates_retained_sources_and_preserves_assets(manuscript):
     # A second round must also retain valid ancestors' artifacts and provenance.
     next_round = revision(e, child.json()['id'], revised)
     assert next_round.status_code == 200, next_round.text
+    # Completed generations may include independent semantic/format review
+    # calls. The security invariant is zero new transport after revocation,
+    # rather than a fixed total for all earlier generations.
+    before_calls=len(e['calls']);before_reviews=len(e['review_calls'])
+    next_id=next_round.json()['id']
     db.execute("UPDATE files SET egress='local_only' WHERE id=?", (file['id'],))
     assert tasks.run_one()
-    assert len(e['calls']) == 9
-    assert db.one('SELECT status FROM tasks WHERE id=?', (next_round.json()['id'],))['status'] == 'failed'
+    assert len(e['calls']) == before_calls
+    assert len(e['review_calls']) == before_reviews
+    assert not db.one("SELECT 1 FROM request_execution_events e JOIN request_intents i ON i.id=e.intent_id "
+                      "WHERE i.task_id=? AND e.event_type='send_started' LIMIT 1",(next_id,))
+    assert db.one('SELECT status FROM tasks WHERE id=?', (next_id,))['status'] == 'failed'
 
 
 def test_revision_retains_native_table_citations_and_original_source_provenance(manuscript, monkeypatch):

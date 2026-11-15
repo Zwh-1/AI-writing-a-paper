@@ -1,5 +1,5 @@
 from fastapi import APIRouter,Request
-from .. import db,security,tasks,documents,provider,summary_billing
+from .. import db,security,tasks,documents,provider,summary_billing,project_map
 from .common import owned,state,update_state,candidate,unblob,fail
 from . import repository,evidence,claims,contracts,profiles,coordinator,sentences,verification,adoption,evaluations,paper_review,revision,check_registry
 
@@ -93,6 +93,11 @@ def snapshot(pid,sid):return repository.get_snapshot(pid,sid)
 def source_content(pid,sid,path:str,line_start:int=1,line_end:int=150):return repository.read(pid,sid,path,line_start,line_end)
 @router.get('/snapshots/{sid}/search')
 def source_search(pid,sid,q:str):return repository.search(pid,sid,q)
+@router.get('/snapshots/{sid}/project-map')
+def project_map_view(pid,sid,q:str='',limit:int=120):
+    snapshot=owned('snapshot',sid,pid)
+    if snapshot['state']!='ready':fail('SNAPSHOT_UNSTABLE','代码快照尚未就绪，不能读取项目地图',409)
+    return project_map.snapshot_view(pid,sid,q,max(1,min(limit,500)))
 @router.get('/snapshots/{sid}/symbols')
 def source_symbols(pid,sid):owned('snapshot',sid,pid);return db.rows('SELECT * FROM code_units WHERE snapshot_id=? LIMIT 2000',(sid,))
 @router.get('/evidence')

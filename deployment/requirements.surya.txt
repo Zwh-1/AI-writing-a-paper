@@ -1,0 +1,5 @@
+surya-ocr==0.17.1
+transformers==4.57.6
+fastapi==0.151.0
+uvicorn==0.38.0
+python-multipart==0.0.20

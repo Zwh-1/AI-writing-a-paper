@@ -87,14 +87,14 @@ def assert_allowed(configuration, moment=None):
     if not state['allow_official_api']:
         code = CODE
         message = ('DeepSeek 官方 API 默认禁用，本次未发送请求。'
-                   '仅在“接口与设置”手动开启“允许使用 DeepSeek 官方 API”后才可调用；'
+                   '仅在“模型接口”手动开启“允许使用 DeepSeek 官方 API”后才可调用；'
                    '开启后仍受工作日高峰时段限制。')
         transport_type = 'OfficialAPIPolicy'
     else:
         code = PEAK_CODE
         resume = state['next_allowed_at'][11:16]
         message = ('北京时间工作日09:00–12:00、14:00–18:00默认禁止使用官方API；'
-                   f'本次未发送请求。可在{resume}后继续，或在“接口与设置”单独手动开启高峰时段使用。')
+                   f'本次未发送请求。可在{resume}后继续，或在“模型接口”单独手动开启高峰时段使用。')
         transport_type = 'OfficialAPIPeakHoursPolicy'
     error = provider.ProviderError(
         f'{code}：{message}{WARNING}',

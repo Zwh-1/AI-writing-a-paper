@@ -51,6 +51,11 @@ jobs:
           $env:PAPER_DATA_DIR=Join-Path $env:RUNNER_TEMP 'yantai-ci-tests'
           python -X utf8 runner.py test --junitxml=test-results/backend.xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test API client transport contracts
+        run: |
+          if ($PSVersionTable.PSVersion -le [version]'7.6.0' -or $PSVersionTable.PSEdition -ne 'Core') { throw 'Requires PowerShell > 7.6.0 Core' }
+          node --test tests/api-client.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build frontend and content identity
         run: |
           if ($PSVersionTable.PSVersion -le [version]'7.6.0' -or $PSVersionTable.PSEdition -ne 'Core') { throw 'Requires PowerShell > 7.6.0 Core' }

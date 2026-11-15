@@ -1073,6 +1073,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/core-research/rule-precedence",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/rule-precedence",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/core-research/rule-precedence",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/rule-precedence",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/capabilities",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/capabilities",
       "canonical": true,
@@ -1406,6 +1424,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/brief-generation/sources",
+      "legacy_path": "/api/v1/projects/{pid}/brief-generation/sources",
+      "canonical": true,
+      "domain": "brief-generation",
+      "owner": "app.project_brief",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/servers",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers",
       "canonical": true,
@@ -1585,6 +1612,33 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/visuals/actions/context",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/context",
+      "canonical": true,
+      "domain": "visuals",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/visuals/actions/prepare",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/prepare",
+      "canonical": true,
+      "domain": "visuals",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/core-research/readiness",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/readiness",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/events",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/events",
@@ -1753,6 +1807,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/visuals/actions/render",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/render",
+      "canonical": true,
+      "domain": "visuals",
+      "owner": "app.visual_actions",
       "transport": "json"
     },
     {
@@ -1936,12 +1999,57 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/visuals/actions/tasks",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/tasks",
+      "canonical": true,
+      "domain": "visuals",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/visuals/actions/apply",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/apply",
+      "canonical": true,
+      "domain": "visuals",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/core-research/prepare",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/prepare",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs",
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/skills/rule-summaries",
+      "legacy_path": "/api/v1/projects/{pid}/skills/rule-summaries",
+      "canonical": true,
+      "domain": "skills",
+      "owner": "app.skill_runtime",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/skills/rule-summaries",
+      "legacy_path": "/api/v1/projects/{pid}/skills/rule-summaries",
+      "canonical": true,
+      "domain": "skills",
+      "owner": "app.skill_runtime",
       "transport": "json"
     },
     {
@@ -2086,6 +2194,15 @@
       "canonical": true,
       "domain": "sync",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/core-research/matrix",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/matrix",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
       "transport": "json"
     },
     {
@@ -2810,6 +2927,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/brief-generation",
+      "legacy_path": "/api/v1/projects/{pid}/brief-generation",
+      "canonical": true,
+      "domain": "brief-generation",
+      "owner": "app.project_brief",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/products/preview",
       "legacy_path": "/api/v1/projects/{pid}/products/preview",
       "canonical": true,
@@ -3079,6 +3205,24 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/visual-actions/context",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/context",
+      "canonical": false,
+      "domain": "visual-actions",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/visual-actions/prepare",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/prepare",
+      "canonical": false,
+      "domain": "visual-actions",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/research/policy",
       "legacy_path": "/api/v1/projects/{pid}/research-policy",
@@ -3313,6 +3457,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/visual-actions/render",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/render",
+      "canonical": false,
+      "domain": "visual-actions",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/investigations",
       "legacy_path": "/api/v1/projects/{pid}/investigations",
@@ -3521,6 +3674,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{pid}/visual-actions/tasks",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/tasks",
+      "canonical": false,
+      "domain": "visual-actions",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/visual-actions/apply",
+      "legacy_path": "/api/v1/projects/{pid}/visual-actions/apply",
+      "canonical": false,
+      "domain": "visual-actions",
+      "owner": "app.visual_actions",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/research/runs",
       "legacy_path": "/api/v1/projects/{pid}/research-runs",
       "canonical": true,
@@ -3545,6 +3716,15 @@
       "domain": "skills",
       "owner": "app.skill_runtime",
       "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/skills/export",
+      "legacy_path": "/api/v1/projects/{pid}/skills/export",
+      "canonical": true,
+      "domain": "skills",
+      "owner": "app.skill_runtime",
+      "transport": "file"
     },
     {
       "method": "PUT",
@@ -3868,6 +4048,24 @@
       "canonical": true,
       "domain": "research-map",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/frontmatter",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/frontmatter",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
       "transport": "json"
     },
     {
@@ -6733,6 +6931,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/snapshots/{snapshot_id}/project-map",
+      "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/project-map",
+      "canonical": true,
+      "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/sections/{section_id}/resolve-stale",
       "legacy_path": "/api/v1/projects/{pid}/sections/{sid}/resolve-stale",
@@ -7409,6 +7616,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/parsing/results/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/studio/parse-results/{identity}",
+      "canonical": true,
+      "domain": "parsing",
+      "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/writing/sessions/{section_id}",
       "legacy_path": "/api/v1/projects/{pid}/writing-sessions/{sid}",
       "canonical": true,
@@ -7541,6 +7757,15 @@
       "domain": "sync",
       "owner": "app.advanced",
       "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/download",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/download",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "file"
     },
     {
       "method": "PUT",
@@ -7726,6 +7951,15 @@
       "method": "POST",
       "path": "/api/v2/projects/{pid}/studio/reader/{fid}/annotations",
       "legacy_path": "/api/v1/projects/{pid}/studio/reader/{fid}/annotations",
+      "canonical": false,
+      "domain": "studio",
+      "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/studio/parse-results/{identity}",
+      "legacy_path": "/api/v1/projects/{pid}/studio/parse-results/{identity}",
       "canonical": false,
       "domain": "studio",
       "owner": "app.research_api",
@@ -8125,6 +8359,24 @@
       "canonical": false,
       "domain": "paper-writing",
       "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "json"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
       "transport": "json"
     },
     {

@@ -11,12 +11,12 @@ from . import db,security
 
 FORMAT='paper-knowledge-bundle-v3'
 EXCLUDE={'settings','schema_migrations','backups','format_profiles','collaboration_users','collaboration_sessions','project_members','collaboration_presence','collaboration_events','sync_operations','sync_conflicts','sync_record_conflicts','knowledge_transfer_receipts','studio_oauth','mcp_auth_sessions','mcp_server_grants','mcp_server_requests','mcp_legacy_inputs'}
-SETTING_PREFIXES=('research_policy:','format:','template:','graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:','knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:','expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:')
+SETTING_PREFIXES=('rule_source_precedence:','research_policy:','format:','template:','graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:','knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:','expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:')
 MAX_RAW=2_000_000_000
 
 
 def project_setting(key,pid):
-    return any(key==prefix+pid for prefix in (*SETTING_PREFIXES,'memory_policy:','context_archives:')) or key.startswith('writing_retrieval_receipt:'+pid+':')
+    return any(key==prefix+pid for prefix in (*SETTING_PREFIXES,'memory_policy:','context_archives:','csv_reading:','frontmatter:')) or key.startswith('writing_retrieval_receipt:'+pid+':')
 MAX_ZIP=1_200_000_000
 
 def encode(value):
@@ -66,7 +66,53 @@ def collect(connection,pid):
                     batch=ids[start:start+400]
                     changed=add(name,connection.execute('SELECT * FROM "'+name+'" WHERE "'+fk['from']+'" IN ('+','.join('?' for _ in batch)+')',batch)) or changed
         if not changed:break
+    # Map content is content-addressed and shared across projects. Keep only IDs
+    # referenced by this project's captured snapshot files.
+    if 'project_map_files' in specs and 'project_map_contents' in specs:
+        snapshot_ids={row['snapshot_id'] for row in tables.get('project_map_snapshots',{}).values()}
+        map_files={key:row for key,row in tables['project_map_files'].items() if row['snapshot_id'] in snapshot_ids}
+        tables['project_map_files']=map_files
+        content_ids={row['content_id'] for row in map_files.values()}
+        ids=list(content_ids)
+        tables['project_map_contents']={}
+        for start in range(0,len(ids),400):
+            batch=ids[start:start+400]
+            add('project_map_contents',connection.execute(
+                'SELECT * FROM project_map_contents WHERE id IN ('+','.join('?' for _ in batch)+')',batch))
     return {name:list(rows.values()) for name,rows in tables.items() if rows},specs
+
+def import_map_contents(connection,rows):
+    """Import shared content by hash, retaining IDs only when they are free."""
+    mapping={}
+    for original in rows:
+        existing=connection.execute('SELECT id FROM project_map_contents WHERE sha256=?',(original['sha256'],)).fetchone()
+        if existing:
+            mapping[original['id']]=existing['id']
+            continue
+        row=dict(original)
+        if connection.execute('SELECT 1 FROM project_map_contents WHERE id=?',(row['id'],)).fetchone():
+            row.pop('id')
+        columns=list(row)
+        cursor=connection.execute('INSERT INTO project_map_contents('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[key] for key in columns))
+        mapping[original['id']]=cursor.lastrowid
+    return mapping
+
+
+def rebuild_map_index(connection,content_ids):
+    """Recreate omitted FTS rows from verified snapshot blobs after import."""
+    for identity in set(content_ids):
+        if connection.execute('SELECT rowid FROM project_map_fts WHERE rowid=?',(identity,)).fetchone():
+            continue
+        content=connection.execute('SELECT * FROM project_map_contents WHERE id=?',(identity,)).fetchone()
+        source=connection.execute('SELECT r.encoding FROM project_map_files f JOIN repository_snapshot_files r '
+            'ON r.snapshot_id=f.snapshot_id AND r.relative_path=f.relative_path WHERE f.content_id=? LIMIT 1',(identity,)).fetchone()
+        text=content['preview']
+        try:
+            text=security.safe_object(content['sha256']).read_bytes().decode(source['encoding'] if source else 'utf-8')
+        except (OSError,UnicodeError,LookupError):
+            pass
+        connection.execute('INSERT INTO project_map_fts(rowid,body) VALUES(?,?)',(identity,text))
+
 
 def hashes_in(value):
     if isinstance(value,str):
@@ -247,8 +293,11 @@ def restore(raw,body):
         with db.transaction() as target:
             target.execute('PRAGMA defer_foreign_keys=ON')
             if target.execute('SELECT id FROM projects WHERE id=?',(detail['project_id'],)).fetchone():raise HTTPException(409,'目标项目已存在，原项目保持完整')
+            content_mapping=import_map_contents(target,imported.get('project_map_contents',[]))
             for table,rows in imported.items():
+                if table=='project_map_contents':continue
                 for row in rows:
+                    if table=='project_map_files':row={**row,'content_id':content_mapping[row['content_id']]}
                     if table in ('audit','task_events','rule_decisions','request_execution_events','ai_runtime_events') and isinstance(row.get('id'),int):row={k:v for k,v in row.items() if k!='id'}
                     columns=list(row);verb='INSERT OR REPLACE' if table=='project_change_clock' else 'INSERT'
                     target.execute(verb+' INTO "'+table+'"('+','.join('"'+c+'"' for c in columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[c] for c in columns))
@@ -264,6 +313,7 @@ def restore(raw,body):
             from .parsers import tokens
             for r in imported.get('sources',[]):target.execute('INSERT INTO source_fts VALUES(?,?)',(r['id'],tokens(r['text'])))
             for r in imported.get('knowledge_units',[]):target.execute('INSERT INTO knowledge_unit_fts VALUES(?,?)',(r['id'],tokens(r['text'])))
+            rebuild_map_index(target,content_mapping.values())
             if target.execute('PRAGMA foreign_key_check').fetchone():raise ValueError('导入后的来源外键检查失败')
             target.execute('INSERT INTO knowledge_transfer_receipts VALUES(?,?,?,?,?,?,?)',(db.uid(),detail['project_id'],pid,digest,db.dumps(detail.get('mapping',{})),db.dumps(detail),db.now()))
             db.audit(detail['project_id'],'complete_knowledge_imported',{'source_project_id':pid,'package_sha256':digest,'mode':mode})

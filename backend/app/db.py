@@ -60,8 +60,30 @@ PRAGMA user_version=2;
 _ACTIVE=contextvars.ContextVar("paper_transaction",default=None)
 _READ_SESSION=contextvars.ContextVar('paper_read_session',default=None)
 
+class _Connection(sqlite3.Connection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.owner = threading.current_thread()
+        self.database = DB_PATH
+
+
+def active_transaction():
+    """A copied context must never lend its parent's transaction to a worker."""
+    active = _ACTIVE.get()
+    if active is not None and (active.owner is not threading.current_thread() or active.database != DB_PATH):
+        raise RuntimeError('SQLite transaction cannot cross threads or databases; finish the parent transaction before dispatch')
+    return active
+
+
+def _read_connection():
+    session = _READ_SESSION.get()
+    if session is not None and session[0] == DB_PATH and session[1].owner is threading.current_thread():
+        return session[1]
+    return None
+
+
 def connect():
-    c = sqlite3.connect(DB_PATH, timeout=20)
+    c = sqlite3.connect(DB_PATH, timeout=20, factory=_Connection)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
     c.execute('PRAGMA busy_timeout=20000')
@@ -74,8 +96,7 @@ def read_session():
     SELECTs remain autocommit. Lazy index writes use their own transaction and
     subsequent reads see the commit. This is not a long-lived data snapshot.
     """
-    existing=_READ_SESSION.get()
-    if _ACTIVE.get() is not None or existing is not None and existing[0]==DB_PATH:
+    if active_transaction() is not None or _read_connection() is not None:
         yield
         return
     connection=connect();token=_READ_SESSION.set((DB_PATH,connection))
@@ -86,7 +107,7 @@ def read_session():
 
 @contextmanager
 def transaction():
-    existing=_ACTIVE.get()
+    existing=active_transaction()
     if existing is not None:
         yield existing
         return
@@ -150,10 +171,10 @@ def _init_schema():
         c.executescript((Path(__file__).parents[1]/'migrations/011_reference_knowledge.sql').read_text(encoding='utf-8'))
 
 def rows(sql,args=()):
-    active=_ACTIVE.get()
+    active=active_transaction()
     if active is not None:return [dict(r) for r in active.execute(sql,args).fetchall()]
-    session=_READ_SESSION.get()
-    if session is not None and session[0]==DB_PATH:return [dict(r) for r in session[1].execute(sql,args).fetchall()]
+    session=_read_connection()
+    if session is not None:return [dict(r) for r in session.execute(sql,args).fetchall()]
     c=connect()
     try:return [dict(r) for r in c.execute(sql,args).fetchall()]
     finally:c.close()
@@ -162,7 +183,7 @@ def one(sql,args=()):
     result=rows(sql,args); return result[0] if result else None
 
 def execute(sql,args=()):
-    active=_ACTIVE.get()
+    active=active_transaction()
     if active is not None:
         active.execute(sql,args);return
     c=connect()

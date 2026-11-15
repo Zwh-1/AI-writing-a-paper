@@ -30,6 +30,8 @@ import RulesOverview from "./RulesOverview";
 import RuleAutomationPanel from "./RuleAutomationPanel";
 import RuleSourceDialog from "./RuleSourceDialog";
 import RuleRebuildPanel from "./RuleRebuildPanel";
+import RuleWritingGuidePanel from "./RuleWritingGuidePanel";
+import { RulePrecedence } from '../research/CoreResearch';
 import "../rulesWorkspace.css";
 import {
   SourceWorkspaceNavigation,
@@ -295,6 +297,7 @@ function Workspace(p: Props) {
           role="tabpanel"
           aria-labelledby="rules-tab-issues"
         >
+          <RulePrecedence pid={p.pid} tick={p.tick} onSaved={c.load} />
           {c.data && (
             <RuleIssues
               pid={p.pid}
@@ -340,6 +343,7 @@ function Workspace(p: Props) {
               }
             />
           )}
+          <RuleWritingGuidePanel pid={p.pid} />
           <RuleExecutionPanel pid={p.pid} tick={p.tick} act={p.act} />
         </section>
       )}

@@ -4,6 +4,7 @@ import AIAutopilot from "../AIAutopilot";
 import AutomaticRuleReview from "../AutomaticRuleReview";
 import { AIRuleExtraction } from "../Completion";
 import { send } from "../client";
+import AdvancedParsing from '../materials/AdvancedParsing';
 import type { Row, WorkspaceAction } from "../workspace/types";
 
 type Props = {
@@ -22,6 +23,7 @@ export default function RuleAutomationPanel(p: Props) {
   const [advanced, setAdvanced] = useState(false);
   return (
     <>
+      <AdvancedParsing pid={p.pid} tick={p.tick} role="rules" onAdopted={p.refresh} />
       <AIAutopilot
         pid={p.pid}
         tick={p.tick}

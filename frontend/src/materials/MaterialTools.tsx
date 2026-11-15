@@ -5,6 +5,7 @@ import {
 } from "../MaterialSummary";
 import { MaterialAutomation, RetrievalEvaluation } from "../Completion";
 import type { WorkspaceAction } from "../workspace/types";
+import AdvancedParsing from './AdvancedParsing';
 
 export function MaterialSummaryTools({
   pid,
@@ -58,6 +59,7 @@ export function MaterialAdvancedTools({
         </div>
       </div>
       <MaterialAutomation pid={pid} tick={tick} act={act} />
+      <AdvancedParsing pid={pid} tick={tick} />
       <RetrievalEvaluation pid={pid} tick={tick} act={act} />
     </div>
   );

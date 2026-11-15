@@ -66,6 +66,14 @@ def discover():
             if _linked(resource):raise ValueError('技能资源不允许符号链接或目录联接')
             if resource==path or resource.is_dir():continue
             if resource.is_symlink() or not resource.resolve().is_relative_to(path.parent.resolve()):raise ValueError('技能资源越界')
+            if resource.relative_to(path.parent).as_posix()=='agents/openai.yaml':
+                data=resource.read_bytes()
+                if len(data)>8000:raise ValueError('技能界面元数据过长')
+                import yaml
+                document=yaml.safe_load(data.decode('utf-8'))
+                interface=document.get('interface',{}) if isinstance(document,dict) else None
+                if not isinstance(interface,dict) or not isinstance(interface.get('display_name'),str):raise ValueError('技能界面元数据无效')
+                continue
             if resource.suffix not in ('.md','.txt','.json'):raise ValueError('技能仅加载已注册的文字资源')
             data=resource.read_bytes()
             if len(data)>48000:raise ValueError('技能资源过长')
@@ -110,7 +118,8 @@ def validate_policy(value,catalogue):
 
 def snapshot(pid):
     from .mcp_integration.domain_adoption import skills as mcp_skills
-    catalogue=[*discover(),*mcp_skills(pid)];settings=policy(pid)
+    from .project_skill_bundles import catalogue as project_skills
+    catalogue=[*discover(),*mcp_skills(pid),*project_skills(pid)];settings=policy(pid)
     validate_policy(settings,catalogue)
     from .academic_standards import profile
     selected=profile(pid)
@@ -129,6 +138,8 @@ def load(snapshot,identity,resource=None):
         raise HTTPException(422,'技能标识或资源路径无效')
     entry=next((x for x in snapshot['catalogue'] if x['id']==identity),None)
     if not entry:raise HTTPException(404,'技能不在本任务冻结目录内')
+    from .project_skill_bundles import validate_access,resource_index
+    validate_access(entry)
     if resource:
         name=PurePosixPath(resource)
         if name.is_absolute() or '..' in name.parts or '\\' in resource:raise HTTPException(403,'技能资源路径越界')
@@ -137,7 +148,7 @@ def load(snapshot,identity,resource=None):
         text=_read(item['blob'],item['hash']);content_hash=item['hash']
     else:text=_read(entry['instructions_blob'],entry['instructions_hash']);content_hash=entry['instructions_hash']
     return {'skill_id':identity,'version':entry['version'],'resource':resource,'text':text,'content_hash':content_hash,
-            'allowed_tools':entry['allowed_tools'],'resources':[{'path':r['path'],'hash':r['hash']} for r in entry['resources']],
+            'allowed_tools':entry['allowed_tools'],'resources':resource_index(entry,text),
             'kind':'workflow_guidance','evidence':False,'standards':entry.get('standards',[]),
             'project_standards':entry.get('project_standards'),'contracts':entry.get('contracts',[]),
             'validators':entry.get('validators',{})}
@@ -229,10 +240,52 @@ def get_skills(pid):
 @router.put('/projects/{pid}/skills/policy')
 def put_policy(pid,body:dict):
     from .mcp_integration.domain_adoption import skills as mcp_skills
-    settings={**policy(pid),**body};catalogue=[*discover(),*mcp_skills(pid)]
+    from .project_skill_bundles import catalogue as project_skills
+    settings={**policy(pid),**body};catalogue=[*discover(),*mcp_skills(pid),*project_skills(pid)]
     validate_policy(settings,catalogue)
     db.set_setting('skills:'+pid,settings);db.audit(pid,'skill_policy_saved',settings)
     return get_skills(pid)
+
+
+@router.get('/projects/{pid}/skills/rule-summaries')
+def get_rule_summaries(pid):
+    from .rule_skill_summaries import status as summary_status
+    return summary_status(pid)
+
+
+@router.post('/projects/{pid}/skills/rule-summaries')
+def create_rule_summaries(pid):
+    from .rule_skill_summaries import enqueue
+    return enqueue(pid)
+
+
+@router.get('/projects/{pid}/skills/export')
+def export_project_skills(pid):
+    import shutil
+    import tempfile
+    import zipfile
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+    security.require_project(pid)
+    from . import project_skill_bundles, rule_skill_summaries
+    if not rule_skill_summaries.status(pid)['summary_current']:
+        raise HTTPException(409,'当前规则包没有可用的AI写作指南，请先生成或更新指南')
+    temporary=Path(tempfile.mkdtemp(prefix='project-thesis-skills-'))
+    root=temporary/'skills';archive=temporary/'project-thesis-skills.zip'
+    try:
+        project_skill_bundles.export(pid,root,require_rule_summary=True)
+        with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as package:
+            for path in sorted(root.rglob('*')):
+                if path.is_file():package.write(path,path.relative_to(root).as_posix())
+    except ValueError as error:
+        shutil.rmtree(temporary,ignore_errors=True)
+        if '当前规则包没有可用的AI写作指南' in str(error):raise HTTPException(409,str(error)) from error
+        raise HTTPException(422,str(error)) from error
+    except Exception:
+        shutil.rmtree(temporary,ignore_errors=True)
+        raise
+    return FileResponse(archive,media_type='application/zip',filename='project-thesis-skills.zip',
+                        background=BackgroundTask(shutil.rmtree,temporary,ignore_errors=True))
 
 
 @router.get('/projects/{pid}/skills/{identity}')

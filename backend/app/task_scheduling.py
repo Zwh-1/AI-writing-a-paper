@@ -7,7 +7,7 @@ from .ai_contracts import digest,canonical
 
 _UNIT=ContextVar('work_unit',default=None)
 _BURST=0
-INTERACTIVE=frozenset({'assistant','assistant_chat','write','agent_step','provider_probe','provider_image_probe','mcp_call'})
+INTERACTIVE=frozenset({'project_brief','assistant','assistant_chat','write','agent_step','provider_probe','provider_image_probe','mcp_call','visual'})
 
 
 class WorkUnitYield(Exception):

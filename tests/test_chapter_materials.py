@@ -137,6 +137,18 @@ def test_actual_schema_page_component_and_call_point_become_source_bound_plans(s
     assert materials['coverage']['complete_project_structure'] is False
 
 
+def test_requirements_chapter_gets_entry_module_and_route_visuals(structured_project):
+    materials,_=collect(structured_project,'requirements')
+    plans=materials['visual_plans']
+    assert {'requirements','frontend','api'}<={plan['group'] for plan in plans}
+    graph=next(plan['spec'] for plan in plans if plan['group']=='frontend')
+    assert graph['kind']=='structure'
+    assert [node['label'] for node in graph['nodes']]==['凭证申请','CredentialView']
+    assert all('credentialApi.apply' not in node['label'] for node in graph['nodes'])
+    routes=next(plan['spec'] for plan in plans if plan['group']=='api')
+    assert routes['kind']=='three_line_table' and routes['rows']
+
+
 def test_named_id_columns_do_not_create_foreign_keys_or_er_edges(structured_project):
     materials,_=collect(structured_project)
     credentials=next(row for row in materials['database_tables'] if row['name']=='credentials')
@@ -231,6 +243,8 @@ def test_existing_explanation_plan_compiles_in_agent_path(structured_project):
     row={'local_id':'p1','text':text,'visual_plan_ids':[plan['id']],
          'project_material_ids':plan['material_ids'],'evidence_ids':plan['evidence_ids']}
     task=tasks.enqueue(e['pid'],'write',{'section_id':e['sid']})
+    db.execute("UPDATE tasks SET status='running' WHERE id=?",(task['id'],))
+    task=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
     context={'section':security.require_section(e['sid']),'chapter_materials':materials,
              'evidence':[evidence.for_model(item) for item in items]}
     doc,draft=drafting.document({'paragraphs':[row]},references=[],evidence_ids=[item['id'] for item in items],

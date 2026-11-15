@@ -1,3 +1,4 @@
+import { FriendlyData } from './SettingsFields';
 import { useState } from "react";
 import { api, send } from "../api/client";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
@@ -39,7 +40,7 @@ export default function ResearchSync({ pid }: { pid: string }) {
         >
           导出研究记录
         </button>
-        <label className="btn">
+        <label className="btn upload-label">
           导入研究记录
           <input
             type="file"
@@ -73,24 +74,12 @@ export default function ResearchSync({ pid }: { pid: string }) {
         <article className="studio-card" key={row.id}>
           <h3>{row.local.kind} 的编辑冲突</h3>
           <div className="studio-two-col">
-            <pre>
-              {JSON.stringify(
-                typeof row.local.data === "string"
+            <div><h4>本地记录</h4><FriendlyData value={typeof row.local.data === "string"
                   ? JSON.parse(row.local.data)
-                  : row.local.data,
-                null,
-                2,
-              )}
-            </pre>
-            <pre>
-              {JSON.stringify(
-                typeof row.remote.data === "string"
+                  : row.local.data} /></div>
+            <div><h4>远端记录</h4><FriendlyData value={typeof row.remote.data === "string"
                   ? JSON.parse(row.remote.data)
-                  : row.remote.data,
-                null,
-                2,
-              )}
-            </pre>
+                  : row.remote.data} /></div>
           </div>
           {[
             ["local", "保留本地"],

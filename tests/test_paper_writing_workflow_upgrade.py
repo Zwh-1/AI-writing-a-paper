@@ -98,7 +98,7 @@ def adopt(env, tid, output, **extra):
 #     with hard blockers blocks adoption; a stale review after an edit fails.
 # --------------------------------------------------------------------------
 
-def test_whole_paper_candidate_records_semantic_review(manuscript):
+def test_whole_paper_candidate_records_semantic_review(manuscript, record_property):
     """P0: the candidate carries a whole-paper review attempt record."""
     e = manuscript
     tid, result = finish(e)
@@ -110,6 +110,87 @@ def test_whole_paper_candidate_records_semantic_review(manuscript):
     # A completed or explicitly-failed review both carry the schema; the P0
     # gate reads the status in accept().
     assert review['status'] in ('completed', 'failed', 'skipped')
+    assert set(result['section_timings']) == {section['id'] for section in e['sections']}
+    assert all(row['elapsed_seconds'] >= 0 and row['request_count'] >= 0
+               for row in result['section_timings'].values())
+    workflow_timings=result.get('workflow_timings')
+    assert workflow_timings['schema']=='paper_workflow_timings.v1'
+    assert set(workflow_timings['steps'])==set(paper.WORKFLOW_TIMING_STEPS)
+    assert all(entry['calls']>=0 and entry['failures']>=0
+               and entry['total_seconds']>=0 and entry['max_seconds']>=0
+               for entry in workflow_timings['steps'].values())
+    record_property('workflow_timings',db.dumps(workflow_timings))
+
+
+def test_first_chapter_checkpoint_includes_workflow_initialization(manuscript,monkeypatch):
+    e=manuscript
+    checkpoints=[]
+    original=paper.checkpoint
+
+    def record_checkpoint(task_id,output):
+        checkpoints.append(deepcopy(output))
+        return original(task_id,output)
+
+    monkeypatch.setattr(paper,'checkpoint',record_checkpoint)
+    tid,result=finish(e)
+    payload=db.loads(db.one('SELECT payload FROM tasks WHERE id=?',(tid,))['payload'],{})
+    first_section_checkpoints=[saved for saved in checkpoints
+        if saved.get('total_sections')==len(payload['generation_order']) and not saved.get('paper_sections')]
+    preparing=[saved for saved in first_section_checkpoints
+        if saved.get('preparation',{}).get('status')=='preparing']
+    ready=[saved for saved in first_section_checkpoints
+        if saved.get('preparation',{}).get('status')=='ready']
+
+    assert len(preparing)==1 and len(ready)==1, [
+        {'in_progress_section_id': saved.get('in_progress_section_id'),
+         'preparation_status': saved.get('preparation', {}).get('status'),
+         'total_sections': saved.get('total_sections'),
+         'paper_section_count': len(saved.get('paper_sections', []))}
+        for saved in first_section_checkpoints]
+    first=preparing[0]
+    assert first['in_progress_section_id']==payload['generation_order'][0]
+    assert first['schema']==paper.VERSION
+    assert first['completed_run_ids']==[]
+    assert first['complete'] is False
+    assert ready[0]['in_progress_section_id']==payload['generation_order'][0]
+    assert ready[0]['preparation']['input_fingerprint']
+    assert len(result['paper_sections'])==len(payload['generation_order'])
+
+
+def test_failed_workflow_timings_are_attempt_fenced(manuscript):
+    task=tasks.enqueue(manuscript['pid'],paper.KIND,{})
+    attempt=4
+    db.execute("UPDATE tasks SET status='running',attempt=?,result=? WHERE id=?",
+               (attempt,db.dumps({'retained':'checkpoint'}),task['id']))
+    failed_task={**task,'attempt':attempt}
+    timing_state={'task_id':task['id'],'steps':paper._workflow_timing_steps({}),'output':None}
+    timing_state['steps']['input_validation'].update(calls=1,failures=1,total_seconds=.25,max_seconds=.25)
+    paper._persist_failed_workflow_timings(failed_task,timing_state)
+    live=db.one('SELECT status,attempt,result FROM tasks WHERE id=?',(task['id'],))
+    saved=db.loads(live['result'],{})
+    assert live['status']=='running' and live['attempt']==attempt
+    assert saved['retained']=='checkpoint'
+    assert saved['workflow_timings']['steps']['input_validation']['failures']==1
+
+    db.execute("UPDATE tasks SET status='queued',attempt=?,result=? WHERE id=?",
+               (attempt+1,db.dumps({'recovery':'preserved'}),task['id']))
+    paper._persist_failed_workflow_timings(failed_task,timing_state)
+    live=db.one('SELECT status,attempt,result FROM tasks WHERE id=?',(task['id'],))
+    assert live['status']=='queued' and live['attempt']==attempt+1
+    assert db.loads(live['result'],{})=={'recovery':'preserved'}
+
+
+def test_whole_paper_freezes_and_reuses_writing_plan(manuscript, monkeypatch):
+    e = manuscript
+    response = launch(e)
+    assert response.status_code == 200, response.text
+    task = db.one('SELECT * FROM tasks WHERE id=?', (response.json()['id'],))
+    payload = db.loads(task['payload'], {})
+    assert payload['writing_plan']
+    monkeypatch.setattr(paper, 'writing_plan', lambda *args, **kwargs: pytest.fail(
+        '整篇候选上下文应复用创建任务时冻结的章节计划'))
+    context = paper.candidate_context(task, e['sections'][0]['id'])
+    assert context['paper_plan'] == payload['writing_plan']
 
 
 def test_completed_review_with_hard_blocker_blocks_adoption(manuscript, monkeypatch):

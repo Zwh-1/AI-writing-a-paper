@@ -63,6 +63,18 @@ def preview(pid, call_id, kind, item_index=0):
             fail('RESULT_INVALID', '资料或资产导入须有已归档内容哈希与名称')
         hashes = {item.get('blob_sha256') for item in result.get('content', [])}
         if data['blob_sha256'] not in hashes: fail('RESULT_INVALID', '不能导入本次返回内容之外的对象')
+        if kind == 'asset':
+            raw = security.safe_object(data['blob_sha256']).read_bytes()
+            mime = str(data.get('mime_type') or '').split(';',1)[0].strip().lower()
+            name = str(data.get('name') or '').lower()
+            head = raw[:4096].lstrip(b'\xef\xbb\xbf\x00\t\r\n ')
+            if mime == 'image/svg+xml' or name.endswith('.svg') or b'<svg' in head[:2048].lower():
+                fail('UNSUPPORTED_ASSET_FORMAT', '当前不支持将外部SVG作为图片采用；请先转换为PNG或JPEG后重新预览', 415)
+            if result.get('business_id') == 'M30':
+                from ..image_generation import _decode
+                import base64
+                try: _decode({'data':[{'b64_json':base64.b64encode(raw).decode('ascii')}]})
+                except (ValueError, OSError) as error: fail('INVALID_IMAGE_ASSET', '外部图片无法安全解码：'+str(error)[:160], 415)
     return {'preview_id': digest([call_id, call['result_id'], result.get('final_job_receipt'), kind, item_index]), 'call_id': call_id, 'result_id': call['result_id'], 'kind': kind, 'item_index': item_index,
             'classification': 'demonstration_only' if result.get('demo') else 'external_unverified', 'source_refs': result.get('source_refs', []), 'adopts_manuscript': False,
             **({'candidate': candidate} if candidate is not None else {})}
@@ -100,6 +112,10 @@ def import_result(pid, body):
             from ..parsers import register_file
             row, _ = register_file(pid, data['name'], security.safe_object(data['blob_sha256']).read_bytes(), 'research')
             objects.append(resource_refs.make(pid, 'file', row['id']))
+        elif body['kind'] == 'asset' and result.get('business_id') == 'M30':
+            from ..visual_generation import external_image
+            asset = external_image(pid, data, provenance, result.get('source_refs', []))
+            objects.append(resource_refs.make(pid, 'asset', asset['id']))
         elif body['kind'] == 'asset':
             from ..asset_service import snapshot
             identity = db.uid()

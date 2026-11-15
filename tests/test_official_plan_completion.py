@@ -63,8 +63,8 @@ def test_reading_phase_is_bounded_and_budgeted_before_draft(client,monkeypatch):
     monkeypatch.setattr(writing_flow,'_stage_budget',lambda *a:{'input_upper_bound':100,'reserved_output':100,'context_limit':10000})
     state={'context':context,'manifest':manifest,'system':'写作','format_repair_input_reserve':100}
     result=chapter_reading.prepare(task,security.require_section(b),state)
-    assert calls==[0,1] and result['context']['chapter_readings'][0]['text']=='完整原文。'*30
-    assert len(result['manifest']['chapter_reading_trace'])==2
+    assert calls==[0] and result['context']['chapter_readings'][0]['text']=='完整原文。'*30
+    assert len(result['manifest']['chapter_reading_trace'])==1
     context,manifest,_=collect(pid,b,mode='hierarchical_v1');calls.clear()
     monkeypatch.setattr(writing_flow,'_stage_budget',lambda *a:{'input_upper_bound':10000,'reserved_output':100,'context_limit':10000})
     with pytest.raises(HTTPException) as error:chapter_reading.prepare(task,security.require_section(b),{**state,'context':context,'manifest':manifest})
@@ -198,7 +198,8 @@ def test_experiment_freezes_both_modes_and_enforces_shared_budget(client,monkeyp
 def test_human_assessment_is_version_bound_and_unknown_is_not_zero(client):
     from app.ai_runtime.context_experiments import assess,assessment
     from app.ai_request_cache import digest
-    pid=project(client);task=tasks.enqueue(pid,'write',{'section_id':'fixture'})
+    pid=project(client);sid=chapter(client,pid,'评价范围','已有正文。')
+    task=tasks.enqueue(pid,'write',{'section_id':sid})
     result={'text':'待人工评价的正文。'}
     db.execute("UPDATE tasks SET status='succeeded',result=? WHERE id=?",(db.dumps(result),task['id']))
     body={'task_id':task['id'],'result_hash':digest(result),'assessor':'本地测试评价者','supported_citations':0,
@@ -271,8 +272,9 @@ def test_real_pipeline_pair_reads_frozen_chapter_and_compares_extra_calls(writin
     e=writing_project;pid=e['pid'];other=chapter(e['client'],pid,'另章','本章样本数为120人，保持原范围。')
     read_calls=[]
     def transport(system,user,images=None):
-        if 'chapter_read_requests' in system:
-            context=db.loads(user);read_calls.append(context)
+        context=db.loads(user)
+        if context.get('operation')=='plan_chapter_reading':
+            read_calls.append(context)
             return response({'chapter_read_requests':[] if context.get('chapter_readings') else [
                 {'section_id':other,'revision_id':security.require_section(other)['current_revision_id'],'reason':'核对跨章范围'}]})
         return e['transport'](system,user,images)
@@ -286,7 +288,7 @@ def test_real_pipeline_pair_reads_frozen_chapter_and_compares_extra_calls(writin
     draft=next(p for _,p in e['sent'] if p.get('chapter_readings') and p.get('operation')=='generate')
     assert draft['chapter_readings'][0]['text']=='本章样本数为120人，保持原范围。'
     assert not draft['paper_context']['full_manuscript_provided'] and not draft['paper_context']['complete']
-    assert len(read_calls)==2
+    assert len(read_calls)==1
     actions={r['action_id'] for r in db.rows('SELECT action_id FROM ai_node_receipts WHERE task_id=?',(stored[1]['id'],))}
     assert {'retrieve_and_read_materials','chapter_reading','draft','source_and_numeric_checks'}<=actions
     from app.ai_runtime import evaluation

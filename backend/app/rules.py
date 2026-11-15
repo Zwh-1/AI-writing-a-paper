@@ -6,7 +6,11 @@ def extract(pid):
     added=0;superseded=db.setting('document_observation_supersessions',{})
     for p in db.rows("SELECT p.* FROM pages p JOIN files f ON f.id=p.file_id WHERE f.project_id=? AND f.role='rules' AND f.active=1 AND p.review_state!='not_applicable'",(pid,)):
         page_sources=db.rows('SELECT * FROM sources WHERE page_id=?',(p['id'],))
+        from .content_view import current_rule_sources
+        page_sources=current_rule_sources(pid,page_sources)
         active_sources=[s for s in page_sources if s['id'] not in superseded and s['method']!='document_rule_context']
+        layout=[s for s in active_sources if s['method']=='advanced_layout']
+        if layout:p={**p,'text':'\n\n'.join(s['text'] for s in layout)}
         src=active_sources[0] if active_sources else None
         if not src: continue
         from .rule_text_integrity import units
@@ -40,7 +44,9 @@ def conflicts(pid,mandatory_only=False):
     groups={}
     where=" AND state IN ('confirmed','machine_verified') AND modality='mandatory'" if mandatory_only else " AND state NOT IN ('rejected','reference_only') AND modality NOT IN ('example','counterexample')"
     from .rule_generations import visible
-    for r in visible(pid,db.rows("SELECT r.*,rc.expression AS condition_expression FROM rules r LEFT JOIN rule_conditions rc ON rc.rule_id=r.id WHERE r.project_id=? AND r.rule_key!=''"+where,(pid,))):
+    from .rule_precedence import resolve,incompatible
+    selected,_=resolve(pid,visible(pid,db.rows("SELECT r.*,rc.expression AS condition_expression FROM rules r LEFT JOIN rule_conditions rc ON rc.rule_id=r.id WHERE r.project_id=? AND r.rule_key!=''"+where,(pid,))))
+    for r in selected:
         r['conditions']=db.loads(r.pop('condition_expression'),{})
         groups.setdefault((r['rule_key'],r['scope']),[]).append(r)
     result=[]
@@ -50,16 +56,7 @@ def conflicts(pid,mandatory_only=False):
         involved={}
         for i,a in enumerate(items):
             for b in items[i+1:]:
-                if db.loads(a['value'])==db.loads(b['value']):continue
-                if not set(db.loads(a['operations'],[])) & set(db.loads(b['operations'],[])):continue
-                # Clearly disjoint equality conditions apply to different contexts.
-                ca,cb=a['conditions'],b['conditions']
-                if ca.get('op')==cb.get('op')=='eq' and ca.get('field')==cb.get('field') and ca.get('value')!=cb.get('value'):continue
-                if a['checker'] in ('word_min','word_max','word_range') and b['checker'] in ('word_min','word_max','word_range'):
-                    def interval(r):
-                        v=db.loads(r['value']);return (v['min'],v['max']) if r['checker']=='word_range' else (v,float('inf')) if r['checker']=='word_min' else (0,v)
-                    lo,hi=interval(a);other_lo,other_hi=interval(b)
-                    if max(lo,other_lo)<=min(hi,other_hi):continue
+                if not incompatible(a,b):continue
                 involved[a['id']]=a;involved[b['id']]=b
         if involved:result.append({'key':key,'scope':scope,'rules':list(involved.values())})
     return result
@@ -73,6 +70,8 @@ def publish(pid):
     version=db.one('SELECT COALESCE(MAX(version),0)+1 AS n FROM rule_packages WHERE project_id=?',(pid,))['n'];rid=db.uid()
     for row in rr:
         condition=db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(row['id'],));row['conditions']=db.loads(condition['expression'],{}) if condition else {}
+    from .rule_precedence import resolve
+    rr,resolutions=resolve(pid,rr)
     manifest=db.rows("SELECT id,sha256,egress FROM files WHERE project_id=? AND role='rules' AND active=1",(pid,))
     with db.transaction() as c:
         c.execute('INSERT INTO rule_packages VALUES(?,?,?,?,?,?)',(rid,pid,version,db.dumps(rr),db.dumps(manifest),db.now()))

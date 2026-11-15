@@ -81,6 +81,10 @@ if ($taskReady -and (Test-Path -LiteralPath $taskProcessState)) {
     }
 }
 if (-not $taskReady) { throw 'Server did not become ready. Inspect .runtime/server.error.log.' }
+if (Test-Path -LiteralPath (Join-Path $taskRuntime 'surya-venv\Scripts\python.exe')) {
+    try { & (Join-Path $taskRoot '启动Surya解析.ps1') }
+    catch { Write-Warning ('本地 Surya 未就绪：'+$_.Exception.Message) }
+}
 $taskSession=Get-Content -LiteralPath (Join-Path $taskRuntime ("session-"+$Port+".json")) -Raw | ConvertFrom-Json
 $taskUrl="http://127.0.0.1:$Port/#token=$([uri]::EscapeDataString($taskSession.bootstrap_token))"
 Write-Output "Paper Workbench is ready: $taskUrl"

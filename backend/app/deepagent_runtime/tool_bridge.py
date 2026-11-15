@@ -57,6 +57,15 @@ class WritingAdapter:
         # context again defeats isolated specialist contexts and overfills 32K models.
         source=payload.get('context') or payload
         self.payload={k:deepcopy(source[k]) for k in ('project','thesis_core','section','contract','task_spec','rules','terminology','project_memory','skill_catalogue','requests','candidate_hash','repair_iteration') if k in source}
+        # The host freezes chapter-specific questions before research starts.
+        # Summaries/cards remain navigation; experts must read the originals.
+        required=source.get('required_questions') or payload.get('required_questions')
+        if not required and source.get('section'):
+            from ..research_cards import chapter_questions
+            required=chapter_questions(source['section'])
+            question=payload.get('query') or source.get('query') or source.get('contract',{}).get('goal')
+            if question:required=[{'id':'research:task','question':str(question)},*required]
+        if required:self.payload['required_questions']=[{'id':q['id'],'question':q['question']} for q in required]
         from ..ai_runtime.policy import frozen
         skills=frozen(task).get('skills')
         if skills and skills['policy']['enabled']:self.payload['skill_catalogue']=[{k:s[k] for k in ('id','description','version')} for s in skills['catalogue']]

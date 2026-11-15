@@ -36,10 +36,13 @@ def enqueue(pid,kind,payload,key=None):
         if kind=='rules_ai':
             active=c.execute("SELECT * FROM tasks WHERE project_id=? AND kind=? AND input_hash=? AND status IN ('queued','running') ORDER BY created_at LIMIT 1",(pid,kind,digest)).fetchone()
             if active:return dict(active)
+        if kind=='rule_skill_summary' and payload.get('package_id') and payload.get('input_hash'):
+            active=c.execute("SELECT * FROM tasks WHERE project_id=? AND kind=? AND json_extract(payload,'$.package_id')=? AND json_extract(payload,'$.input_hash')=? AND status IN ('queued','running') ORDER BY created_at LIMIT 1",(pid,kind,payload['package_id'],payload['input_hash'])).fetchone()
+            if active:return dict(active)
         if kind=='parse' and payload.get('file_id'):
             pending=c.execute("SELECT * FROM tasks WHERE project_id=? AND kind='parse' AND json_extract(payload,'$.file_id')=? AND status IN ('queued','running') LIMIT 1",(pid,payload['file_id'])).fetchone()
             if pending:return dict(pending)
-        if kind in ('parse','extract_rules','rules_ai','ocr_local','ocr_local_batch','material_summary','evidence_knowledge_build','studio','export'):
+        if kind in ('project_brief','parse','extract_rules','rules_ai','ocr_local','ocr_local_batch','material_summary','evidence_knowledge_build','studio','export'):
             pending=c.execute("SELECT * FROM tasks WHERE project_id=? AND kind=? AND payload=? AND status IN ('queued','running') ORDER BY created_at LIMIT 1",(pid,kind,db.dumps(payload))).fetchone()
             if pending:return dict(pending)
         if key:
@@ -99,11 +102,28 @@ def writing_preflight(pid,payload):
         pass
     return p,s
 
+def _assert_paper_preparation_deadline(task):
+    if task.get('kind')=='write_paper':
+        from .paper_writing import assert_preparation_deadline
+        assert_preparation_deadline(task)
+
+
+def _paper_preparation_timeout_scope(task):
+    if task.get('kind')!='write_paper':return nullcontext()
+    from .paper_writing import preparation_timeout_cap
+    timeout=preparation_timeout_cap(task)
+    return provider.timeout_cap(timeout) if timeout is not None else nullcontext()
+
+
 def model_call(task,system,user,manifest,images=None):
-    from .investigations import frozen as investigation_input, validate as validate_investigation
-    validate_investigation(task.get('project_id'),investigation_input(task))
-    from .ai_runtime.gateway import invoke
-    return invoke(task,system,user,manifest,images,_routed_model_call)
+    try:
+        with _paper_preparation_timeout_scope(task):
+            from .investigations import frozen as investigation_input, validate as validate_investigation
+            validate_investigation(task.get('project_id'),investigation_input(task))
+            from .ai_runtime.gateway import invoke
+            return invoke(task,system,user,manifest,images,_routed_model_call)
+    finally:
+        _assert_paper_preparation_deadline(task)
 
 def _routed_model_call(task,system,user,manifest,images=None):
     from .model_routing import call
@@ -132,6 +152,9 @@ def _model_call(task,system,user,manifest,images=None):
 
 @db.read_session()
 def _validate_model_source_inputs(pid,manifest):
+    if manifest.get('research_brief_sources'):
+        from .project_brief import validate_sources
+        validate_sources(pid,manifest['research_brief_sources'])
     if manifest.get('agent_collaboration_receipt_id'):
         from .context_receipts import load as load_receipt
         from .resource_refs import validate as validate_shared_refs
@@ -192,24 +215,28 @@ def _validate_model_source_inputs(pid,manifest):
 
 @db.read_session()
 def _validate_model_presend(task,manifest):
+    if manifest.get('research_brief_sources'):
+        from .project_brief import validate_sources
+        validate_sources(task['project_id'],manifest['research_brief_sources'])
     from .mcp_integration.executor import authorized_result as mcp_result
     for call_id in manifest.get('mcp_call_ids',[]):mcp_result(task['project_id'],call_id)
     from .ai_runtime.context_experiments import guard as experiment_guard
     experiment_guard(task)
     from .knowledge_units import cache_inputs
+    from .writing_live import repository_validation_scope
     # This is a fresh phase after reservation, ending before events or network.
-    with cache_inputs(fresh=True):
+    with cache_inputs(fresh=True), repository_validation_scope():
         pid=task['project_id']
         if manifest.get('live_input_versions') is not None:
             from .writing_live import validate as validate_live
             validate_live(pid,manifest,task['id'])
         if task['kind']=='write_paper':
             from .paper_writing import validate_request
-            validate_request(task)
+            validate_request(task,reuse_repository_observation=True)
         elif task['kind']=='write_paper_review':
             from .paper_writing import require_task,validate_request
             source=require_task(pid,db.loads(task.get('payload'),{})['source_task_id'])
-            validate_request(source)
+            validate_request(source,reuse_repository_observation=True)
         if manifest.get('visual_context'):
             from .paper_visuals import check_context
             check_context(pid,manifest['visual_context'])
@@ -324,6 +351,8 @@ def _metered_model_call(task,system,user,manifest,images=None):
         manifest['ai_wire_fingerprint']=wire_key(task,system,user,manifest,cfg,manifest['credential_hash'],images)
         manifest['task_attempt']=task.get('attempt',0)
         c.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,reserved,created_at) VALUES(?,?,?,?,?,?,?,?,?)',(rid,task['id'],p['id'],'pending',cfg['model'],cfg['protocol'],db.dumps(manifest),reservation,db.now()))
+        from .ai_runtime.parallel import register_run
+        register_run(task,rid)
     request_started=False
     trace_token=provider._CLIENT_REQUEST_ID.set(rid)
     from . import request_execution
@@ -507,6 +536,7 @@ def writing(task,payload):
 
 
 def _writing_scoped(task,payload):
+    _assert_paper_preparation_deadline(task)
     if task['kind']=='write' and payload.get('operation','generate') not in ('polish','translate'):
         from .writing_live import refresh_repository
         event(task['id'],'核对并刷新绑定项目的代码依据',10)
@@ -541,6 +571,16 @@ def candidate_from_text(text):
                for paragraph in paragraphs):
         return None,text,'章节候选内容缺失：paragraphs中没有非空正文text'
     return candidate,text,''
+
+
+def candidate_for_context(text,context):
+    candidate,raw,problem=candidate_from_text(text)
+    if candidate is not None:
+        from .writing_evidence_quality import normalize_candidate_links,candidate_links_problem
+        candidate,_=normalize_candidate_links(candidate,context)
+        problem=candidate_links_problem(candidate,context)
+        if problem:candidate=None
+    return candidate,raw,problem
 
 
 def _strip_inline_markdown(line):
@@ -758,10 +798,19 @@ def _chapter_understand(task,section,state):
     request_budget=state['request_budget']
     FORMAT_REPAIR_INPUT_RESERVE=state['format_repair_input_reserve']
     argument_plan=state['argument_plan']
+    from .paper_writing import assert_preparation_deadline,begin_preparation
+    if task.get('kind')=='write_paper':
+        begin_preparation(task,s['id'])
+        assert_preparation_deadline(task,s['id'])
     from .project_understanding import prepare as understand_project
     if context.get('project_grounding'):
         event(task['id'],'起草前梳理毕业项目的角色、业务流程、代码依据及规则范围',36)
-    understand_project(task,s,context,manifest,system)
+    from .ai_runtime.policy import frozen
+    graph_version=frozen(task).get('graph_version')
+    combine_chapter_reading=(graph_version in ('chapter.graph.v3','chapter.graph.v4')
+                             and bool(context.get('section_catalogue')))
+    understand_project(task,s,context,manifest,system,
+                       include_chapter_reading=combine_chapter_reading)
     if context.get('project_understanding'):
         from . import writing_argument
         from .ai_runtime.policy import quality_enabled,QUALITY
@@ -770,12 +819,19 @@ def _chapter_understand(task,section,state):
         context['argument_plan']=writing_argument.for_model(argument_plan)
         manifest['argument_plan_hash']=argument_plan['hash']
         actual_budget=writing_flow._stage_budget(system,context,manifest)
-        manifest['context_budget']={**request_budget,**actual_budget,
-            'reserved_followup_input':FORMAT_REPAIR_INPUT_RESERVE,
-            'component_bytes':{key:len(db.dumps(value).encode('utf-8')) for key,value in context.items()}}
-        if actual_budget['input_upper_bound']+actual_budget['reserved_output']+FORMAT_REPAIR_INPUT_RESERVE>actual_budget['context_limit']:
+        initial_followup_reserve=request_budget.get('reserved_followup_input',FORMAT_REPAIR_INPUT_RESERVE)
+        from .writing_request import retain_manifest_budget
+        retain_manifest_budget(manifest,request_budget,actual_budget,
+            initial_pack_reserved_followup_input=initial_followup_reserve,
+            reserved_followup_input=FORMAT_REPAIR_INPUT_RESERVE,
+            component_bytes={key:len(db.dumps(value).encode('utf-8')) for key,value in context.items()})
+        if (actual_budget['input_upper_bound']+actual_budget['reserved_output']+
+                FORMAT_REPAIR_INPUT_RESERVE>actual_budget['context_limit']):
             raise HTTPException(422,{'code':'PROJECT_UNDERSTANDING_CONTEXT_EXCEEDED',
-                                    'message':'定向补读后的项目论证计划超出写作容量，已保留理解与阅读记录；未移除项目依据或退回通用模板。'})
+                                    'message':'定向补读后的项目论证计划超出写作容量，已保留理解与阅读记录；未移除项目依据或退回通用模板。',
+                                    'context_budget':actual_budget,
+                                    'reserved_followup_input':FORMAT_REPAIR_INPUT_RESERVE,
+                                    'initial_pack_reserved_followup_input':initial_followup_reserve})
     from .ai_contracts.tasks import attach
     attach(task,section,context,manifest)
     from .ai_runtime.policy import quality_enabled
@@ -798,11 +854,12 @@ def _chapter_draft(task,section,state):
     # call and format repairs share one allowance, rather than five each.
     with nullcontext() if unit_mode else provider.attempt_budget(5):
         generation_manifest={**manifest,'candidate_format_attempt':1}
-        result=writing_flow.generate(task,s,system,context,generation_manifest,candidate_from_text)
+        parse_candidate=lambda text:candidate_for_context(text,context)
+        result=writing_flow.generate(task,s,system,context,generation_manifest,parse_candidate)
         final_reply=result
         manifest.update(generation_manifest)
         event(task['id'],'检查结构、来源与引用',85)
-        data,used_text,problem=candidate_from_text(result['text'])
+        data,used_text,problem=parse_candidate(result['text'])
         from .chapter_visual_plans import candidate_problem as material_problem
         if data is not None:
             problem=material_problem(data,context)
@@ -827,7 +884,7 @@ def _chapter_draft(task,section,state):
                             'candidate_format_repair':True,'candidate_validation_error':problem}
             retry=writing_flow._cached_call(task,repair_system,repair_context,retry_manifest,stage='candidate_format_repair',index=attempt)
             final_reply=retry
-            data,used_text,problem=candidate_from_text(retry['text'])
+            data,used_text,problem=parse_candidate(retry['text'])
             if data is not None:
                 problem=material_problem(data,context)
                 if problem:data=None
@@ -854,7 +911,8 @@ def _chapter_review(task,section,state):
         writing_flow._preserve_stage_candidate(task,s,data,context,manifest,'candidate_quality_review',
             writing_flow._stage_budget(system,context,manifest),source_run_ids=[final_reply['run_id']],
             preparation_run_ids=context.get('project_understanding',{}).get('run_ids',[]))
-    data,context,manifest,writing_quality,evidence_bundle=writing_flow.finish(task,s,data,system,context,manifest,candidate_from_text,bundle=evidence_bundle)
+    data,context,manifest,writing_quality,evidence_bundle=writing_flow.finish(task,s,data,system,context,manifest,
+        lambda text:candidate_for_context(text,context),bundle=evidence_bundle)
     return {**state,'data':data,'context':context,'manifest':manifest,
             'writing_quality':writing_quality,'evidence_bundle':evidence_bundle}
 
@@ -871,24 +929,59 @@ def _run_chapter_pipeline(task,section,system,context,manifest,argument_plan,evi
     initial={'system':system,'context':context,'manifest':manifest,'argument_plan':argument_plan,
              'evidence_bundle':evidence_bundle,'request_budget':request_budget,
              'format_repair_input_reserve':FORMAT_REPAIR_INPUT_RESERVE}
+    def draft(state):
+        if task.get('kind')=='write_paper':
+            from .paper_writing import begin_preparation,finish_preparation
+            before=begin_preparation(task,section['id'])
+            preparation=finish_preparation(task,section,state['context'],state['manifest'])
+            if before and before.get('status')!='ready':
+                elapsed=preparation.get('elapsed_seconds',0)
+                event(task['id'],f'写作前准备完成，用时 {elapsed//60} 分 {elapsed%60} 秒；开始正文起草',40)
+        return _chapter_draft(task,section,state)
+
     operations=[('understand',lambda state:_chapter_understand(task,section,state)),
-                ('draft',lambda state:_chapter_draft(task,section,state)),
+                ('draft',draft),
                 ('review',lambda state:_chapter_review(task,section,state))]
+    routes={}
     from .ai_runtime.policy import frozen
-    if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
+    graph_version=frozen(task).get('graph_version')
+    combine_chapter_reading=(graph_version in ('chapter.graph.v3','chapter.graph.v4')
+                             and bool(context.get('section_catalogue')))
+    if graph_version in ('chapter.graph.v3','chapter.graph.v4'):
         from .chapter_reading import prepare as read_chapters
-        operations.insert(1,('chapter_reading',lambda state:read_chapters(task,section,state)))
-    if frozen(task).get('graph_version')=='chapter.graph.v4':
+        def chapter_reading(state):
+            _assert_paper_preparation_deadline(task)
+            result=read_chapters(task,section,state)
+            _assert_paper_preparation_deadline(task)
+            return result
+        operations.insert(1,('chapter_reading',chapter_reading))
+        if combine_chapter_reading:
+            def after_understand(state):
+                trace=state['manifest'].get('chapter_reading_trace',[])
+                if trace and not trace[-1].get('loaded_sections'):
+                    return 'deep_research' if graph_version=='chapter.graph.v4' else 'draft'
+                return 'chapter_reading'
+            targets=['chapter_reading','draft']
+            if graph_version=='chapter.graph.v4':targets.insert(1,'deep_research')
+            routes['understand']=(after_understand,targets)
+    if graph_version=='chapter.graph.v4':
         from .deepagent_runtime.adapters import prewrite
-        operations.insert(-2,('deep_research',lambda state:prewrite(task,section,state)))
-    return run(task,section,initial,operations,validate)
+        def deep_research(state):
+            _assert_paper_preparation_deadline(task)
+            result=prewrite(task,section,state)
+            _assert_paper_preparation_deadline(task)
+            return result
+        operations.insert(-2,('deep_research',deep_research))
+    return run(task,section,initial,operations,validate,routes=routes or None)
 
 
 @db.read_session()
 def _writing(task,payload):
+    _assert_paper_preparation_deadline(task)
     context_started=time.perf_counter()
     from . import prompt_layout
     pid=task['project_id'];p,s=writing_preflight(pid,payload);package=db.one('SELECT * FROM rule_packages WHERE id=?',(payload.get('rule_package_id') or p['rule_package_id'],))
+    _assert_paper_preparation_deadline(task)
     if not package or package['project_id']!=pid: raise ValueError('规则包不存在')
     if s['kind']=='abstract_en':
         from .abstract_translation import translate
@@ -907,17 +1000,21 @@ def _writing(task,payload):
         query+=' '+revision_payload.get('revision_instruction','')
         query+=' '+' '.join(f['message'] for f in revision_payload.get('revision_findings',[]) if s['id'] in f['section_ids'])
     from .writing_live import prepare as prepare_live
+    _assert_paper_preparation_deadline(task)
     live_context,live_manifest,project_evidence=prepare_live(pid,s,query,task['id'])
+    _assert_paper_preparation_deadline(task)
     event(task['id'],'检索并准备文献原文',18)
     project_files={item['payload'].get('file_id') for item in project_evidence if item['payload'].get('file_id')}
     query+=' '+str(live_context['thesis_core'].get('research_question',''))+' '+str(live_context['section_contract'].get('goal',''))
     from .knowledge_service import prepare_writing
+    _assert_paper_preparation_deadline(task)
     cfg=provider.config();literature_budget=max(0,int(cfg.get('context_limit',32000))//3)
     from .optimization import enabled as optimization_enabled
     from .quality_experiments import scope_keys
     experiment_scope=scope_keys(pid)
     unified_materials=optimization_enabled('retrieval',task) or experiment_scope is not None
     knowledge_context={'sources':[],'knowledge_units':[],'gaps':[],'document_readings':[],'selected_unit_ids':[]} if unified_materials else prepare_writing(pid,query[:5000],s['id'],limit=8,budget_bytes=literature_budget)
+    _assert_paper_preparation_deadline(task)
     event(task['id'],'核对研究事实与来源权限',22)
     evidence=knowledge_context['sources']
     evidence=[dict(item) for item in evidence]
@@ -1020,7 +1117,7 @@ def _writing(task,payload):
     from .writing_rule_use import for_context as rule_applications
     context={'project':{'title':p['title'],'brief':db.loads(p['brief'],{})},'section':s,'operation':payload.get('operation','generate'),'instruction':payload.get('instruction',''),'rules':rule_text,'facts':allowed_facts,'sources':[{'id':e['id'],'file_id':e['file_id'],'location':db.loads(e['locator'],{}),'text':e['text']} for e in evidence],'references':[{'id':r['id'],'file_id':r['file_id'],'metadata':db.loads(r['metadata'],{})} for r in refs],'existing_text':'\n'.join(documents.plain(n) for n in old_blocks), 'existing_blocks':[{'node_id':n.get('attrs',{}).get('nodeId'),'text':documents.plain(n),'protected':n.get('attrs',{}).get('nodeId') in protected} for n in old_blocks], 'terminology':terms,'outline':outline,'related_sections':related,'scope':'selected_paragraphs' if targets else 'section'}
     context.update(continuity)
-    context['rule_applications']=rule_applications(content_rules)
+    context['rule_applications']=rule_applications(content_rules,include_statement=True)
     context.update(live_context)
     from .section_materials import snapshot as material_snapshot
     from .resource_refs import source_files as product_files
@@ -1068,7 +1165,7 @@ def _writing(task,payload):
     from .writing_visual_policy import guidance as visual_guidance, summary as visual_summary
     system+='\n'+(visual_guidance(s.get('kind')) if context.get('chapter_materials',{}).get('visual_plans') else visual_summary())
     if context.get('chapter_materials'):
-        system+=' chapter_materials给出实际读取的数据库表、字段与声明约束、前端页面及模块、路由片段和测试定义。visual_plans是候选，不要求逐项或每组配图；先读具体spec，再围绕字段关系、页面交互、模块职责或测试条件写解释段落；在该段返回visual_plan_ids和project_material_ids，并回填计划中全部evidence_ids，程序据计划生成真实图表和交叉引用。不要只列技术名称或用“提高效率”等套话解释图表，不复制整张表凑字数。图表计划只在首次解释段关联一次，编号由程序产生。ER只使用已声明外键，不按_id字段猜关系；前端源码不是运行截图，测试定义不是执行结果。'
+        system+=' chapter_materials给出实际读取的数据库表、字段与声明约束、前端页面及模块、路由片段和测试定义。visual_plans只含按本章目标生成的有效候选；完整章节生成时逐项采用并解释每个计划，不另造无依据图表。先读具体spec，再围绕字段关系、页面交互、模块职责或测试条件写解释段落；每个计划对应独立段落，必须点明其中的具体字段、节点、路由或用例并解释其关系与本节作用，同时返回visual_plan_ids和project_material_ids及计划中全部evidence_ids，程序据计划生成真实图表和交叉引用。不要只列技术名称或用“提高效率”等套话解释图表，不复制整张表凑字数。图表计划只在首次解释段关联一次，编号由程序产生。ER只使用已声明外键，不按_id字段猜关系；前端源码不是运行截图，测试定义不是执行结果。'
     from . import prompt_layout
     if prompt_layout.version(task)=='legacy':system+=' '+context['operation_goal']
     else:system+=' 请依据operation_goal与instruction执行当前任务，保留全部范围、原文及规则约束。'
@@ -1085,7 +1182,9 @@ def _writing(task,payload):
     if targets:system+=' 本次仅改写选中的段落，不能加入其他章节或重复选区之外内容。'
     from .guidance_preparation import prepare as prepare_guidance
     event(task['id'],'读取写作规范与示例',27)
+    _assert_paper_preparation_deadline(task)
     guidance={'examples':[],'file_ids':[],'gaps':[],'readings':[]} if unified_materials else prepare_guidance(pid,s['id'],query)
+    _assert_paper_preparation_deadline(task)
     file_ids.update(guidance['file_ids'])
     context['writing_examples']=guidance['examples']
     context['guidance_gaps']=guidance['gaps']
@@ -1099,6 +1198,7 @@ def _writing(task,payload):
     if quality_enabled(task):
         context['_ai_quality_version']=QUALITY
     event(task['id'],'整理素材与章节论证计划',29)
+    _assert_paper_preparation_deadline(task)
     from .writing_agent.common import state as writing_state_head
     retrieval_head=writing_state_head(pid)
     context,evidence_bundle,argument_plan,context_coverage=writing_flow.prepare(pid,s,context,knowledge_context,guidance,query,
@@ -1106,6 +1206,7 @@ def _writing(task,payload):
             'core_version_id':retrieval_head['core_version_id'],'target_snapshot_id':retrieval_head['target_snapshot_id'],
             'section_id':s['id'],'contract_version_id':retrieval_head['contracts'].get(s['id']),'rule_package_id':package['id']},
             'file_ids':sorted(file_ids),'rule_package_id':package['id']})
+    _assert_paper_preparation_deadline(task)
     context.pop('_ai_quality_version',None)
     from .ai_contracts.tasks import attach as attach_task_spec
     attach_task_spec(task,s,context,live_manifest)
@@ -1130,10 +1231,14 @@ def _writing(task,payload):
     system,skill_manifest=enrich_skills(task,system,'',{**live_manifest,'writing_stage':'draft'})
     live_manifest.update({key:value for key,value in skill_manifest.items() if key.startswith('skills_')})
     from .writing_request import pack,FORMAT_REPAIR_INPUT_RESERVE
+    from .project_understanding import input_reserve as project_understanding_input_reserve
     # Structured citations and claim ranges share the output with the prose.
     # Reserve enough for the complete JSON instead of sizing only plain text.
     cfg=provider.config();output_limit=min(int(cfg.get('max_output_tokens',8192)),4096 if s['kind']=='abstract' else max(8192,int(s['target_words'])*5+2048))
-    request_cfg={**cfg,'max_output_tokens':output_limit,'reserved_followup_input':FORMAT_REPAIR_INPUT_RESERVE,
+    project_understanding_reserve=(project_understanding_input_reserve(cfg.get('context_limit',100000))
+                                   if context.get('project_grounding') else 0)
+    request_cfg={**cfg,'max_output_tokens':output_limit,
+                 'reserved_followup_input':FORMAT_REPAIR_INPUT_RESERVE+project_understanding_reserve,
                  'prompt_layout_version':prompt_layout.version(task)}
     try:request_budget=pack(context,knowledge_context,system,request_cfg)
     except HTTPException as error:
@@ -1160,13 +1265,16 @@ def _writing(task,payload):
                                  'message':'实际写作请求在来源校验后超过接口容量，已保留进度；请调整阅读范围或已确认的接口容量。',
                                  'context_budget':request_budget})
     ids=[r['id'] for r in content_rules];manifest={'rule_package_id':package['id'],'required_rule_ids':ids,'loaded_rule_ids':ids,'rule_text_hash':hashlib.sha256(rule_text.encode()).hexdigest(),'base_revision_id':payload.get('base_revision_id'),'section_id':s['id'],'source_ids':[e['id'] for e in evidence],'file_ids':sorted(file_ids),'fact_revisions':{f['id']:f['revision'] for f in allowed_facts}}
+    sent_reference_ids={r['id'] for r in budget_view.get('references',[]) if r.get('id')}
+    manifest['reference_versions']={r['id']:r['revision'] for r in refs if r['id'] in sent_reference_ids}
     manifest.update(layout_meta)
     manifest['knowledge_documents']={e['knowledge_document_id']:e['knowledge_document_version'] for e in evidence if e.get('knowledge_document_id')}
-    manifest['context_budget']=request_budget
     manifest['resource_refs']=product_refs
     manifest['section_materials']=material_inputs
     manifest['literature_candidates']=knowledge_context.get('document_candidates',[])
     manifest.update(live_manifest)
+    from .writing_request import retain_manifest_budget
+    retain_manifest_budget(manifest,request_budget)
     manifest['writing_task_id']=task['id']
     manifest['request_options']={'max_output_tokens':output_limit}
     provided_project_ids={e['id'] for e in context.get('project_evidence',[])}
@@ -1196,7 +1304,7 @@ def _writing(task,payload):
     manifest['writing_state'].update(continuity_manifest,remote=True,terminology_hash=digest(terms))
     manifest['writing_state'].update(live_manifest,writing_task_id=task['id'])
     manifest['writing_state'].update(evidence_versions=manifest['evidence_versions'],permission_stamps=manifest['permission_stamps'])
-    manifest['writing_state'].update({k:manifest[k] for k in ('knowledge_unit_versions','knowledge_read_scopes','knowledge_selection','document_reading_versions','knowledge_refs')})
+    manifest['writing_state'].update({k:manifest[k] for k in ('knowledge_unit_versions','knowledge_read_scopes','knowledge_selection','document_reading_versions','knowledge_refs','reference_versions')})
     if paper_candidate:
         previous=paper_candidate['manifest']
         manifest['retained_candidate_provenance']=True
@@ -1206,6 +1314,11 @@ def _writing(task,payload):
             manifest[key]=sorted(set(previous.get(key,[]))|set(manifest.get(key,[])))
         for key in ('fact_revisions','evidence_versions','permission_stamps','knowledge_unit_versions','document_reading_versions','source_read_scopes'):
             manifest[key]={**previous.get(key,{}),**manifest.get(key,{})}
+        previous_reference_versions=previous.get('reference_versions',{})
+        for reference_id,version in manifest.get('reference_versions',{}).items():
+            if reference_id in previous_reference_versions and str(previous_reference_versions[reference_id])!=str(version):
+                raise HTTPException(409,'保留候选与本次读取使用了不同文献版本')
+        manifest['reference_versions']={**previous_reference_versions,**manifest.get('reference_versions',{})}
         scopes=deepcopy(previous.get('knowledge_read_scopes',{}))
         for uid,scope in manifest.get('knowledge_read_scopes',{}).items():
             prior=scopes.get(uid,{})
@@ -1214,7 +1327,7 @@ def _writing(task,payload):
         manifest['knowledge_read_scopes']=scopes
         lineage=[*previous.get('knowledge_refs',[]),*manifest.get('knowledge_refs',[])]
         manifest['knowledge_refs']=[r for i,r in enumerate(lineage) if r not in lineage[:i]]
-        manifest['writing_state'].update({k:manifest[k] for k in ('evidence_versions','permission_stamps','knowledge_unit_versions','knowledge_read_scopes','document_reading_versions','knowledge_refs','source_read_scopes')})
+        manifest['writing_state'].update({k:manifest[k] for k in ('evidence_versions','permission_stamps','knowledge_unit_versions','knowledge_read_scopes','document_reading_versions','knowledge_refs','source_read_scopes','reference_versions')})
         manifest['paper_revision_source']={'task_id':db.loads(task['payload'],{})['revision_source_task_id'],
                                            'section_id':s['id'],'document_hash':digest(paper_candidate['document'])}
     manifest['argument_plan_hash']=argument_plan['hash']
@@ -1254,6 +1367,9 @@ def _writing(task,payload):
     project_evidence=[current_evidence(pid,row['id'],remote=True) for row in context.get('project_evidence',[])]
     knowledge_context['knowledge_units']=context.get('knowledge_units',[])
     knowledge_context['document_readings']=context.get('document_readings',[])
+    from .writing_evidence_quality import normalize_candidate_links
+    data,link_corrections=normalize_candidate_links(data,context)
+    if link_corrections:manifest['candidate_link_normalizations']=link_corrections
     paragraphs=data.get('paragraphs',[])
     if not isinstance(paragraphs,list) or not paragraphs: raise ValueError('模型没有返回有效段落')
     content=[];proposals=[];allowed_sources={e['id']:e for e in evidence};allowed_refs={r['id']:r for r in refs};preserved=set();allowed_fact_ids={f['id'] for f in allowed_facts};allowed_units={u['unit_id']:u for u in knowledge_context['knowledge_units']};allowed_readings={r['reading_id']:r for r in knowledge_context.get('document_readings',[])};orphan_notes=[]
@@ -1466,6 +1582,9 @@ def dispatch(task):
 
 
 def _dispatch(task):
+    if task['kind']=='project_brief':
+        from .project_brief import generate
+        return generate(task,db.loads(task['payload'],{}))
     if task['kind']=='quality_case':
         from .quality_experiments import process
         return process(task)
@@ -1488,6 +1607,9 @@ def _dispatch(task):
     if task['kind']=='studio':
         from .research_tasks import process
         return process(task,db.loads(task['payload'],{}))
+    if task['kind']=='visual':
+        from .visual_actions import execute
+        return execute(task)
     if task['kind']=='paper_image':
         from .image_generation import generate
         return generate(task)
@@ -1567,6 +1689,9 @@ def _dispatch(task):
     if kind=='material_summary':
         from .material_summary import generate
         return generate(task,p)
+    if kind=='rule_skill_summary':
+        from .rule_skill_summaries import generate
+        return generate(task)
     if kind=='autopilot_exception_repair':
         from .exception_repair import process
         from .ai_autopilot import priced_config
@@ -1603,8 +1728,12 @@ def _dispatch(task):
         return {'pages':len(pages),'results':results,'external_requests':False,'requires_human_review':True}
     if kind=='parse':
         options={'repair':p.get('repair',False)}
-        if p.get('native_only'):options['native_only']=True
+        if p.get('native_only') or p.get('advanced_parsing'):options['native_only']=True
         result=parsers.parse_file(p['file_id'],lambda phase,percent:event(task['id'],phase,percent),**options)
+        if p.get('advanced_parsing'):
+            from .parsing_service import parse as advanced_parse
+            parsed=advanced_parse(task,{'file_id':p['file_id']})
+            return {**result,'advanced_result_id':parsed['id'],'requires_adoption':True,'next_step':'在资料中心预览并采用高级解析后，规则整理、文献归纳和写作检索将使用该版本。'}
         original=db.one('SELECT role FROM files WHERE id=?',(p['file_id'],))
         if original and original['role']=='research':
             from .reference_knowledge import schedule_index
@@ -1719,7 +1848,7 @@ def run_one(task_id=None):
     queue_elapsed_ms=0.
     try:
         from datetime import datetime
-        queue_elapsed_ms=max(0.,(time.time()-datetime.fromisoformat(task['created_at']).timestamp())*1000)
+        queue_elapsed_ms=max(0.,(time.time()-datetime.fromisoformat(task['updated_at']).timestamp())*1000)
         record_ai_timing(task,'queue_wait','queue','completed',queue_elapsed_ms)
     except (ValueError,TypeError):pass
     done=threading.Event()
@@ -1778,8 +1907,18 @@ def run_one(task_id=None):
         owner.__exit__(None,None,None);done.set();thread.join(timeout=1)
         from .task_agents import reconcile
         reconcile(task)
-        completed_task=db.one('SELECT status,attempt FROM tasks WHERE id=?',(task['id'],))
+        completed_task=db.one('SELECT status,attempt,error,phase FROM tasks WHERE id=?',(task['id'],))
         elapsed=(time.perf_counter()-task_started)*1000
+        if completed_task and completed_task['attempt']==task['attempt']:
+            # A later resume replaces tasks.error; retain each attempt's actual
+            # outcome so stopped time cannot be mistaken for continuous work.
+            try:
+                db.execute('INSERT INTO task_events(task_id,event_type,payload,created_at) VALUES(?,?,?,?)',
+                    (task['id'],'attempt_finished',db.dumps({'attempt':task['attempt'],
+                     'status':completed_task['status'],'phase':completed_task['phase'],
+                     'error':completed_task['error'],'execution_ms':round(elapsed,3),
+                     'queue_ms':round(queue_elapsed_ms,3)}),db.now()))
+            except sqlite3.Error:pass
         outcome='completed' if completed_task and completed_task['attempt']==task['attempt'] and completed_task['status']=='succeeded' else 'failed'
         record_ai_timing(task,'worker_elapsed','stage',outcome,elapsed)
         record_ai_timing(task,'task_total','task_total',
@@ -1796,6 +1935,12 @@ def recover():
             _recover_owned_task(live)
             from .task_agents import reconcile
             reconcile(live)
+    # Older versions fenced the full-paper task after an interrupted review
+    # but left its request marked sent, making authorized recovery impossible.
+    from .paper_writing import reconcile_stopped_review_requests
+    for stopped in db.rows("SELECT DISTINCT t.* FROM tasks t JOIN generation_runs g ON g.task_id=t.id "
+            "WHERE t.kind='write_paper' AND t.status IN ('outcome_unknown','incomplete') AND g.status IN ('pending','sent')"):
+        reconcile_stopped_review_requests(stopped)
 
 
 def _recover_owned_task(t):

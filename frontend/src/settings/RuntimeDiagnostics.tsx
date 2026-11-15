@@ -17,7 +17,7 @@ const issues: Record<string, string> = {
   server_worker_build_mismatch: "服务与执行器加载的源码不同。",
 };
 
-export default function RuntimeDiagnostics({ pid }: { pid: string }) {
+export default function RuntimeDiagnostics({ pid, view = 'all' }: { pid: string; view?: 'all' | 'preferences' | 'diagnostics' }) {
   const [runtime, setRuntime] = useState<Row | null>(null);
   const [policy, setPolicy] = useState<Row | null>(null);
   const [metrics, setMetrics] = useState<Row | null>(null);
@@ -34,17 +34,19 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
     async function load() {
       if (polling || !alive) return;
       polling = true;
-      try {
+      if (view !== 'preferences') try {
         const result = await api("/runtime/status", { timeout: 10000, signal: controller.signal });
         if (alive) { setRuntime(result); setError(""); }
       } catch (failure) {
         if (alive) { setRuntime(null); setError((failure as Error).message + "；运行服务可能尚未加载诊断能力。"); }
       }
+      if (view !== 'diagnostics') {
       try { const result = await api("/ai-cache-policy", { timeout: 10000, signal: controller.signal }); if (alive) setPolicy(result); }
       catch { if (alive) setPolicy(null); }
       try { const result = await api('/ai-runtime/policy', { timeout: 10000, signal: controller.signal }); if (alive) setAiPolicy(result); }
       catch { if (alive) setAiPolicy(null); }
-      if (pid) {
+      }
+      if (pid && view !== 'preferences') {
         try { const result = await api(`/ai-runtime/projects/${pid}`, { timeout: 10000, signal: controller.signal }); if (alive) setAiMetrics(result); }
         catch { if (alive) setAiMetrics(null); }
         try { const result = await api(`/projects/${pid}/runtime-metrics`, { timeout: 10000, signal: controller.signal }); if (alive) setMetrics(result); }
@@ -55,7 +57,7 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
     void load();
     const timer = window.setInterval(() => { void load(); }, 30000);
     return () => { alive = false; controller.abort(); window.clearInterval(timer); };
-  }, [pid, epoch]);
+  }, [pid, epoch, view]);
   async function change(path: string, body: Row, text: string) {
     if (busy) return;
     setBusy(true); setError(""); setMessage("");
@@ -65,13 +67,13 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
   }
   const mismatch = frontendBuild?.source_fingerprint && runtime?.server?.source_fingerprint
     && frontendBuild.source_fingerprint !== runtime.server.source_fingerprint;
-  return <section className="panel mb runtime-diagnostics" aria-label="运行状态与缓存">
-    <div className="section-heading"><h2>运行状态与缓存</h2><button type="button" className="btn" disabled={busy} onClick={() => setEpoch(value => value + 1)}>刷新状态</button></div>
-    <p className="muted">这里显示实际加载的构建身份、执行器心跳及本地记录。新任务设置不会改变正在运行任务的输入布局。</p>
+  return <section className="panel mb runtime-diagnostics" aria-label={view === 'preferences' ? '写作与研究偏好' : '运行状态与缓存'}>
+    <div className="section-heading"><h2>{view === 'preferences' ? '任务与内容质量' : '运行状态与缓存'}</h2><button type="button" className="btn" disabled={busy} onClick={() => setEpoch(value => value + 1)}>刷新状态</button></div>
+    <p className="muted">{view === 'preferences' ? '设置用于之后创建的任务。已有任务继续使用创建时的设置。' : '查看本机服务、执行器状态与本地运行记录。'}</p>
     {error && <p role="alert" className="settings-feedback error">{error}</p>}
     {message && <p role="status" className="settings-feedback success">{message}</p>}
-    <OptimizationControls pid={pid} />
-    {aiPolicy && <fieldset className="settings-fieldset" disabled={busy}>
+    {view !== 'diagnostics' && <OptimizationControls pid={pid} />}
+    {view !== 'diagnostics' && aiPolicy && <fieldset className="settings-fieldset" disabled={busy}>
       <legend>AI 写作与执行</legend>
       <p className="muted">以下设置用于新任务；已创建任务保留原协议和检查点。生成内容仍需审阅后采用。</p>
       <label className="field">新任务的执行方式<select aria-label="新任务的执行方式" value={aiPolicy.new_task_engine} onChange={event => void change('/ai-runtime/policy', { new_task_engine: event.target.value }, '已保存新任务的执行方式。')}>
@@ -85,6 +87,7 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
       </select></label>
       <p className="muted">并发仍受接口额度、项目预算和执行状态约束；不会增加必要检查的数量。</p>
     </fieldset>}
+    {view !== 'preferences' && <>
     {aiMetrics?.health && !aiMetrics.health.ready && <p className="runtime-warning" role="status">部分 AI 运行能力暂不可用，请检查运行库和检查点状态。</p>}
     {aiMetrics && <details><summary>AI 阶段耗时与恢复记录</summary>
       <p>已保存 {count(aiMetrics.completed_nodes)} 个阶段结果。</p>
@@ -101,6 +104,8 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
     {mismatch && <p className="runtime-warning" role="status">当前页面与服务的源码指纹不同。请先核对更新状态；正在执行的任务会保留。</p>}
     {(runtime?.readiness?.issues || []).map((issue: string) => <p className="runtime-warning" key={issue}>{issues[issue] || issue}</p>)}
     {runtime && <details><summary>构建与能力详情</summary><p>服务启动：{runtime.server.loaded_at} · 提交 {short(runtime.server.source_commit)} · {runtime.server.source_dirty === true ? "含未提交改动" : runtime.server.source_dirty === false ? "已提交构建" : "提交状态未知"}</p><p>构建 {short(runtime.server.build_id)} · 数据库版本 {runtime.server.database_schema_version ?? "未知"}</p><p>{runtime.server.capabilities?.join(" · ") || "能力未记录"}</p></details>}
+    </>}
+    {view !== 'diagnostics' && <details><summary>高级写作与缓存偏好</summary>
     {policy ? <fieldset className="settings-fieldset runtime-cache-controls" disabled={busy}>
       <label className="field">新写作任务的输入布局<select aria-label="新写作任务的输入布局" value={policy.new_task_prompt_layout} onChange={event => void change("/ai-cache-policy", { new_task_prompt_layout: event.target.value }, "已更新新任务布局；现有任务保持原版本。") }><option value="cache_v2">稳定材料优先</option><option value="legacy">兼容布局</option></select></label>
       {policy.new_task_verification_scope && <label className="field">新任务的独立核验范围<select aria-label="新任务的独立核验范围" value={policy.new_task_verification_scope} onChange={event => void change("/ai-cache-policy", { new_task_verification_scope: event.target.value }, "已更新新任务核验协议；现有任务保持原版本。") }><option value="claim_window_v2">主张窗口与明确依赖（全文衔接另待审）</option><option value="legacy_full">完整候选与章节上下文</option></select></label>}
@@ -108,7 +113,10 @@ export default function RuntimeDiagnostics({ pid }: { pid: string }) {
       {[["stable_block_lru_enabled", "复用已验证材料的组装结果"], ["task_recovery_v2_enabled", "复用同任务已完成响应"], ["unit_matrix_cache_enabled", "复用本地检索矩阵"]].map(([key, label]) => <label className="checkbox" key={key}><input type="checkbox" checked={policy[key] === true} onChange={event => void change("/ai-cache-policy", { [key]: event.target.checked }, "缓存设置已保存。") } />{label}</label>)}
       <p className="muted">请求单飞保护：{policy.writing_singleflight_enabled ? "开启" : "关闭"}。服务商缓存参数保持关闭；未知远端请求不会自动重发。</p>
     </fieldset> : <p className="muted">当前服务未提供缓存策略入口，请核对服务是否已经更新。</p>}
+    </details>}
+    {view !== 'preferences' && <>
     {metrics && <details className="runtime-metrics"><summary>当前项目的阶段缓存记录</summary><div className="table-wrap"><table className="data-table"><thead><tr><th>阶段</th><th>请求</th><th>命中输入</th><th>未命中输入</th><th>加权命中率</th><th>未知记录</th><th>本地复用</th></tr></thead><tbody>{metrics.stages.map((row: Row) => <tr key={row.stage}><td>{row.stage}</td><td>{count(row.requests)}</td><td>{count(row.cache_hit_tokens)}</td><td>{count(row.cache_miss_tokens)}</td><td>{typeof row.weighted_hit_rate === "number" ? (row.weighted_hit_rate * 100).toFixed(2) + "%" : "未知"}</td><td>{count(row.cache_unknown_runs)}</td><td>{count(row.local_response_reuses)}</td></tr>)}</tbody></table></div><p className="muted">{metrics.scope}</p></details>}
     {runtime && <details className="runtime-drain"><summary>维护与安全排空</summary><p>运行中 {runtime.drain.active_tasks} 项 · 排队 {runtime.drain.queued_tasks} 项 · 远端待核实 {runtime.drain.unresolved_requests} 笔。</p><p>排空会暂停接收新任务和领取队列；在途任务继续完成。这里只切换排空状态，不重启服务。</p><p role="status">{runtime.drain.enabled ? runtime.drain.can_restart ? "排空完成，可以安排维护。" : "正在排空；请等待运行任务完成并核实未决请求。" : "正常接收任务。"}</p><button type="button" className="btn" disabled={busy} onClick={() => void change("/runtime/drain", { enabled: !runtime.drain.enabled }, runtime.drain.enabled ? "已恢复接收与领取任务。" : "已开始排空，现有任务继续完成。")}>{runtime.drain.enabled ? "恢复接收任务" : "开始安全排空"}</button></details>}
+    </>}
   </section>;
 }

@@ -14,4 +14,5 @@ export const mcpContexts: Record<string, string[]> = {
   review: ['M08', 'M11', ...span(39, 41)],
   exports: ['M07', 'M29', 'M38', ...span(42, 45), 'M47'],
   settings: span(1, 53),
+  models: [],
 };

@@ -25,7 +25,7 @@ def resolve_config(configuration):
     if effort is not None:
         if effort not in ('low','medium','high','max'):fail('INVALID_PROFILE','推理强度无效')
         cfg['reasoning_effort']=effort
-    cfg.update(streaming=False,json_mode=True,tool_mode=configuration.get('tool_mode','json'))
+    cfg.update(json_mode=True,tool_mode=configuration.get('tool_mode','json'))
     if 'reconcile_billing' in configuration:
         if type(configuration['reconcile_billing']) is not bool:fail('INVALID_PROFILE','账单核对开关无效')
         cfg['reconcile_billing']=configuration['reconcile_billing']
@@ -84,8 +84,8 @@ def current_default(pid):
         configuration['reconcile_billing']=True;cfg,key=resolve_config(configuration)
     if int(cfg.get('max_output_tokens',8192))>6144:
         configuration['max_output_tokens']=6144;cfg,key=resolve_config(configuration)
-    if not key:fail('PROVIDER_KEY_MISSING','请先在“接口与设置”中保存模型接口密钥')
-    if not str(cfg.get('model') or '').strip():fail('PROVIDER_MODEL_MISSING','请先在“接口与设置”中选择写作模型')
+    if not key:fail('PROVIDER_KEY_MISSING','请先在“模型接口”中保存模型接口密钥')
+    if not str(cfg.get('model') or '').strip():fail('PROVIDER_MODEL_MISSING','请先在“模型接口”中选择写作模型')
     stamp=fingerprint(cfg,key)
     for row in db.rows("SELECT * FROM writing_profiles WHERE project_id=? AND role='draft' AND route_fingerprint=? ORDER BY created_at DESC",(pid,stamp)):
         if {**{'route':'primary'},**db.loads(row['configuration_json'],{})}==configuration:return get(pid,row['id'])

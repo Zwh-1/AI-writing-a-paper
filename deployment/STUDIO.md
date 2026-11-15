@@ -18,7 +18,8 @@ OpenAlex Key 在“文献发现”的凭证区填写。直接检索不调用 AI�
 
 ## 高级解析
 
-- Surya 本地：安装服务依赖后运行 `uvicorn services.surya_service:app --host 127.0.0.1 --port 8769`，或启用下方 Compose 的 `ocr` profile。服务首次识别需下载模型。
+- Surya 本地（Windows）：在 PowerShell Core 高于 7.6.0 的会话中运行 `./准备Surya解析.ps1`，使用 uv 在 `.runtime/surya-venv` 安装独立的 Python 依赖、CPU PyTorch 和约 3 GB 模型，随后启动 `127.0.0.1:8769`。下载支持断点续传。此路径不需要 Docker，不改动主工作台依赖。以后使用 `./启动Surya解析.ps1`；已安装时，启动工作台也会自动启动 Surya。日志为 `.runtime/surya-8769.out.log` 和 `.runtime/surya-8769.error.log`。停止服务可运行 `./停止Surya解析.ps1`，活动识别任务会保留运行。
+- Surya 容器：可启用下方 Compose 的 `ocr` profile。首次识别需下载模型；Python 用户代码执行仍使用独立的隔离容器。
 - Surya Modal：安装 Modal CLI，创建名为 `yantai-surya-auth` 的 Modal Secret，内容为随机 `PAPER_PARSE_TOKEN`；部署 `services/modal_surya.py`，将返回的 HTTPS 地址与同一 token 填入研究助手。GPU/数据卷由你自己的 Modal 账号提供。
 - MinerU：在界面填写 MinerU API 地址和 Key，选择模型；适配 `/api/v4/file-urls/batch` 与结果查询。第三方 API 变动需要按服务方协议调整。
 

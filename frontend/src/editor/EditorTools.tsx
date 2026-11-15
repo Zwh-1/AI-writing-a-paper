@@ -9,6 +9,7 @@ import CommentPanel from "./CommentPanel";
 import CanvasEditor from "../assets/CanvasEditor";
 import {navigateWorkspace} from '../workspace/WorkspaceContext';
 import { StudioChat } from "../assistant/ChatNotes";
+import VisualAssistant from "../visuals/VisualAssistant";
 
 export default function EditorTools({
   pid,
@@ -122,6 +123,11 @@ export default function EditorTools({
             (value.artifact_id || value.id) +
             "/metadata",
         );
+    if (['paper-image-v1', 'paper-visuals-v1'].includes(asset.metadata?.generator)) {
+      window.dispatchEvent(new CustomEvent('paper-visual-edit', { detail: { section_id: sectionId, source_artifact_id: value.artifact_id || value.id } }));
+      setPanel('');
+      return;
+    }
     port.insertAsset(
       { ...asset, artifact_id: value.artifact_id || value.id },
       !!canvasId,
@@ -138,6 +144,10 @@ export default function EditorTools({
     if (!exists) {
       if (getRevision() !== intent.base_revision_id)
         throw new Error("目标正文已更新，请关闭此待办并重新选择图片");
+      if (['paper-image-v1', 'paper-visuals-v1'].includes(intent.artifact.metadata?.generator)) {
+        window.dispatchEvent(new CustomEvent('paper-visual-edit', { detail: { section_id: sectionId, source_artifact_id: intent.artifact_id } }));
+        return;
+      }
       port.insertAsset({
         ...intent.artifact,
         asset_version_id: intent.asset_version_id,
@@ -215,6 +225,7 @@ export default function EditorTools({
         </button>
       </div>
       <TaskStatus task={task} />
+      <VisualAssistant key={sectionId} pid={pid} sectionId={sectionId} editor={editor} getRevision={getRevision} ensureSaved={ensureSaved} onDocumentAdopted={(revision) => { onDocumentAdopted?.(revision); void loadIntents(); }} />
       {pendingIntents.map((intent) => (
         <p className="studio-card" key={intent.id}>
           待插入：{intent.artifact.name} ·{" "}

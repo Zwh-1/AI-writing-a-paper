@@ -69,7 +69,7 @@ def _semantic_setup(e):
 
 @pytest.mark.parametrize('invalid_kind', ['non_json', 'missing_claims'])
 @pytest.mark.parametrize('layout', ['legacy', 'cache_v2'])
-def test_semantic_response_gets_five_total_contract_attempts(writing_project, monkeypatch, invalid_kind, layout):
+def test_semantic_response_gets_three_total_contract_attempts(writing_project, monkeypatch, invalid_kind, layout):
     task, section, context, manifest, paragraph, local = _semantic_setup(writing_project)
     payload={**db.loads(task['payload'],{}),'prompt_layout_version':layout}
     task['payload']=db.dumps(payload)
@@ -79,7 +79,7 @@ def test_semantic_response_gets_five_total_contract_attempts(writing_project, mo
     def transport(system, user, images=None):
         payload = db.loads(user)
         calls.append((system, payload))
-        if len(calls) < 5:
+        if len(calls) < 3:
             return response({'claim_reviews': []}) if invalid_kind == 'missing_claims' else response({}) | {'text': '未按约定返回核验JSON'}
         source = payload['actual_sources'][0]
         return response({'claim_reviews': [{'claim_id': claim['claim_id'], 'support': 'supported',
@@ -88,17 +88,17 @@ def test_semantic_response_gets_five_total_contract_attempts(writing_project, mo
 
     monkeypatch.setattr(provider, 'generate', transport)
     result = writing_flow._semantic(task, section, [paragraph], context, manifest, local)
-    assert len(calls) == 5 and result['coverage_complete'] is True
-    assert [attempt['valid'] for attempt in result['format_attempts']] == [False] * 4 + [True]
-    assert len({system for system, _ in calls}) == (1 if layout == 'cache_v2' else 5)
+    assert len(calls) == 3 and result['coverage_complete'] is True
+    assert [attempt['valid'] for attempt in result['format_attempts']] == [False] * 2 + [True]
+    assert len({system for system, _ in calls}) == (1 if layout == 'cache_v2' else 3)
     if layout == 'cache_v2':
-        assert [request['request_parameters']['format_attempt'] for _,request in calls[1:]] == [2,3,4,5]
+        assert [request['request_parameters']['format_attempt'] for _,request in calls[1:]] == [2,3]
         assert all(request['request_parameters']['prior_validation_error'] for _,request in calls[1:])
     assert all(payload['expected_claim_ids'] == calls[0][1]['expected_claim_ids'] for _, payload in calls)
     rows = db.rows('SELECT manifest FROM generation_runs WHERE task_id=?', (task['id'],))
-    assert len(rows) == 5
+    assert len(rows) == 3
     stages = [db.loads(row['manifest']).get('writing_stage') for row in rows]
-    assert stages.count('semantic_review') == 1 and stages.count('semantic_format_repair') == 4
+    assert stages.count('semantic_review') == 1 and stages.count('semantic_format_repair') == 2
     assert all(db.loads(row['manifest']).get('output_blob') for row in rows)
 
 
@@ -132,7 +132,7 @@ def test_semantic_network_failures_and_format_repairs_share_five_attempts(writin
     assert sum(row['status']=='completed' for row in rows)==3
 
 
-def test_five_invalid_semantic_responses_remain_unverified(writing_project, monkeypatch):
+def test_three_invalid_semantic_responses_remain_unverified(writing_project, monkeypatch):
     task, section, context, manifest, paragraph, local = _semantic_setup(writing_project)
     calls = []
 
@@ -142,11 +142,11 @@ def test_five_invalid_semantic_responses_remain_unverified(writing_project, monk
 
     monkeypatch.setattr(provider, 'generate', transport)
     result = writing_flow._semantic(task, section, [paragraph], context, manifest, local)
-    assert len(calls) == 5 and result['coverage_complete'] is False
+    assert len(calls) == 3 and result['coverage_complete'] is False
     assert result['status'] == 'incomplete' and result['claims'] == []
-    assert len(result['format_attempts']) == 5
+    assert len(result['format_attempts']) == 3
     assert result['findings'][0]['kind'] == 'verification_incomplete'
-    assert len(result['findings'][0]['validation_attempts']) == 5
+    assert len(result['findings'][0]['validation_attempts']) == 3
     saved = db.loads(db.one('SELECT result FROM tasks WHERE id=?', (task['id'],))['result'])
     checkpoint = saved['writing_flow_checkpoint']
     assert checkpoint['quality_verified'] is False

@@ -8,6 +8,7 @@ import anyio
 from .. import db, credential_service
 from .contracts import fail, digest, validate_schema
 from .policy import check_url, check_executable
+from .io import run as run_io
 
 
 def wire(value):
@@ -26,7 +27,7 @@ async def open_connection(pid, config, server_id, timeout=30, auth_session=None,
                 cwd=str(ROOT), env={'PAPER_DATA_DIR': str(Path(db.DB_PATH).parent), 'PYTHONIOENCODING': 'utf-8'})
             if config.get('free_suite'): spec.args.append('--free-suite')
         else:
-            check_executable(config)
+            await run_io(check_executable, config)
             spec = StdioServerParameters(command=config['command'], args=config['args'], cwd=config['cwd'] or None, env={'PYTHONIOENCODING': 'utf-8'})
         # Diagnostic stdout must never enter normal logs, and stderr cannot fill disk.
         with open(os.devnull, 'w', encoding='utf-8') as errors:
@@ -40,7 +41,7 @@ async def open_connection(pid, config, server_id, timeout=30, auth_session=None,
             def __init__(self): self.inner = httpx2.AsyncHTTPTransport(retries=0)
             async def handle_async_request(self, request):
                 original = request.url
-                addresses = await anyio.to_thread.run_sync(lambda: check_url(str(original), config))
+                addresses = await run_io(check_url, str(original), config)
                 address = sorted(addresses, key=lambda a: (a.version, str(a)))[0]
                 pinned = httpx2.Request(request.method, original.copy_with(host=str(address)),
                     headers={**dict(request.headers), 'host': original.netloc.decode('ascii')}, stream=request.stream,
@@ -52,9 +53,9 @@ async def open_connection(pid, config, server_id, timeout=30, auth_session=None,
         auth = None
         if config['auth_mode'] == 'oauth':
             from .auth import provider
-            auth = provider(pid, config, server_id, auth_session)
+            auth = await run_io(provider, pid, config, server_id, auth_session)
         elif config['auth_mode'] == 'bearer':
-            token = credential_service.read_secret('mcp:' + server_id)
+            token = await run_io(credential_service.read_secret, 'mcp:' + server_id)
             if not token: fail('AUTH_REQUIRED', '请先在设置中授权或保存服务凭据', 409)
             if config.get('account_fingerprint') and __import__('hashlib').sha256(token.encode()).hexdigest() != config['account_fingerprint']:
                 fail('ACCOUNT_CHANGED', '凭据身份与冻结配置不匹配，请重新确认服务配置', 409)
@@ -67,7 +68,8 @@ async def open_connection(pid, config, server_id, timeout=30, auth_session=None,
                 finally:
                     if auth:
                         from .auth import save_context
-                        save_context(auth, server_id)
+                        with anyio.CancelScope(shield=True):
+                            await run_io(save_context, auth, server_id)
 
 
 @asynccontextmanager
@@ -144,34 +146,51 @@ async def invoke(pid, config, server_id, entry, arguments, timeout, before_send,
     """Re-discover before sending to detect schema changes. SDK session avoids hidden relist retries."""
     from mcp_types import InputResponses
     from pydantic import TypeAdapter
-    async with connection(pid, config, server_id, timeout, elicitation_callback=elicitation_callback) as client:
-        catalog = await discover_connected(client)
-        current = next((x for x in catalog['entries'] if x['kind'] == entry['kind'] and x['name'] == entry['name']), None)
-        if not current or current['schema_hash'] != entry['schema_hash'] or current['output_schema'] != entry['output_schema']:
-            fail('SCHEMA_CHANGED', '远端工具合同与任务冻结目录不一致', 409)
-        before_send()
-        options = {'allow_input_required': True}
-        if continuation:
-            options.update(request_state=continuation['request_state'], input_responses=TypeAdapter(InputResponses).validate_python(continuation['input_responses']))
-        async def call():
-            if entry['kind'] == 'tool': return await client.session.call_tool(entry['name'], arguments, **options)
-            if entry['kind'] == 'resource': return await client.session.read_resource(entry['name'], **options)
-            if entry['kind'] == 'resource_template':
-                from .resources import expand
-                return await client.session.read_resource(expand(entry['name'], arguments), **options)
-            if entry['kind'] == 'prompt': return await client.session.get_prompt(entry['name'], arguments, **options)
-            fail('UNSUPPORTED_CAPABILITY', '不支持此操作类型')
-        value = None
-        async with anyio.create_task_group() as group:
+    value = None
+    monitor_errors = []
+    # The same deadline and cancellation cover pool waits, handshake, catalog
+    # discovery and the call. A waiting caller does not own the shared session.
+    with anyio.fail_after(timeout):
+        with anyio.CancelScope() as scope:
             async def monitor():
-                while True:
-                    await anyio.sleep(.1)
-                    if cancelled(): group.cancel_scope.cancel(); return
-            group.start_soon(monitor)
-            with anyio.fail_after(timeout): value = await call()
-            group.cancel_scope.cancel()
-        if value is None: raise InterruptedError('MCP调用已取消，远端执行结果待确认')
-        return wire(value), catalog['protocol_version']
+                try:
+                    while True:
+                        if await run_io(cancelled, lane='monitor'):
+                            scope.cancel()
+                            return
+                        await anyio.sleep(.1)
+                except Exception as error:
+                    monitor_errors.append(error)
+                    scope.cancel()
+            watcher = asyncio.create_task(monitor())
+            try:
+                async with connection(pid, config, server_id, timeout, elicitation_callback=elicitation_callback) as client:
+                    catalog = await discover_connected(client)
+                    current = next((x for x in catalog['entries'] if x['kind'] == entry['kind'] and x['name'] == entry['name']), None)
+                    if not current or current['schema_hash'] != entry['schema_hash'] or current['output_schema'] != entry['output_schema']:
+                        fail('SCHEMA_CHANGED', '远端工具合同与任务冻结目录不一致', 409)
+                    if await run_io(cancelled, lane='monitor'):
+                        raise InterruptedError('MCP调用已取消')
+                    await run_io(before_send)
+                    await anyio.lowlevel.checkpoint()
+                    options = {'allow_input_required': True}
+                    if continuation:
+                        options.update(request_state=continuation['request_state'], input_responses=TypeAdapter(InputResponses).validate_python(continuation['input_responses']))
+                    if entry['kind'] == 'tool': value = await client.session.call_tool(entry['name'], arguments, **options)
+                    elif entry['kind'] == 'resource': value = await client.session.read_resource(entry['name'], **options)
+                    elif entry['kind'] == 'resource_template':
+                        from .resources import expand
+                        value = await client.session.read_resource(expand(entry['name'], arguments), **options)
+                    elif entry['kind'] == 'prompt': value = await client.session.get_prompt(entry['name'], arguments, **options)
+                    else: fail('UNSUPPORTED_CAPABILITY', '不支持此操作类型')
+            finally:
+                watcher.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(watcher, return_exceptions=True)
+        if monitor_errors: raise monitor_errors[0]
+        if scope.cancel_called or value is None:
+            raise InterruptedError('MCP调用已取消，远端执行结果待确认')
+    return wire(value), catalog['protocol_version']
 
 
 def sync(awaitable):

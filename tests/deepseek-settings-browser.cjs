@@ -4,16 +4,16 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'C:/Users/abcta/.c
 (async () => {
   const root = path.resolve(__dirname, '..');
   const port = process.env.PAPER_TEST_PORT || '8793';
-  const session = JSON.parse(fs.readFileSync(path.join(root, '.runtime', `session-${port}.json`), 'utf8'));
-  const browser = await chromium.launch({ headless: true });
+  const session = JSON.parse(fs.readFileSync(path.join(process.env.PAPER_TEST_SESSION_DIR || path.join(root, '.runtime'), `session-${port}.json`), 'utf8'));
+  const browser = await chromium.launch({ headless: true, ...(process.env.PAPER_TEST_BROWSER ? { executablePath: process.env.PAPER_TEST_BROWSER } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' });
   const errors = [], checks = [];
   let paid = 0, failSave = false;
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => { if (/probe-generation|probe-image|writing-tasks/.test(request.url())) paid++; });
-  await page.route('**/api/v*/deepseek/endpoints/*/models', route => route.fulfill({ json: { models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] } }));
-  await page.route('**/api/v*/deepseek/endpoints/*/balance', route => route.fulfill({ json: { balance_known: true, remaining_exact: '0.00000000', unit: 'USD', unit_source: 'response', fetched_at: '2026-11-02T04:00:00Z' } }));
-  await page.route('**/api/v*/deepseek/endpoints/*', async route => {
+  await page.route('**/deepseek/endpoints/*/models', route => route.fulfill({ json: { models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] } }));
+  await page.route('**/deepseek/endpoints/*/balance', route => route.fulfill({ json: { balance_known: true, remaining_exact: '0.00000000', unit: 'USD', unit_source: 'response', fetched_at: '2026-11-02T04:00:00Z' } }));
+  await page.route('**/deepseek/endpoints/*', async route => {
     if (failSave && route.request().method() === 'PUT') return route.fulfill({ status: 503, json: { detail: '模拟磁盘写入失败' } });
     await route.fallback();
   });
@@ -31,7 +31,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'C:/Users/abcta/.c
   }
   try {
     await page.goto(`http://127.0.0.1:${port}/#token=${session.bootstrap_token}`, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '接口与设置', exact: true }).click();
+    await page.getByRole('button', { name: '模型接口', exact: true }).click();
     await panel().getByTestId('deepseek-endpoint').first().waitFor();
     assert.equal(await page.getByText('DeepSeek 主模型接口', { exact: true }).count(), 0);
     assert.equal(await page.getByText('DeepSeek 资料总结设置', { exact: true }).count(), 0);
@@ -61,7 +61,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'C:/Users/abcta/.c
     assert.equal(await row('DeepSeek 官方').getAttribute('data-active'), 'true');
     assert.equal(await row('SwiftAPI').getAttribute('data-active'), 'false');
     await page.reload({ waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: '接口与设置', exact: true }).click();
+    await page.getByRole('button', { name: '模型接口', exact: true }).click();
     await row('DeepSeek 官方').waitFor();
     assert.equal(await row('DeepSeek 官方').getAttribute('data-active'), 'true');
     checks.push('one_click_switch_survives_reload');

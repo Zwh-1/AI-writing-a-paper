@@ -45,6 +45,42 @@ def test_required_questions_keep_the_frozen_denominator():
     assert result['questions'][0]['coverage']=='missing' and result['questions'][0]['gap_ids']
 
 
+def test_auto_prewrite_skips_when_prepared_sources_cover_the_section(env,monkeypatch):
+    task=running_task(env);context={'project_understanding':{'hash':'current'},
+        'project_evidence':[{'id':'code'}],'evidence_gaps':[],'investigation':None}
+    monkeypatch.setattr(policy,'enabled',lambda *args,**kwargs:True)
+    monkeypatch.setattr(policy,'selected',lambda task_arg:{'depth':'auto'})
+    monkeypatch.setattr(policy,'decision',lambda *args,**kwargs:{'enabled':True,'reason':'paper_coordination'})
+    from app import writing_tool_runtime
+    monkeypatch.setattr(writing_tool_runtime,'collect',lambda *args,**kwargs:pytest.fail('covered auto research should be skipped'))
+    state={'context':context,'manifest':{}}
+    result=adapters.prewrite(task,{'kind':'implementation','title':'实现'},state)
+    assert result['manifest']['deep_prewrite_decision']=={
+        'status':'skipped','reason':'prepared_materials_available_no_recorded_gaps',
+        'evidence_lanes':['project_evidence'],'research_depth':'auto'}
+
+
+@pytest.mark.parametrize(('section','context','expected'),[
+    ({'kind':'implementation'},{'project_understanding':{'hash':'h'},'project_evidence':[{'id':'e'}]},['project_evidence']),
+    ({'kind':'implementation'},{'project_understanding':{'hash':'h'},'project_evidence':[{'id':'e'}],
+                                'evidence_gaps':[{'reason':'缺少权限实现原文'}]},[]),
+    ({'kind':'literature'},{'knowledge_units':[{'unit_id':'u'}]},['knowledge_units']),
+    ({'kind':'results'},{'facts':[{'id':'f'}],'research_products':[{'id':'p'}]},['facts','research_products']),
+    ({'kind':'conclusion'},{'paper_draft_sections':[{'section_id':'s'}]},['paper_draft_sections']),
+    ({'kind':'literature'},{'references':[{'id':'r'}]},[]),
+])
+def test_auto_prewrite_coverage_requires_readable_section_materials(section,context,expected):
+    assert adapters._prepared_material_coverage(section,context)==expected
+
+
+def test_explicit_deep_prewrite_is_never_skipped(env,monkeypatch):
+    task=running_task(env)
+    monkeypatch.setattr(policy,'selected',lambda task_arg:{'depth':'deep'})
+    monkeypatch.setattr(policy,'decision',lambda *args,**kwargs:{'enabled':True,'reason':'explicit_deep'})
+    context={'project_understanding':{'hash':'h'},'project_evidence':[{'id':'e'}]}
+    assert adapters._auto_prewrite_skip(task,{'kind':'implementation'},context,{}) is None
+
+
 def test_section_passages_survive_adapter_reconstruction_and_candidate_identity(env):
     task=running_task(env)
     payload={'question':'x','sections':[{'section_id':env['sid'],'revision_id':'candidate-digest','candidate_hash':'candidate-digest','paragraphs':[{'node_id':'P1','text':'原文'*10000}]}]}

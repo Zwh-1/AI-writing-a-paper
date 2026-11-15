@@ -402,6 +402,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/visual-actions/context",
+    "/projects/{project_id}/visuals/actions/context",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/visual-actions/prepare",
+    "/projects/{project_id}/visuals/actions/prepare",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/deepseek/endpoints/{eid}",
     "/model-providers/deepseek/endpoints/{entry_id}",
     [
@@ -433,6 +447,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/paper-visuals/data-flow-table",
     "/projects/{project_id}/visuals/data-flow-table",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/visual-actions/render",
+    "/projects/{project_id}/visuals/actions/render",
     [
       "POST"
     ]
@@ -470,6 +491,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/knowledge/search-index",
     [
       "GET"
+    ]
+  ],
+  [
+    "/projects/{pid}/visual-actions/tasks",
+    "/projects/{project_id}/visuals/actions/tasks",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/visual-actions/apply",
+    "/projects/{project_id}/visuals/actions/apply",
+    [
+      "POST"
     ]
   ],
   [
@@ -1576,6 +1611,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/paper-visuals/positions/{sid}",
     "/projects/{project_id}/visuals/positions/{section_id}",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/projects/{pid}/studio/parse-results/{identity}",
+    "/projects/{project_id}/parsing/results/{resource_id}",
     [
       "GET"
     ]

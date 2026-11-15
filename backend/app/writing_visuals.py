@@ -100,8 +100,6 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
     if not proposals:return content,[]
     from .paper_visuals import create_visual,validate_spec
     from .writing_agent.common import digest
-    from .paper_visual_render import render_diagram
-    from .paper_tables import table_document
     content=deepcopy(content)
     known={e['id'] for e in provided_evidence};created=[];placements=[]
     paragraphs=[n for n in content if n['type']=='paragraph']
@@ -120,8 +118,8 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
         _check_physical_er(spec,[e for e in provided_evidence if e['id'] in evidence_ids])
         # Geometry and text fitting can fail even for valid JSON. Preflight the
         # whole batch before persisting its first asset.
-        if spec['kind']=='three_line_table':table_document(spec)
-        else:render_diagram(spec)
+        from .visual_generation import preflight
+        preflight(spec)
         placements.append((index,at,evidence_ids,explanation,spec,proposal))
     insertions={};before_insertions={}
     compiled=[]
@@ -154,7 +152,8 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
                     if proposal.get('source_material_group')=='execution':
                         meta['evidence_level']='execution_record_summary_requires_review'
                 db.execute('UPDATE artifacts SET metadata=? WHERE id=?',(db.dumps(meta),asset['id']))
-                return {**asset,'metadata':meta}
+                from .visual_generation import describe
+                return describe(task['project_id'],asset['id'])
         from .ai_runtime.policy import frozen
         if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
             from .ai_graphs.chapter import run

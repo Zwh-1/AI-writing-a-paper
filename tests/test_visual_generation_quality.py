@@ -66,7 +66,8 @@ def test_chapters_do_not_repeat_the_same_static_page_map(structured_project):
         value,_=collect(structured_project,kind)
         specs.append([p['spec'] for p in value['visual_plans']])
     assert all(a!=b for i,group in enumerate(specs) for a in group for other in specs[i+1:] for b in other)
-    assert not any(spec['kind']=='structure' for group in specs[:2] for spec in group)
+    assert any(spec['kind']=='structure' for spec in specs[0])
+    assert not any(spec['kind']=='structure' for spec in specs[1])
     assert any(spec['kind']=='structure' for spec in specs[2])
 
 
@@ -78,10 +79,35 @@ def test_skip_and_todo_are_preserved_in_test_design_tables():
     assert [r[2] for r in rows]==['已跳过（skip）','待实现（todo）','未提供执行记录']
 
 
-def test_concrete_material_discussion_does_not_require_a_chart_for_every_group(structured_project):
+def test_material_names_without_a_chart_link_do_not_satisfy_visual_coverage(structured_project):
     value,_=collect(structured_project)
     candidate={'paragraphs':[{'text':'学生记录以id作为主键。','project_material_ids':[value['database_tables'][0]['id']]}]}
-    assert chapter_visual_plans.findings({'kind':'system_design'},candidate,{'operation':'generate','chapter_materials':value})==[]
+    findings=chapter_visual_plans.findings({'kind':'system_design'},candidate,{'operation':'generate','chapter_materials':value})
+    assert any(row.get('visual_group')=='database' and row.get('visual_kind')=='er' for row in findings)
+    assert any(row.get('visual_group')=='frontend' for row in findings)
+
+
+def test_every_selected_chapter_plan_gets_its_own_explanation(structured_project):
+    value,_=collect(structured_project)
+    plan=value['visual_plans'][0]
+    candidate={'paragraphs':[{'text':'students表中的id字段标识学生记录。','visual_plan_ids':[plan['id']]}]}
+    findings=chapter_visual_plans.findings({'kind':'system_design','title':'第四章 系统设计'},candidate,
+                                           {'operation':'generate','chapter_materials':value})
+    missing={row['visual_plan_id'] for row in findings if row['method']=='project_material_visual_coverage'}
+    assert missing=={row['id'] for row in value['visual_plans']}-{plan['id']}
+
+
+def test_linked_chart_explanation_must_name_a_concrete_chart_element(structured_project):
+    value,_=collect(structured_project)
+    plan=next(row for row in value['visual_plans'] if row['group']=='database' and row['spec']['kind']=='three_line_table')
+    context={'operation':'generate','chapter_materials':{**value,'visual_plans':[plan]}}
+    candidate={'paragraphs':[{'text':'该方案提高了系统效率。','visual_plan_ids':[plan['id']]}]}
+    findings=chapter_visual_plans.findings({'kind':'system_design','title':'第四章 系统设计'},candidate,context)
+    assert len(findings)==1 and findings[0]['kind']=='chapter_material_visual_explanation'
+    candidate['paragraphs'][0]['text']='id字段是重要标识。'
+    assert chapter_visual_plans.findings({'kind':'system_design','title':'第四章 系统设计'},candidate,context)
+    candidate['paragraphs'][0]['text']='students表中的id是主键，name字段保存学生名称。'
+    assert chapter_visual_plans.findings({'kind':'system_design','title':'第四章 系统设计'},candidate,context)==[]
 
 
 def test_explicit_er_request_cannot_be_satisfied_by_an_unrelated_table(structured_project):

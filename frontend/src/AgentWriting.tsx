@@ -61,7 +61,7 @@ export default function AgentWriting({pid,tick,onOpenEditor,onOpenResearch,onOpe
               <option value="">请选择章节</option>
               {(Array.isArray(sections.data)?sections.data:[]).map((s:Row)=><option key={s.id} value={s.id}>{s.title}{s.current_revision_id?' · 已有正文':''}</option>)}
             </select></label>
-            <div className="wa-wrap"><strong>写作模型</strong><p>{link.data?.model?.name||currentProfiles[0]?.actual_config.model||'读取当前接口设置'}</p><small>自动使用“接口与设置”中的配置。</small></div>
+            <div className="wa-wrap"><strong>写作模型</strong><p>{link.data?.model?.name||currentProfiles[0]?.actual_config.model||'读取当前接口设置'}</p><small>自动使用“模型接口”中的配置。</small></div>
           </div>
           <p className="wa-notice">{link.data?.sections?.find((s:Row)=>s.section_id===sid)?.contract?.goal||'开始时自动从当前项目建立章节写作任务。'}</p>
           {preflight.data?.budget&&<p aria-label="写作预算">项目预算 {Number(preflight.data.budget.limit).toFixed(4)} · 预算占用 {Number(preflight.data.budget.used).toFixed(4)} · 可用 {Number(preflight.data.budget.available).toFixed(4)} {preflight.data.budget.currency}</p>}

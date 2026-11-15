@@ -67,7 +67,7 @@ def apply_source_review(pid,review):
     if method=='assistant_native_text_review':
         if not unit or unit['origin']!='pptx_slide' or unit['text']!=source['text']:raise ValueError('不是已读取的原生幻灯片文字')
     elif method=='assistant_native_pdf_review':
-        if not unit or unit['origin']!='pdfium_text_order' or unit['text']!=source['text'] or review.get('reviewed_page')!=source['page_number']:raise ValueError('PDF 复验页码或原文不一致')
+        if not unit or unit['origin'] not in ('pdfium_text_order','pdf_geometry_order') or unit['text']!=source['text'] or review.get('reviewed_page')!=source['page_number']:raise ValueError('PDF 复验页码或原文不一致')
     elif method=='assistant_visual_original_comparison':
         sha=review.get('visual_asset_sha256');page=db.one('SELECT images FROM pages WHERE id=?',(source['page_id'],))
         if not sha or not page or sha not in {v.get('sha256') for v in db.loads(page['images'],[])}:raise ValueError('复验图片不属于候选原页')
@@ -165,7 +165,7 @@ def grade_reference(rule,source,rows,item,job,unit):
     if len(matches)!=1:
         # Whole PDF pages can contain two grade rows; retain both with their
         # conditions rather than attributing an isolated cell to one grade.
-        if rule['statement'].strip()!=unit['text'].strip() or unit['origin'] not in ('pdfium_text_order','pdf_tagged_table','tagged_table'):return False
+        if rule['statement'].strip()!=unit['text'].strip() or unit['origin'] not in ('pdfium_text_order','pdf_geometry_order','pdf_tagged_table','tagged_table'):return False
         matches=[row for row in rows if source.get('page_number') in row['pages']]
         if not matches:return False
     row=matches[0];text='\n\n'.join(r['text'] for r in matches)
@@ -223,7 +223,7 @@ def replay(pid,job):
                     if values and values[0]['purpose']!='uncertain':recovered.append(values[0])
                 except (ValueError,TypeError):pass
             if len(recovered)==1:choice={**recovered[0],'_run_id':item.get('_run_id') or batch.get('run_id')}
-        if choice['purpose'] in ('requirement','recommendation') and (choice.get('condition_notes') or unit['origin'] not in ('pptx_slide','pdfium_text_order','ooxml_structure','native_extraction','tagged_table')):
+        if choice['purpose'] in ('requirement','recommendation') and (choice.get('condition_notes') or unit['origin'] not in ('pptx_slide','pdfium_text_order','pdf_geometry_order','ooxml_structure','native_extraction','tagged_table')):
             choice={**choice,'purpose':'conditional'}
         evidence=unit['text']
         if choice['purpose'] in ('example','counterexample'):

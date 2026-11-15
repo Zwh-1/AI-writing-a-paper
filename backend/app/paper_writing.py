@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from datetime import datetime
+from time import monotonic
 
 from fastapi import APIRouter, HTTPException, Request
 from . import db, documents, provider, rules, security, summary_billing
@@ -10,7 +12,14 @@ from .writing_agent.common import digest
 router = APIRouter()
 KIND = 'write_paper'
 VERSION = 'whole_paper.v2'
+PREPARATION_LIMIT_SECONDS = 3600
 _PHASE = ContextVar('whole_paper_phase', default=None)
+_WORKFLOW_TIMINGS = ContextVar('whole_paper_timings', default=None)
+WORKFLOW_TIMING_STEPS = (
+    'input_validation', 'snapshot_validation', 'revision_source_validation',
+    'candidate_reconstruction', 'checkpoint_read', 'candidate_provenance_validation',
+    'checkpoint_candidate_normalization', 'repository_refresh', 'checkpoint_persistence',
+)
 SECTION_FIELDS = ('id', 'title', 'kind', 'goal', 'position', 'parent_id',
                   'dependencies', 'target_words', 'current_revision_id')
 ROLES = {
@@ -48,17 +57,21 @@ def active_sections(pid):
     return db.rows("SELECT * FROM sections WHERE project_id=? AND state!='archived' ORDER BY position,id", (pid,))
 
 
-def frozen_state(pid):
-    from .writing_live import versions
+def _static_state(pid):
     project = security.require_project(pid)
     sections = active_sections(pid)
-    return {'live_sources':versions(pid), 'rule_package_id': project['rule_package_id'], 'outline_revision': project['outline_revision'],
+    return {'rule_package_id': project['rule_package_id'], 'outline_revision': project['outline_revision'],
             'brief': db.loads(project['brief'], {}), 'title': project['title'],
             'sections': [{k: s[k] for k in SECTION_FIELDS} for s in sections],
             'locks': db.rows('SELECT l.* FROM locks l JOIN sections s ON s.id=l.section_id WHERE s.project_id=? ORDER BY l.section_id,l.node_id', (pid,)),
-            'facts': db.rows('SELECT id,revision,statement,status,verification,source_ids,artifact_id FROM facts WHERE project_id=? ORDER BY id', (pid,)),
-            'references': db.rows('SELECT id,revision,metadata,file_id FROM bibliography WHERE project_id=? ORDER BY id', (pid,)),
             'terminology': db.rows('SELECT zh,en FROM terms WHERE project_id=? ORDER BY zh,en', (pid,))}
+
+
+def frozen_state(pid):
+    from .writing_live import versions
+    return {**_static_state(pid),'live_sources':versions(pid),
+            'facts':db.rows('SELECT id,revision,statement,status,verification,source_ids,artifact_id FROM facts WHERE project_id=? ORDER BY id',(pid,)),
+            'references':db.rows('SELECT id,revision,metadata,file_id FROM bibliography WHERE project_id=? ORDER BY id',(pid,))}
 
 
 def config_for(route,pid=None):
@@ -95,7 +108,7 @@ def generation_order(sections):
     return result
 
 
-def preflight(pid, route='primary'):
+def preflight(pid, route='primary', *, manuscript_revision=None):
     project = security.require_project(pid)
     sections = active_sections(pid)
     blockers = []
@@ -109,7 +122,7 @@ def preflight(pid, route='primary'):
         blockers.append('请先配置所选模型接口与密钥')
     if key:
         from .expense_evidence import preflight as expense_preflight
-        try:expense_preflight(pid,cfg,key)
+        try:expense_preflight(pid,cfg,key,manuscript_revision=manuscript_revision)
         except summary_billing.BudgetExceeded as error:blockers.append(str(error))
     package = db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?', (project['rule_package_id'], pid))
     if not package:
@@ -196,6 +209,7 @@ def start(pid: str, body: dict, request: Request):
             raise HTTPException(409, '已有整篇写作任务正在执行，请先查看或取消该任务')
         payload = {'instruction': instruction, 'provider_profile': route, 'budget_limit': cap,
                    'snapshot': snapshot, 'snapshot_hash': digest(snapshot), 'generation_order': check['generation_order'],
+                   'writing_plan': check['writing_plan'],
                    'request_signature': signature}
         if body.get('investigation_id') is not None:
             payload.update(investigation_id=body['investigation_id'], investigation_revision=body.get('investigation_revision'))
@@ -229,11 +243,16 @@ def require_task(pid, tid):
 
 def validate_snapshot(task):
     payload = db.loads(task['payload'], {})
-    current=frozen_state(task['project_id'])
-    from .writing_live import versions
-    current['live_sources']=versions(task['project_id'],task['id'])
-    if digest(current) != payload['snapshot_hash']:
-        raise HTTPException(409, {'code': 'PAPER_INPUT_CHANGED', 'message': '提纲、正文、规则、研究事实或术语已变化，已保留整篇候选；请基于当前材料重新生成。'})
+    current=_static_state(task['project_id'])
+    expected=payload.get('snapshot') or {}
+    # Materials, facts and references are checked against each completed
+    # chapter's exact provenance below. A change to an unused project item
+    # must not invalidate every chapter in an otherwise unchanged task.
+    volatile={'live_sources','facts','references'}
+    current_static={key:value for key,value in current.items() if key not in volatile}
+    expected_static={key:value for key,value in expected.items() if key not in volatile}
+    if digest(current_static) != digest(expected_static):
+        raise HTTPException(409, {'code': 'PAPER_INPUT_CHANGED', 'message': '提纲、正文、规则、研究定位或章节结构已变化，已保留整篇候选；请基于当前材料重新生成。'})
 
 
 def validate_item(pid, item):
@@ -244,14 +263,14 @@ def validate_item(pid, item):
     if not item.get('document') or documents.plain(item['document']) != item.get('text'):
         raise HTTPException(409, '候选文档与用于衔接的正文文本不一致，请重新生成')
     manifest = item.get('manifest', {})
+    for fid in manifest.get('file_ids', []):
+        if not security.file_allows_remote(fid, pid):
+            raise HTTPException(409, '整篇候选所用资料权限已变化')
     if manifest.get('evidence_bundle'):
         from .writing_retrieval import validate as validate_bundle
         validate_bundle(pid,manifest['evidence_bundle'],remote=True)
     if manifest.get('writing_state') and check_manifest(pid, manifest['writing_state']):
         raise HTTPException(409, '整篇候选所用正文或依据版本已变化')
-    for fid in manifest.get('file_ids', []):
-        if not security.file_allows_remote(fid, pid):
-            raise HTTPException(409, '整篇候选所用资料权限已变化')
     if any(source_is_excluded(pid, sid) for sid in manifest.get('source_ids', [])):
         raise HTTPException(409, '整篇候选所用来源已被排除')
     for uid, version in manifest.get('knowledge_unit_versions', {}).items():
@@ -265,19 +284,101 @@ def validate_item(pid, item):
         validate_refs(pid, manifest['knowledge_refs'], remote=True)
 
 
-def validate_request(task):
+def _workflow_timing_steps(output):
+    timings = (output or {}).get('workflow_timings') or {}
+    stored = timings.get('steps', {}) if isinstance(timings, dict) else {}
+    steps = {}
+    for name in WORKFLOW_TIMING_STEPS:
+        entry = stored.get(name, {}) if isinstance(stored, dict) else {}
+        try:
+            calls = max(0, int(entry.get('calls', 0)))
+            failures = max(0, int(entry.get('failures', 0)))
+            total = max(0.0, float(entry.get('total_seconds', 0.0)))
+            maximum = max(0.0, float(entry.get('max_seconds', 0.0)))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            calls, failures, total, maximum = 0, 0, 0.0, 0.0
+        steps[name] = {'calls': calls, 'failures': failures,
+                       'total_seconds': total, 'max_seconds': maximum}
+    return steps
+
+
+def _publish_workflow_timings(output, state):
+    output['workflow_timings'] = {
+        'schema': 'paper_workflow_timings.v1',
+        'steps': {name: {**entry,
+                         'total_seconds': round(entry['total_seconds'], 6),
+                         'max_seconds': round(entry['max_seconds'], 6)}
+                  for name, entry in state['steps'].items()},
+    }
+
+
+def _record_workflow_timing(state, name, elapsed, failed):
+    entry = state['steps'][name]
+    elapsed = max(0.0, elapsed)
+    entry['calls'] += 1
+    entry['failures'] += int(failed)
+    entry['total_seconds'] += elapsed
+    entry['max_seconds'] = max(entry['max_seconds'], elapsed)
+    if state.get('output') is not None:
+        _publish_workflow_timings(state['output'], state)
+
+
+@contextmanager
+def _measure_workflow_step(tid, name):
+    state = _WORKFLOW_TIMINGS.get()
+    if not state or state['task_id'] != tid:
+        yield
+        return
+    started = monotonic()
+    failed = False
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _record_workflow_timing(state, name, monotonic() - started, failed)
+
+
+def _persist_failed_workflow_timings(task, state):
+    attempt = task.get('attempt')
+    if not isinstance(attempt, int):
+        return
+    try:
+        with db.transaction() as connection:
+            live = connection.execute('SELECT result,attempt,status FROM tasks WHERE id=?',
+                                      (task['id'],)).fetchone()
+            if not live or live['attempt'] != attempt or live['status'] != 'running':
+                return
+            output = db.loads(live['result'], {}) or {}
+            _publish_workflow_timings(output, state)
+            connection.execute("UPDATE tasks SET result=? WHERE id=? AND attempt=? AND status='running'",
+                               (db.dumps(output), task['id'], attempt))
+    except Exception:
+        # Preserve the original task failure if diagnostics cannot be saved.
+        return
+
+
+def validate_request(task, *, reuse_repository_observation=False):
     from .knowledge_lineage import validation_scope
     from .writing_live import repository_validation_scope
     # Share only read-only checks within this boundary; each subsequent call
     # rechecks permissions, file versions and reading scopes from scratch.
-    with repository_validation_scope(), validation_scope():
-        validate_snapshot(task)
-        source = revision_source(task)
-        items = {s['section_id']: rebase_item(s, task) for s in (source or {}).get('paper_sections', [])}
-        output = db.loads(db.one('SELECT result FROM tasks WHERE id=?', (task['id'],))['result'], {})
-        items.update({s['section_id']: s for s in output.get('paper_sections', [])})
-        for item in items.values():
-            validate_item(task['project_id'], item)
+    with _measure_workflow_step(task['id'], 'input_validation'):
+        with repository_validation_scope(reuse_existing=reuse_repository_observation), validation_scope():
+            with _measure_workflow_step(task['id'], 'snapshot_validation'):
+                validate_snapshot(task)
+            with _measure_workflow_step(task['id'], 'revision_source_validation'):
+                source = revision_source(task)
+            with _measure_workflow_step(task['id'], 'candidate_reconstruction'):
+                items = {s['section_id']: rebase_item(s, task)
+                         for s in (source or {}).get('paper_sections', [])}
+            with _measure_workflow_step(task['id'], 'checkpoint_read'):
+                output = db.loads(db.one('SELECT result FROM tasks WHERE id=?', (task['id'],))['result'], {})
+                items.update({s['section_id']: s for s in output.get('paper_sections', [])})
+            with _measure_workflow_step(task['id'], 'candidate_provenance_validation'):
+                for item in items.values():
+                    validate_item(task['project_id'], item)
 
 
 def revision_source(task):
@@ -325,7 +426,7 @@ def candidate_context(task, sid=None):
     merged.update({s['section_id']: s for s in result.get('paper_sections', [])})
     return {'paper_draft_sections': [{'section_id': s['section_id'], 'title': s['title'], 'text': s['text'],
                                       'status': 'unadopted_candidate'} for s in sorted(merged.values(), key=lambda s: s['position']) if s['section_id'] != sid],
-            'paper_plan': writing_plan(payload['snapshot']['sections'], task['project_id']),
+            'paper_plan': payload.get('writing_plan') or writing_plan(payload['snapshot']['sections'], task['project_id']),
             'paper_revision': {'source_task_id': payload['revision_source_task_id'],
                                'findings': payload.get('revision_findings', []),
                                'instruction': payload.get('revision_instruction', '')} if source else None,
@@ -351,12 +452,120 @@ def map_progress(tid, text, progress):
 
 def checkpoint(tid, output):
     from .task_transitions import expected_attempt, transition
-    attempt=expected_attempt(tid)
-    live=db.one('SELECT attempt,status FROM tasks WHERE id=?',(tid,))
-    if not live:raise InterruptedError('整篇任务不存在，不能保存检查点')
-    expected_status='running' if attempt is not None else live['status']
-    if not transition(tid,live['attempt'] if attempt is None else attempt,expected_status,result=db.dumps(output)):
-        raise InterruptedError('整篇任务代次或状态已变化，旧执行者不能覆盖检查点')
+    with _measure_workflow_step(tid, 'checkpoint_persistence'):
+        attempt=expected_attempt(tid)
+        live=db.one('SELECT attempt,status FROM tasks WHERE id=?',(tid,))
+        if not live:raise InterruptedError('整篇任务不存在，不能保存检查点')
+        expected_status='running' if attempt is not None else live['status']
+        if not transition(tid,live['attempt'] if attempt is None else attempt,expected_status,result=db.dumps(output)):
+            raise InterruptedError('整篇任务代次或状态已变化，旧执行者不能覆盖检查点')
+
+
+def _preparation_elapsed(started_at):
+    try:
+        return max(0.0,(datetime.fromisoformat(db.now())-datetime.fromisoformat(started_at)).total_seconds())
+    except (TypeError,ValueError):
+        return float(PREPARATION_LIMIT_SECONDS)
+
+
+def _load_task_output(task):
+    row=db.one('SELECT result FROM tasks WHERE id=? AND project_id=?',(task['id'],task['project_id']))
+    return db.loads(row['result'],{}) or {} if row else {}
+
+
+def _save_preparation(task,output,preparation):
+    output['preparation']=preparation
+    checkpoint(task['id'],output)
+
+
+def _expire_preparation(task,output,preparation,elapsed):
+    preparation={**preparation,'status':'timed_out','elapsed_seconds':int(elapsed),
+                 'timed_out_at':db.now(),'deadline_seconds':PREPARATION_LIMIT_SECONDS}
+    _save_preparation(task,output,preparation)
+    raise HTTPException(408,{'code':'PAPER_PREPARATION_DEADLINE_EXCEEDED',
+        'message':'写作前准备超过60分钟，已停止；未在准备未完成时启动正文起草。',
+        'elapsed_seconds':int(elapsed),'deadline_seconds':PREPARATION_LIMIT_SECONDS})
+
+
+def begin_preparation(task,section_id,*,persist=True):
+    """Start or resume the first-chapter preparation clock for a whole-paper task."""
+    if task.get('kind')!=KIND:return None
+    output=_load_task_output(task)
+    preparation=output.get('preparation') or {}
+    if preparation.get('status')=='ready':return preparation
+    if preparation.get('status')=='timed_out':
+        raise HTTPException(408,{'code':'PAPER_PREPARATION_DEADLINE_EXCEEDED',
+            'message':'写作前准备已超过60分钟；请修复阻塞项后新建任务。',
+            'elapsed_seconds':preparation.get('elapsed_seconds'),
+            'deadline_seconds':PREPARATION_LIMIT_SECONDS})
+    if preparation.get('section_id')!=section_id or not preparation.get('started_at'):
+        preparation={'section_id':section_id,'status':'preparing','started_at':db.now(),
+                     'deadline_seconds':PREPARATION_LIMIT_SECONDS,'elapsed_seconds':0}
+        if persist:_save_preparation(task,output,preparation)
+        return preparation
+    elapsed=_preparation_elapsed(preparation['started_at'])
+    if elapsed>=PREPARATION_LIMIT_SECONDS:_expire_preparation(task,output,preparation,elapsed)
+    return {**preparation,'elapsed_seconds':int(elapsed)}
+
+
+def assert_preparation_deadline(task,section_id=None):
+    if task.get('kind')!=KIND:return
+    if section_id is None:
+        output=_load_task_output(task)
+        section_id=output.get('in_progress_section_id')
+        if not section_id:
+            payload=db.loads(task.get('payload'),{})
+            section_id=next(iter(payload.get('generation_order') or []),None)
+    if section_id is None:return
+    preparation=begin_preparation(task,section_id)
+    if preparation and preparation.get('status')!='ready':
+        elapsed=_preparation_elapsed(preparation['started_at'])
+        if elapsed>=PREPARATION_LIMIT_SECONDS:
+            _expire_preparation(task,_load_task_output(task),preparation,elapsed)
+
+
+def preparation_timeout_cap(task):
+    if task.get('kind')!=KIND:return None
+    output=_load_task_output(task)
+    preparation=output.get('preparation') or {}
+    if preparation.get('status')=='ready':return None
+    section_id=output.get('in_progress_section_id')
+    if not section_id:
+        payload=db.loads(task.get('payload'),{})
+        section_id=next(iter(payload.get('generation_order') or []),None)
+    if section_id is None:return None
+    assert_preparation_deadline(task,section_id)
+    preparation=_load_task_output(task).get('preparation') or {}
+    elapsed=_preparation_elapsed(preparation.get('started_at'))
+    if elapsed>=PREPARATION_LIMIT_SECONDS:
+        _expire_preparation(task,_load_task_output(task),preparation,elapsed)
+    configured=float(provider.config().get('timeout_seconds',600))
+    return min(configured,PREPARATION_LIMIT_SECONDS-elapsed)
+
+
+def finish_preparation(task,section,context,manifest):
+    """Persist the exact point at which all pre-draft work completed."""
+    if task.get('kind')!=KIND:return None
+    preparation=begin_preparation(task,section['id'])
+    if preparation.get('status')=='ready':return preparation
+    elapsed=_preparation_elapsed(preparation['started_at'])
+    if elapsed>=PREPARATION_LIMIT_SECONDS:
+        _expire_preparation(task,_load_task_output(task),preparation,elapsed)
+    ready={**preparation,'status':'ready','completed_at':db.now(),
+           'elapsed_seconds':int(elapsed),'deadline_seconds':PREPARATION_LIMIT_SECONDS,
+           'input_fingerprint':digest({key:manifest.get(key) for key in (
+               'section_id','project_grounding_hash','project_understanding_hash',
+               'argument_plan_hash','evidence_versions','permission_stamps','rule_text_hash')})}
+    output=_load_task_output(task)
+    _save_preparation(task,output,ready)
+    return ready
+
+
+def merge_preparation_state(task,output):
+    latest=_load_task_output(task)
+    for key in ('preparation','project_understanding_checkpoint'):
+        if key in latest:output[key]=latest[key]
+    return output
 
 
 def checkpoint_candidate_error(item, section_id, expected_sections):
@@ -919,7 +1128,7 @@ def _register_real_candidate_for_evaluation(task, output, payload):
             project['id'], run, case_id, variant_id,
             int(config.get('repetition', 0) or 0), answer, profile['id'],source={
                 'task_id':task['id'],'paper_hash':output['paper_hash'],'instruction':payload.get('instruction',''),
-                'context':{'chapters':chapters,'plan':writing_plan(payload['snapshot']['sections'],project['id'])}})
+                'context':{'chapters':chapters,'plan':payload.get('writing_plan') or writing_plan(payload['snapshot']['sections'],project['id'])}})
         return {'schema': 'whole_paper.evaluation.v1', 'status': 'registered',
                 'run_id': run, **registered, 'note': '整篇候选已登记为真实样本，待独立评审与分项评分。'}
     except Exception as error:
@@ -928,13 +1137,34 @@ def _register_real_candidate_for_evaluation(task, output, payload):
                 'note': '质量评测登记失败不影响候选生成，可以稍后手动登记。'}
 
 
-def run(task):
+def _run(task):
     from . import tasks, model_routing
     from .abstract_translation import chinese_abstract
     payload = db.loads(task['payload'], {})
     output = db.loads(task.get('result'), {}) or {}
-    output, rejected, invalid_run_ids = normalize_checkpoint_candidates(task, output)
-    output, diagnostic_changed = normalize_legacy_invalid_output(task, output)
+    timing_state = _WORKFLOW_TIMINGS.get()
+    if timing_state and timing_state['task_id'] == task['id']:
+        timing_state['output'] = output
+        _publish_workflow_timings(output, timing_state)
+    first_section=next(iter(payload.get('generation_order') or []),None)
+    if not output.get('paper_sections') and first_section:
+        preparation=begin_preparation(task,first_section,persist=False)
+        if preparation:
+            output['schema']=VERSION
+            output.setdefault('paper_sections',[])
+            output.setdefault('completed_run_ids',[])
+            output['total_sections']=len(payload['generation_order'])
+            output['complete']=False
+            output['preparation']=preparation
+            output['in_progress_section_id']=first_section
+            from . import tasks
+            tasks.event(task['id'],
+                f'写作前准备累计 {preparation.get("elapsed_seconds",0)//60} 分钟 / 60 分钟上限',2)
+            checkpoint(task['id'],output)
+            task['result']=db.dumps(output)
+    with _measure_workflow_step(task['id'], 'checkpoint_candidate_normalization'):
+        output, rejected, invalid_run_ids = normalize_checkpoint_candidates(task, output)
+        output, diagnostic_changed = normalize_legacy_invalid_output(task, output)
     if rejected:
         checkpoint(task['id'], output)
         task['result'] = db.dumps(output)
@@ -956,7 +1186,9 @@ def run(task):
             if now-state['last']<3 and done not in (0,total):return
             state['last']=now
             tasks.event(task['id'],f'{stage}：已处理 {done}' + (f'/{total}' if total else '') + ' 个文件',2)
-        refreshed=refresh_repository(task['project_id'],progress=report)
+        with _measure_workflow_step(task['id'], 'repository_refresh'):
+            refreshed=refresh_repository(task['project_id'],progress=report)
+        assert_preparation_deadline(task,first_section)
         if refreshed.get('refreshed'):
             payload['snapshot']['live_sources']=versions(task['project_id'])
             payload['snapshot_hash']=digest(payload['snapshot'])
@@ -968,15 +1200,21 @@ def run(task):
     output.setdefault('completed_run_ids', [])
     output['total_sections'] = len(payload['generation_order'])
     output['complete'] = False
-    checkpoint(task['id'], output)
+    completed_section_ids = {section['section_id'] for section in output['paper_sections']}
+    has_pending_sections = any(section_id not in completed_section_ids
+                               for section_id in payload['generation_order'])
+    if not has_pending_sections:
+        checkpoint(task['id'], output)
     with model_routing.task_scope(task):
         for index, sid in enumerate(payload['generation_order']):
-            if any(s['section_id'] == sid for s in output['paper_sections']):
+            if sid in completed_section_ids:
                 continue
+            section_started = monotonic()
             validate_request(task)
             section = security.require_section(sid)
-            output['in_progress_section_id'] = sid
-            checkpoint(task['id'], output)
+            if output.get('in_progress_section_id') != sid:
+                output['in_progress_section_id'] = sid
+                checkpoint(task['id'], output)
             title = f'整篇写作 {index + 1}/{output["total_sections"]}：{section["title"]}'
             before = {r['id'] for r in db.rows('SELECT id FROM generation_runs WHERE task_id=?', (task['id'],))}
             from .writing_flow import completed_invalid_draft
@@ -998,6 +1236,7 @@ def run(task):
                                                'rule_package_id': payload['snapshot']['rule_package_id'],
                                                'operation': 'revise' if payload.get('revision_source_task_id') else 'generate',
                                                'instruction': payload['instruction'], 'target_node_ids': []})
+                output=merge_preparation_state(task,output)
                 candidate_document=item.get('document') if isinstance(item,dict) else None
                 candidate_text=documents.plain(candidate_document) if candidate_document else ''
                 if not candidate_document or not candidate_text.strip():
@@ -1009,12 +1248,28 @@ def run(task):
                     raise ValueError(f'“{section["title"]}”未形成有效候选：{detail}。已保留全文进度、逐次校验记录与原始响应')
             item.update(title=section['title'], kind=section['kind'], position=section['position'])
             output['paper_sections'].append(item)
+            completed_section_ids.add(sid)
+            pending=output.get('pending_chapter_candidate')
+            if isinstance(pending,dict) and pending.get('section_id')==sid:
+                output.pop('pending_chapter_candidate',None)
             checks = [c for c in output.get('section_checks', []) if c['section_id'] != sid]
             checks.append(section_check(section, item))
             output['section_checks'] = checks
             output['completed_sections'] = len(output['paper_sections'])
             output['revised_sections'] = len([s for s in output['paper_sections'] if s['section_id'] in payload.get('revision_section_ids', [])])
-            output['completed_run_ids'] += [r['id'] for r in db.rows('SELECT id FROM generation_runs WHERE task_id=?', (task['id'],)) if r['id'] not in before]
+            task_runs = db.rows('SELECT id,status,usage,cost FROM generation_runs WHERE task_id=?', (task['id'],))
+            chapter_runs = [run for run in task_runs if run['id'] not in before]
+            output['completed_run_ids'] += [run['id'] for run in chapter_runs]
+            usage_rows = [db.loads(run.get('usage'), {}) or {} for run in chapter_runs]
+            token_totals = {key: sum(int(row.get(key) or 0) for row in usage_rows)
+                            for key in ('input_tokens', 'output_tokens')}
+            output.setdefault('section_timings', {})[sid] = {
+                'elapsed_seconds': round(monotonic() - section_started, 3),
+                'request_count': len(chapter_runs),
+                'known_cost': round(sum(run['cost'] for run in chapter_runs if run.get('cost') is not None), 8),
+                'unpriced_request_count': sum(run.get('cost') is None for run in chapter_runs),
+                **token_totals,
+            }
             output.pop('in_progress_section_id', None)
             output.pop('invalid_output', None)
             checkpoint(task['id'], output)
@@ -1061,6 +1316,21 @@ def run(task):
     checkpoint(task['id'], output)
     tasks.event(task['id'], '整篇候选已完成，等待统一审阅与写入', 95)
     return output
+
+
+def run(task):
+    initial = db.loads(task.get('result'), {}) or {}
+    state = {'task_id': task['id'], 'steps': _workflow_timing_steps(initial), 'output': None}
+    token = _WORKFLOW_TIMINGS.set(state)
+    try:
+        output = _run(task)
+        _publish_workflow_timings(output, state)
+        return output
+    except BaseException:
+        _persist_failed_workflow_timings(task, state)
+        raise
+    finally:
+        _WORKFLOW_TIMINGS.reset(token)
 
 
 @router.get('/projects/{pid}/paper-writing/{tid}/review')
@@ -1183,7 +1453,8 @@ def revise(pid: str, tid: str, body: dict, request: Request):
     if not issue_ids and not instruction.strip():
         raise HTTPException(422, '请填写修订要求，或选择具体审阅问题')
     route = body.get('provider_profile', source_payload['provider_profile'])
-    check = preflight(pid, route)
+    check = preflight(pid, route,manuscript_revision={'source_task_id':tid,
+        'paper_hash':output['paper_hash'],'budget_limit':body.get('budget_limit')})
     if not check['can_start']:
         raise HTTPException(422, {'code': 'PAPER_NOT_READY', 'message': '；'.join(check['blockers'])})
     if db.one("SELECT id FROM tasks WHERE project_id=? AND kind=? AND status IN ('queued','running')", (pid, KIND)):
@@ -1201,6 +1472,7 @@ def revise(pid: str, tid: str, body: dict, request: Request):
     snapshot = frozen_state(pid)
     payload = {'instruction': source_payload.get('instruction', ''), 'provider_profile': route, 'budget_limit': cap,
                'snapshot': snapshot, 'snapshot_hash': digest(snapshot), 'generation_order': check['generation_order'],
+               'writing_plan': check['writing_plan'],
                'revision_source_task_id': tid, 'source_paper_hash': output['paper_hash'],
                'revision_instruction': instruction.strip(), 'revision_section_ids': [s for s in check['generation_order'] if s in scope],
                'selected_section_ids': sorted(selected), 'revision_findings': [findings[fid] for fid in dict.fromkeys(issue_ids)],
@@ -1327,6 +1599,32 @@ def resume_normalized(task, body):
     return task_response(require_task(fresh['project_id'], fresh['id']))
 
 
+def _mark_interrupted_requests(task,rows):
+    marked=[]
+    for row in rows:
+        if row['status'] not in ('pending','sent'):continue
+        db.execute("UPDATE generation_runs SET status='outcome_unknown',error=COALESCE(error,?) WHERE id=? AND task_id=? AND project_id=? AND status IN ('pending','sent')",
+            ('本地执行器已中断，远端执行情况未知；片段及费用预留保留',row['id'],task['id'],task['project_id']))
+        marked.append(row['id'])
+    return marked
+
+
+@db.atomic
+def reconcile_stopped_review_requests(task):
+    """Repair the interrupted-review state left by older worker recovery."""
+    live=db.one('SELECT * FROM tasks WHERE id=? AND project_id=?',(task['id'],task['project_id']))
+    if (not live or live['kind']!=KIND or live['status'] not in ('outcome_unknown','incomplete')
+            or live['lease_until'] is not None and live['lease_until']>=__import__('time').time()):return []
+    output=db.loads(live.get('result'),{}) or {}
+    if (not output.get('complete') or not output.get('whole_paper_review_required')
+            or (output.get('whole_paper_review') or {}).get('status')=='completed'):return []
+    rows=db.rows("SELECT id,status FROM generation_runs WHERE task_id=? AND project_id=? AND status IN ('pending','sent')",(live['id'],live['project_id']))
+    marked=_mark_interrupted_requests(live,rows)
+    if marked:db.audit(live['project_id'],'stopped_paper_review_requests_reconciled',{
+        'task_id':live['id'],'run_ids':marked,'remote_outcome':'unknown','reservations_retained':True})
+    return marked
+
+
 @db.atomic
 def recover(task):
     from .task_transitions import transition
@@ -1339,6 +1637,9 @@ def recover(task):
         checkpoint(task['id'], output)
         task['result'] = db.dumps(output)
     unsafe = uncheckpointed_runs(task)
+    # Both generation and the post-generation review can lose their executor.
+    # Fenced local sends become unknown; this never claims remote cancellation.
+    _mark_interrupted_requests(task,unsafe)
     if output.get('complete') and output.get('whole_paper_review_required') and (output.get('whole_paper_review') or {}).get('status')!='completed':
         status='outcome_unknown' if any(r['status'] in ('pending','sent','outcome_unknown') for r in unsafe) else 'incomplete'
         error='全文候选已保存，全文审查尚未完成；按原任务检查点恢复审查。'
@@ -1347,9 +1648,6 @@ def recover(task):
     elif unsafe:
         status = 'outcome_unknown' if any(r['status'] in ('pending', 'sent', 'outcome_unknown') for r in unsafe) else 'incomplete'
         error = '进程中断，已保存整篇候选进度；未完成部分可能已在远端执行，请核实后继续。'
-        for row in unsafe:
-            if row['status'] in ('sent', 'pending'):
-                db.execute("UPDATE generation_runs SET status='outcome_unknown' WHERE id=?", (row['id'],))
     else:
         status, error = 'queued', None
     if rejected:

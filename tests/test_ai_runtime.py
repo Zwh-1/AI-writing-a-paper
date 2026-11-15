@@ -25,6 +25,7 @@ def live_task(client):
 
 def test_new_tasks_freeze_runtime_and_historical_tasks_remain_legacy(live_task):
     saved=policy.frozen(live_task)
+    assert saved['max_parallel_checks']==3
     policy.save({'new_task_engine':'legacy','new_task_quality':'legacy'})
     assert saved['engine']=='langgraph_v1'
     assert policy.frozen(live_task)==saved
@@ -43,6 +44,7 @@ def test_invalid_policy_rejected(client,body):
 def test_gateway_uses_real_runnable_once_without_uploading_text(live_task,monkeypatch):
     monkeypatch.setenv('LANGSMITH_TRACING','true')
     monkeypatch.setenv('LANGSMITH_ENDPOINT','https://invalid.example')
+    monkeypatch.delenv('LANGSMITH_API_KEY',raising=False)
     import requests
     monkeypatch.setattr(requests.Session,'request',lambda *a,**k:pytest.fail('No external tracing allowed'))
     calls=[]
@@ -55,6 +57,19 @@ def test_gateway_uses_real_runnable_once_without_uploading_text(live_task,monkey
     assert calls[0]['user']==secret
     assert secret not in db.dumps(db.rows('SELECT * FROM ai_runtime_events'))
     assert telemetry.summary(live_task['project_id'])['events']==1
+
+
+def test_langsmith_tracing_requested_by_default_but_requires_api_key(monkeypatch):
+    from app.ai_runtime import langsmith_tracing
+    monkeypatch.delenv('LANGSMITH_TRACING',raising=False)
+    monkeypatch.delenv('LANGSMITH_API_KEY',raising=False)
+    assert langsmith_tracing.status()['requested']
+    assert not langsmith_tracing.enabled()
+    monkeypatch.setenv('LANGSMITH_API_KEY','test-key')
+    assert langsmith_tracing.enabled()
+    assert langsmith_tracing.status()['enabled']
+    monkeypatch.setenv('LANGSMITH_TRACING','false')
+    assert not langsmith_tracing.enabled()
 
 
 def test_gateway_unknown_error_not_retried(live_task):

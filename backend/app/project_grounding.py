@@ -31,10 +31,14 @@ QUESTIONS={
     'tests':'测试定义覆盖哪些行为，有无独立的执行记录？',
 }
 ORDER={
+    'introduction':('overview','business'),
+    'literature':('overview',),
     'requirements':('overview','entry','business','permissions','data','configuration','contracts','tests'),
     'system_design':('overview','configuration','entry','business','data','contracts','permissions','tests'),
     'implementation':('overview','entry','business','contracts','data','permissions','configuration','tests'),
     'results':('overview','tests','business','permissions','configuration','contracts','entry','data'),
+    'conclusion':('overview',),
+    'abstract':('overview',),
 }
 DEPENDENCY=re.compile(r'(?:^|/)(?:node_modules|vendor|third_party|third-party|external|dist|build|coverage|logs|archive|\.git)(?:/|$)',re.I)
 
@@ -66,8 +70,10 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
     binding=db.one('SELECT root_path_local FROM repository_bindings WHERE id=? AND project_id=?',(snapshot['binding_id'],pid))
     root_hint=(binding['root_path_local'] if binding else '').replace('\\','/').lower()
     diagnostic_source='/.runtime/' in root_hint and 'frozen' in root_hint
-    files=db.rows('SELECT relative_path FROM repository_snapshot_files WHERE snapshot_id=? ORDER BY relative_path',(snapshot_id,))
-    paths=[row['relative_path'] for row in files]
+    from . import project_map
+    map_rows=project_map.files(pid,snapshot_id,limit=5000)
+    map_by_path={row['relative_path']:row for row in map_rows}
+    paths=list(map_by_path)
     own=[path for path in paths if not DEPENDENCY.search(path) and PurePosixPath(path).name not in
          {'AGENTS.md','AI_AGENT_RULES.md','CODEX.md','CLAUDE.md','GEMINI.md'}]
     # The actual project overview informs navigation relevance, never supplies
@@ -75,7 +81,7 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
     # reading range. Domain terms beat generic names such as migration/config.
     overview=next((path for path in own if path.lower()=='readme.md'),None)
     if overview:
-        heading=repository.read(pid,snapshot_id,overview,1,35,remote=True)['text']
+        heading=map_by_path[overview]['summary']
         query+=' '+' '.join(re.findall(r'\b[A-Za-z][A-Za-z0-9_]{2,}\b',heading)[:24])
         for term,aliases in {'学生':'student','凭证':'credential sbt token','档案':'profile record',
                              '发行':'issuer issuance','核验':'verifier verification','审批':'approval review',
@@ -84,7 +90,11 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
     order=ORDER.get(section.get('kind'),tuple(CATEGORIES))
     selected=[];by_category={}
     for category in order:
-        ranked=sorted([path for path in own if category in categories(path)],key=lambda p:_rank(p,query))
+        matches=project_map.matching_files(pid,snapshot_id,query,categories=[category],limit=160)
+        ranked=[row['relative_path'] for row in matches if row['relative_path'] in map_by_path]
+        if not ranked:
+            ranked=[path for path in own if category in map_by_path[path]['category'].split(',')]
+        ranked=sorted(dict.fromkeys(ranked),key=lambda p:_rank(p,query))
         if category=='overview':ranked.sort(key=lambda path:(path.lower()!='readme.md',_rank(path,'')[0],len(PurePosixPath(path).parts),len(path),path))
         if category=='configuration':ranked.sort(key=lambda path:('/' in path,_rank(path,query)))
         if category=='business':ranked.sort(key=lambda path:(_rank(path,query)[0],
@@ -187,6 +197,7 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
                           'support':'not_assessed'})
     dossier={'schema':VERSION,'snapshot_id':snapshot_id,'readings':readings,'questions':questions,
              'source_binding_kind':'diagnostic_frozen_copy' if diagnostic_source else 'bound_repository',
+             'project_map':project_map.overview(pid,snapshot_id),
              'candidate_files':list(dict.fromkeys([*selected,*[path for category in order for path in by_category[category][:8]]]))[:100],
              'required_evidence_ids':list(dict.fromkeys(required)),
              'gaps':gaps,'coverage':{'repository_files':len(paths),'read_files':len({r['path'] for r in readings}),

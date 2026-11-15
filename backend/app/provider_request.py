@@ -27,7 +27,9 @@ def resolve_attempt_config(endpoint_config, frozen_config, options=None):
     if frozen_config.get('agent_transport'):
         for name in ('thinking_enabled','reasoning_effort','json_mode','reconcile_billing'):
             if name in frozen_config:actual[name]=frozen_config[name]
-        actual['streaming']=False
+        text_stream=bool(frozen_config.get('agent_text_streaming') and frozen_config.get('streaming')
+                         and actual.get('streaming') and actual['protocol']=='openai')
+        actual.update(streaming=text_stream,agent_text_streaming=text_stream)
     return actual
 
 
@@ -39,10 +41,14 @@ def prepare(system,user,cfg,images=None,*,streaming=False,key=None):
     if protocol not in ('openai','responses') or not cfg.get('model') or 'gemini' in cfg['model'].lower():
         raise ProviderError('模型或协议不可用，请检查已配置的模型ID')
     if agent and images:raise ProviderError('原生调查请求不能附加隐式图像')
-    if agent and streaming:raise ProviderError('原生调查使用已验证的非流式消息协议')
     frame=json.loads(user) if agent else {}
     if agent and not isinstance(frame,dict):raise ProviderError('调查消息必须是对象')
     history=frame.get('messages',[]);tools=frame.get('tools',[])
+    if agent and streaming:
+        text_only=(cfg.get('agent_text_streaming') and protocol=='openai' and not tools and 'items' not in frame
+                   and isinstance(history,list) and bool(history) and all(isinstance(row,dict)
+                       and row.get('role')!='tool' and not row.get('tool_calls') for row in history))
+        if not text_only:raise ProviderError('原生工具和历史消息继续使用非流式协议；仅纯文本审查允许流式')
     limit=int(cfg['max_output_tokens'])
     if protocol=='responses':
         content=[{'type':'input_text','text':user}]+[{'type':'input_image','image_url':'data:'+i['mime']+';base64,'+i['data']} for i in images]

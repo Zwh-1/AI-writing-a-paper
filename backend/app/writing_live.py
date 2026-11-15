@@ -15,18 +15,26 @@ from .writing_agent.common import digest
 router = APIRouter()
 _REPOSITORY_WATCH={}
 _REPOSITORY_VALIDATION=ContextVar('writing_repository_validation',default=None)
+_LIVE_VERSIONS_VALIDATION=ContextVar('writing_live_versions_validation',default=None)
 
 
 @contextmanager
-def repository_validation_scope():
+def repository_validation_scope(*, reuse_existing=False):
     """Reuse one filesystem observation inside a pure read-only validation.
 
     The caller must leave this scope before writes, events or HTTP. A new scope
     always observes the filesystem again; this is not the UI's timed cache.
+    Only a nested check in the same read-only phase may explicitly reuse it.
     """
+    if reuse_existing and _REPOSITORY_VALIDATION.get() is not None:
+        yield
+        return
     token=_REPOSITORY_VALIDATION.set({})
+    versions_token=_LIVE_VERSIONS_VALIDATION.set({})
     try:yield
-    finally:_REPOSITORY_VALIDATION.reset(token)
+    finally:
+        _LIVE_VERSIONS_VALIDATION.reset(versions_token)
+        _REPOSITORY_VALIDATION.reset(token)
 
 
 def versions(pid, ignore_task=None):
@@ -45,6 +53,29 @@ def versions(pid, ignore_task=None):
             'repositories':db.rows('SELECT id,scope_revision,egress_policy FROM repository_bindings WHERE project_id=? ORDER BY id',(pid,)),
             'artifacts':assets,'format':db.setting('format:'+pid,{}),'template':db.setting('template:'+pid),
             'figure_policy':db.setting('figure_policy:'+pid,{})}
+
+
+def validation_versions(pid, ignore_task=None):
+    """Reuse bulk input reads within one gate while refreshing access controls."""
+    cache=_LIVE_VERSIONS_VALIDATION.get()
+    if cache is None:return versions(pid,ignore_task)
+    key=(pid,ignore_task)
+    if key not in cache:
+        cache[key]=versions(pid,ignore_task)
+        return deepcopy(cache[key])
+
+    # Permission and project-access changes must remain visible even while
+    # immutable input hashes are shared across candidates in this read phase.
+    security.require_project(pid)
+    current=deepcopy(cache[key])
+    head=db.one('SELECT core_version_id,target_snapshot_id,contract_heads_json FROM writing_project_state WHERE project_id=?',(pid,))
+    current['writing_state']=head or {'core_version_id':None,'target_snapshot_id':None,'contract_heads_json':'{}'}
+    clock=db.one('SELECT materials,bibliography FROM project_change_clock WHERE project_id=?',(pid,))
+    current['material_revision']=clock['materials'] if clock else 0
+    current['bibliography_revision']=clock['bibliography'] if clock else 0
+    current['files']=db.rows('SELECT id,name,sha256,role,egress,active,status FROM files WHERE project_id=? ORDER BY id',(pid,))
+    current['repositories']=db.rows('SELECT id,scope_revision,egress_policy FROM repository_bindings WHERE project_id=? ORDER BY id',(pid,))
+    return current
 
 
 def repository_status(pid, progress=None):
@@ -234,6 +265,7 @@ def prepare(pid,section,query,task_id=None):
              'project_source_policy':'项目核心与章节合同是研究意图，代码观察、测试定义、实际运行和部署证据必须分开。仅使用给定完整观察范围，不能把静态代码当测试通过。',
              'available_visuals':assets,'format_context':{k:formatting[k] for k in ('config','conflicts','version')},'project_input_gaps':gaps}
     manifest={'live_input_versions':versions(pid,task_id),'evidence_versions':{i['id']:i['origin_version'] for i in items},
+              'project_snapshot_used':bool(grounding) or any(i.get('origin_type')=='code' for i in items),
               'permission_stamps':{i['id']:evidence.permission_stamp(pid,i['id']) for i in items},
               'asset_versions':{a['id']:digest([a['sha256'],db.loads(a['metadata'],{})]) for a in db.rows('SELECT * FROM artifacts WHERE project_id=?',(pid,)) if any(x['id']==a['id'] for x in assets)}}
     if grounding:
@@ -257,11 +289,54 @@ def prepare(pid,section,query,task_id=None):
     return payload,manifest,items
 
 
+def scoped_versions(snapshot,manifest):
+    """Project a full project snapshot onto inputs actually supplied to a chapter."""
+    if not isinstance(snapshot,dict) or not any(key in manifest for key in
+            ('file_ids','section_id','asset_versions','evidence_versions','knowledge_unit_versions',
+             'fact_versions','reference_versions')):
+        return snapshot
+    file_ids=set(manifest.get('file_ids',[]))
+    section_id=manifest.get('section_id')
+    asset_ids=set(manifest.get('asset_versions',{}))
+    state=snapshot.get('writing_state') or {}
+    heads=state.get('contract_heads_json',{})
+    if isinstance(heads,str):heads=db.loads(heads,{})
+    if not isinstance(heads,dict):heads={}
+    return {
+        'writing_state':{'core_version_id':state.get('core_version_id'),
+                         'target_snapshot_id':state.get('target_snapshot_id') if manifest.get('project_snapshot_used',True) else None,
+                         'section_contract':heads.get(section_id) if section_id else heads},
+        'files':[row for row in snapshot.get('files',[]) if row.get('id') in file_ids],
+        'knowledge_heads':[row for row in snapshot.get('knowledge_heads',[]) if row.get('file_id') in file_ids],
+        'selections':[row for row in snapshot.get('selections',[])
+                      if section_id is None or row.get('section_id')==section_id],
+        'artifacts':[row for row in snapshot.get('artifacts',[]) if row.get('id') in asset_ids],
+        'repositories':snapshot.get('repositories',[]),
+        'format':snapshot.get('format'),'template':snapshot.get('template'),
+        'figure_policy':snapshot.get('figure_policy')}
+
+
 def validate(pid,manifest,task_id=None):
-    if manifest.get('live_input_versions') is not None and manifest['live_input_versions']!=versions(pid,task_id):
+    expected=manifest.get('live_input_versions')
+    current=validation_versions(pid,task_id) if expected is not None else None
+    if expected is not None and scoped_versions(expected,manifest)!=scoped_versions(current,manifest):
         raise HTTPException(409,{'code':'WRITING_INPUT_CHANGED','message':'项目、资料、文献、图表或格式已更新，请基于当前依据重新生成候选'})
-    if manifest.get('live_input_versions') is not None and repository_status(pid).get('changed'):
-        raise HTTPException(409,{'code':'PROJECT_SOURCE_CHANGED','message':'绑定项目的当前文件已变化，已保留候选；请更新项目依据后重新核对或生成'})
+    status=repository_status(pid) if manifest.get('live_input_versions') is not None else {'changed':False}
+    if status.get('changed'):
+        used_paths=set();uses_project=manifest.get('project_snapshot_used',True)
+        from .writing_agent import evidence
+        for identity in manifest.get('evidence_versions',{}):
+            try:item=evidence.get(pid,identity,remote=True)
+            except HTTPException:continue
+            if item.get('origin_type')=='code':
+                uses_project=True
+                path=(item.get('payload') or {}).get('path') or (item.get('payload') or {}).get('relative_path')
+                if isinstance(path,str) and path.strip():used_paths.add(path.replace('\\','/').casefold())
+        if status.get('unavailable') and uses_project:
+            raise HTTPException(409,{'code':'PROJECT_SOURCE_CHANGED','message':'绑定项目不可读取，已保留候选；请恢复项目目录后重新核对或生成'})
+        changed={path.replace('\\','/').casefold() for path in status.get('changed_files',[])}
+        if changed & used_paths or uses_project and not used_paths:
+            raise HTTPException(409,{'code':'PROJECT_SOURCE_CHANGED','message':'本章实际使用的项目代码已变化，已保留候选；请更新项目依据后重新核对或生成'})
 
 
 @router.get('/projects/{pid}/writing-live')

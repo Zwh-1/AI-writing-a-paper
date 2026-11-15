@@ -126,6 +126,24 @@ def test_patch_changes_only_authorized_paragraph_and_does_not_mutate_original():
     assert receipt['unchanged_paragraphs_byte_preserved']
 
 
+def test_patch_context_omits_duplicate_rule_package_and_unrelated_manuscript():
+    value=candidate()
+    issues=[{'paragraph_index':1,'rule_id':'r-specific','message':'修正规则问题'}]
+    approved=patches.contract(value,issues)
+    context={'project':{'title':'测试'},'section':{'id':'s','title':'章节'},
+        'operation':'generate','instruction':'保持证据','rules':'全部规则'*1000,
+        'rule_applications':[{'id':'r-mandatory','modality':'mandatory','statement':'必须约束'},
+                             {'id':'r-specific','modality':'recommendation','statement':'本次涉及'},
+                             {'id':'r-unrelated','modality':'recommendation','statement':'不相关'}],
+        'paper_draft_sections':[{'section_id':'other','text':'其他章节'*1000}],
+        'chapter_materials':{'database_tables':[]},'references':[],'sources':[],
+        'project_evidence':[],'knowledge_units':[],'facts':[],'document_readings':[]}
+    request=writing_flow._revision_patch_available_context(context,value,issues,1,approved)
+    assert 'rules' not in request and 'paper_draft_sections' not in request
+    assert {row['id'] for row in request['rule_applications']}=={'r-mandatory','r-specific'}
+    assert [row['paragraph_index'] for row in request['candidate_to_repair']['paragraphs']]==[1]
+
+
 @pytest.mark.parametrize('change',['candidate_hash','old_hash','target','duplicate','claim','citation','top_level','full_rewrite'])
 def test_patch_conflicts_are_atomic_and_cannot_expand_scope(change):
     value=candidate(); prior=deepcopy(value); approved=patches.contract(value,[{'paragraph_index':1}])

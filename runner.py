@@ -74,6 +74,33 @@ if __name__=='__main__':
     elif mode=='worker':
         from app.worker_supervisor import supervise
         raise SystemExit(supervise())
+    elif mode=='project-skills':
+        import argparse,json
+        from app import project_skill_bundles,rule_skill_summaries,tasks,db
+        cli=argparse.ArgumentParser(description='Export project writing skills locally')
+        cli.add_argument('project_id');cli.add_argument('destination');cli.add_argument('--enable',action='store_true')
+        cli.add_argument('--summarize-rules',action='store_true',help='Generate a current AI writing guide before export; model requests may incur cost')
+        options=cli.parse_args(sys.argv[2:])
+        if options.summarize_rules:
+            import time
+            summary_task={'status':'succeeded','error':None}
+            if not rule_skill_summaries.status(options.project_id)['summary_current']:
+                summary_task_id=rule_skill_summaries.enqueue(options.project_id)['task_id']
+                deadline=time.monotonic()+1800
+                while True:
+                    summary_task=db.one('SELECT id,status,error FROM tasks WHERE id=?',(summary_task_id,))
+                    if not summary_task:raise SystemExit('Rule guide generation task no longer exists')
+                    if summary_task['status'] not in ('queued','running'):break
+                    if tasks.run_one(summary_task_id):continue
+                    if time.monotonic()>=deadline:
+                        raise SystemExit('Timed out waiting for the rule guide task; it remains queued or running')
+                    time.sleep(0.25)
+            if summary_task['status']!='succeeded':raise SystemExit('Rule guide generation did not complete: '+str(summary_task['error'] or summary_task['status']))
+            if not rule_skill_summaries.status(options.project_id)['summary_current']:
+                raise SystemExit('The rule package changed; the current guide was not generated, so no skill was exported')
+        result=project_skill_bundles.export(options.project_id,options.destination,require_rule_summary=options.summarize_rules)
+        if options.enable:project_skill_bundles.enable(options.project_id)
+        print(json.dumps(result,ensure_ascii=False))
     elif mode=='worker-child':
         from app.worker_supervisor import run_child
         raise SystemExit(run_child())

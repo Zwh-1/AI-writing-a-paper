@@ -18,21 +18,30 @@ def scenario(env,monkeypatch,failure,*,critical=False,complete=True):
         'source_ids':[context['sources'][0]['id']]}],'missing_materials':['真实运行记录仍待补证']}))[0]
     if critical:candidate['paragraphs'][0]['claim_spans']=[{'local_id':'c1','text':'不在正文中的主张。'}]
     before_context,before_manifest=deepcopy(context),deepcopy(manifest)
-    calls={'semantic':0,'revision':0};unknown_id='unresolved-existing-run';blocked=[]
+    calls={'semantic':0,'revision':0};unknown_id='unresolved-existing-run';blocked=[];budget_due=[]
     original_preflight=expense_evidence.preflight
     def preflight(*args,**kwargs):
-        if failure=='budget' and calls['semantic']:
+        if failure=='budget' and budget_due:
             blocked.append(1);raise BudgetExceeded('项目仍有费用未核实请求，禁止新模型请求')
         return original_preflight(*args,**kwargs)
     monkeypatch.setattr(expense_evidence,'preflight',preflight)
+    if failure=='budget':
+        original_cached_call=writing_flow._cached_call
+        def revision_budget(task,system,request,manifest,*,stage,index=0):
+            # The original must finish every quality checkpoint before an
+            # optional-edit failure can preserve it. Inject at that boundary;
+            # an unknown request during initial review correctly stops it.
+            if stage=='evidence_revision' and not budget_due:
+                db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,reserved,created_at) '
+                    'VALUES(?,?,?,?,?,?,?,?,?)',(unknown_id,task['id'],task['project_id'],'outcome_unknown','fixture','openai',
+                    db.dumps({'section_id':section['id'],'writing_stage':'evidence_revision','writing_unit_index':9}),.546764,db.now()))
+                budget_due.append(True)
+            return original_cached_call(task,system,request,manifest,stage=stage,index=index)
+        monkeypatch.setattr(writing_flow,'_cached_call',revision_budget)
     def transport(system,user,images=None):
         payload=db.loads(user)
         if 'claim_reviews' in system:
             calls['semantic']+=1
-            if failure=='budget':
-                db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,reserved,created_at) '
-                    'VALUES(?,?,?,?,?,?,?,?,?)',(unknown_id,task['id'],task['project_id'],'outcome_unknown','fixture','openai',
-                    db.dumps({'section_id':section['id'],'writing_stage':'evidence_revision','writing_unit_index':9}),.546764,db.now()))
             return response({'claim_reviews':[{'claim_id':claim['claim_id'],'support':'unsupported',
                 'source_quotes':[],'reason':'未解决的来源支持缺口'} for claim in payload['claims']],
                 'point_reviews':[],'findings':[]})

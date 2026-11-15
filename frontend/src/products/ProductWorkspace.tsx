@@ -16,6 +16,7 @@ import {
 } from "../workspace/WorkspaceContext";
 import SourceCard from "../workspace/SourceCard";
 import ProductRelations from "./ProductRelations";
+import VisualAssistant from "../visuals/VisualAssistant";
 import "./products.css";
 
 type Section = {
@@ -68,6 +69,9 @@ export default function ProductWorkspace({
   const catalog = useWorkspaceResource<ProductCatalog>(
     productsPath(pid) + "?" + parameters,
     0,
+  );
+  const previewAsset = useWorkspaceResource<Record<string, any>>(
+    preview?.source_ref.type === 'asset' ? `/projects/${pid}/studio/assets/${preview.source_ref.id}/metadata` : '', 0,
   );
   const sections = useWorkspaceResource<Section[]>(
     `/projects/${pid}/sections`,
@@ -517,6 +521,7 @@ export default function ProductWorkspace({
             />
           )}
           <pre>{preview.text}</pre>
+          {previewAsset.data && ['paper-image-v1', 'paper-visuals-v1'].includes(previewAsset.data.metadata?.generator) && <VisualAssistant key={preview.source_ref.id} pid={pid} asset={previewAsset.data} onSaved={catalog.load} />}
         </section>
       )}
       {proposal && (

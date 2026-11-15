@@ -3,7 +3,7 @@ import io
 import re
 from . import db, security
 
-ENGINE = 'native-structure-v5-complete-views'
+ENGINE = 'native-structure-v6-pdf-layout'
 STRATEGIES = {'paragraphs', 'page'}
 
 
@@ -16,35 +16,8 @@ def spans(text, strategy='paragraphs'):
 
 
 def pdf_pages(original):
-    import pypdfium2 as pdfium
-    pdf = pdfium.PdfDocument(str(security.safe_object(original['sha256'])))
-    try:
-        for number in range(len(pdf)):
-            page = pdf[number]
-            tp = page.get_textpage()
-            try:
-                text = tp.get_text_bounded()
-                blocks = []
-                for a, b in spans(text):
-                    quote = text[a:b].strip()
-                    box = None
-                    search = tp.search(quote)
-                    try:
-                        match = search.get_next()
-                        if match:
-                            boxes = [tp.get_charbox(i) for i in range(match[0], match[0] + match[1])]
-                            if boxes:
-                                box = [min(x[0] for x in boxes), min(x[1] for x in boxes), max(x[2] for x in boxes), max(x[3] for x in boxes)]
-                    finally:
-                        search.close()
-                    blocks.append({'start': a, 'end': b, 'bbox': box})
-                yield {'number': number + 1, 'text': text, 'blocks': blocks, 'origin': 'pdfium_text_order',
-                       'page_size': list(page.get_size()), 'coordinate_system': 'pdf_points_bottom_left', 'physical_page': True}
-            finally:
-                tp.close()
-                page.close()
-    finally:
-        pdf.close()
+    from .pdf_extraction import extract_pdf
+    yield from extract_pdf(security.safe_object(original['sha256']).read_bytes())
 
 
 def docx_pages(original):
@@ -111,20 +84,22 @@ def candidates(page, strategy):
         value = text[a:b]
         if not value.strip():
             continue
-        issues = list(page.get('observation_issues',[]))
-        if page['origin'] in ('pdfium_text_order','pptx_slide'):
+        issues = list(page.get('observation_issues',[])) + list(page.get('issues',[]))
+        if page['origin'] in ('pdfium_text_order','pdf_geometry_order','pptx_slide'):
             issues.append('reading_order_needs_review')
         if page['origin']=='pptx_slide':issues.append('teaching_scope_needs_review')
         if '\ufffd' in value:
             issues.append('replacement_characters')
         kind = block.get('kind', 'table' if ' | ' in value or len(re.findall(r'\S[ \t]{3,}\S', value)) >= 3 else 'paragraph')
+        if kind=='figure':issues.append('figure_requires_original_view')
+        if kind=='formula':issues.append('formula_needs_original_review')
         if page['origin'] not in ('ooxml_structure',) and strategy == 'paragraphs':
             issues.append('boundary_inferred')
         if not value.rstrip().endswith(('。', '！', '？', '.', '!', '?', '”', '」', '）', ')', ':', '：')) and kind != 'heading':
             issues.append('possible_continuation')
         if kind == 'table':
             issues.append('table_header_and_notes_need_review')
-        if page['origin'] not in ('ooxml_structure', 'native_extraction', 'pdfium_text_order', 'legacy_extraction','pptx_slide'):
+        if page['origin'] not in ('ooxml_structure', 'native_extraction', 'pdfium_text_order', 'pdf_geometry_order', 'legacy_extraction','pptx_slide'):
             issues.append('transcript_needs_original_comparison')
         if page['origin']=='assistant_visual_excerpt':
             issues=[issue for issue in issues if issue!='transcript_needs_original_comparison']

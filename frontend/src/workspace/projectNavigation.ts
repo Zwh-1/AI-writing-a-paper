@@ -87,7 +87,8 @@ export const projectPageLabel = (page: string) =>
 
 export function projectBreadcrumb(page: string) {
   if (page === "overview") return "项目概览";
-  if (page === "settings") return "接口与设置";
+  if (page === "models") return "模型接口";
+  if (page === "settings") return "设置";
   const group = workspaceForPage(page);
   return group ? `${group.label} · ${projectPageLabel(page)}` : "";
 }

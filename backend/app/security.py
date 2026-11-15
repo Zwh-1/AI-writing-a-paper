@@ -1,4 +1,5 @@
-import os, ctypes, secrets, hashlib
+import os, ctypes, secrets, hashlib, contextvars, threading
+from contextlib import contextmanager
 from pathlib import Path
 from ctypes import wintypes
 from fastapi import HTTPException
@@ -100,19 +101,39 @@ def require_section(sid):
     if not section: raise HTTPException(404,'章节不存在')
     return section
 
+_REDACTION = contextvars.ContextVar('paper_redaction_session', default=None)
+
+
+@contextmanager
+def redaction_session():
+    """Read credential masks once per read operation, never across requests."""
+    current = _REDACTION.get()
+    if current is not None and current['owner'] is threading.current_thread() and current['database'] == db.DB_PATH:
+        yield
+        return
+    token = _REDACTION.set({'owner': threading.current_thread(), 'database': db.DB_PATH, 'keys': None})
+    try:
+        yield
+    finally:
+        _REDACTION.reset(token)
+
+
 def redact(message):
-    try: key=get_key()
-    except Exception: key=''
-    result=str(message).replace(key,'[已隐藏密钥]') if key else str(message)
-    try:summary_key=get_key('material-summary')
-    except Exception:summary_key=''
-    result=result.replace(summary_key,'[已隐藏密钥]') if summary_key else result
-    try:gpt_key=get_key('gpt-fallback')
-    except Exception:gpt_key=''
-    result=result.replace(gpt_key,'[已隐藏密钥]') if gpt_key else result
-    try:image_key=get_key('image-generation')
-    except Exception:image_key=''
-    return (result.replace(image_key,'[已隐藏密钥]') if image_key else result)[:1500]
+    session = _REDACTION.get()
+    if session is not None and (session['owner'] is not threading.current_thread() or session['database'] != db.DB_PATH):
+        session = None
+    keys = session['keys'] if session is not None else None
+    if keys is None:
+        keys = []
+        for profile in ('', 'material-summary', 'gpt-fallback', 'image-generation'):
+            try: key = get_key(profile) if profile else get_key()
+            except Exception: key = ''
+            if key: keys.append(key)
+        if session is not None: session['keys'] = keys
+    result = str(message)
+    for key in keys:
+        result = result.replace(key, '[已隐藏密钥]')
+    return result[:1500]
 
 
 def file_allows_remote(fid,pid=None,seen=None):

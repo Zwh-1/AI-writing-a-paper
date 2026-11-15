@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from . import db, security
+from .knowledge_units import cache_inputs
 from .schemas import ClaimSpan, CitationIntent
 from .writing_agent.common import digest
 
@@ -21,6 +22,13 @@ ATTR_KEYS = {'source_ids':'sourceIds', 'knowledge_unit_ids':'knowledgeUnitIds',
              'document_reading_ids':'documentReadingIds', 'evidence_ids':'evidenceIds', 'fact_ids':'factIds'}
 _RESULT = re.compile(r'(?:测试|实验|实测|测量|验证|运行|性能).{0,22}(?:表明|证明|达到|为\s*\d|提升|降低|通过|成功)|已部署|\d+(?:\.\d+)?\s*(?:毫秒|ms|QPS|qps|%|％)')
 _NEGATIVE = re.compile(r'尚未|未执行|未测|待验证|待测试|计划|拟|预计|不能证明|不代表|不等于|无法证明|未能证明')
+_PROOF_TERM = re.compile(r'选择|生成|校验|验证|路由|模块|电路|参数|密钥|请求|格式|算法|过程|服务|机制|协议|系统')
+_EXECUTION_CONTEXT = re.compile(r'测试|实验|实测|测量|结果|记录|性能|运行')
+_DECLINES_RESULT = re.compile(r'不(?:给出|报告)|(?:不能|无法|不应)(?:报告|区分|认定|宣称)')
+_SPECIFICATION = re.compile(r'要求|规定|定义|声明|应为|须为')
+_DIMENSION_SUFFIX = re.compile(r'\d*(?:\.\d+)?\s*(?:位|个|字节|bits?\b)')
+_RESULT_SUBJECT = re.compile(r'测试|实验|实测|测量|验证|运行|性能')
+_RESULT_PREDICATE = re.compile(r'(?:表明|证明|达到|为\s*\d|提升|降低|通过|成功)$')
 
 
 def text_hash(text):
@@ -235,6 +243,62 @@ def bound_links(paragraph):
     return {key: list(dict.fromkeys(identity for row in rows if isinstance(row, dict)
                                    for identity in row.get(key, []) if isinstance(identity, str)))
             for key in (*LINK_KEYS, 'reference_ids')}
+
+
+def normalize_candidate_links(candidate, context):
+    """Correct supplied unit/evidence IDs placed in the source namespace.
+
+    A unit must be in the actual supplied reading context. Authoritative range,
+    version and permission checks still run on the resulting knowledge link.
+    Unknown identifiers are retained for rejection, never silently discarded.
+    """
+    from copy import deepcopy
+    result=deepcopy(candidate);changes=[]
+    sources={row['id'] for row in context.get('sources',[])}
+    units={row.get('unit_id') or row.get('id') for row in context.get('knowledge_units',[])}
+    evidence={row['id'] for row in context.get('project_evidence',[])}
+    visuals={row['id'] for row in context.get('available_visuals',[])}
+    plans={row['id'] for row in (context.get('chapter_materials') or {}).get('visual_plans',[])}
+    for index,paragraph in enumerate(result.get('paragraphs',[])):
+        moved=[identity for identity in paragraph.get('visual_ids',[]) if identity not in visuals and identity in plans]
+        if moved:
+            paragraph['visual_ids']=[identity for identity in paragraph['visual_ids'] if identity not in moved]
+            paragraph['visual_plan_ids']=list(dict.fromkeys([*paragraph.get('visual_plan_ids',[]),*moved]))
+            changes.append({'paragraph_index':index,'from':'visual_ids','to':'visual_plan_ids','ids':moved})
+        for links in [paragraph,*paragraph.get('claim_spans',[]),*paragraph.get('citation_intents',[])]:
+            for target,allowed in (('knowledge_unit_ids',units),('evidence_ids',evidence)):
+                moved=[identity for identity in links.get('source_ids',[]) if identity not in sources and identity in allowed]
+                if not moved:continue
+                links['source_ids']=[identity for identity in links['source_ids'] if identity not in moved]
+                links[target]=list(dict.fromkeys([*links.get(target,[]),*moved]))
+                changes.append({'paragraph_index':index,'from':'source_ids','to':target,'ids':moved})
+    return result,changes
+
+
+def candidate_links_problem(candidate, context):
+    """Catch unknown paragraph/claim links before any paid quality review."""
+    allowed={'source_ids':{row['id'] for row in context.get('sources',[])},
+             'knowledge_unit_ids':{row.get('unit_id') or row.get('id') for row in context.get('knowledge_units',[])},
+             'document_reading_ids':{row.get('reading_id') or row.get('id') for row in context.get('document_readings',[])},
+             'evidence_ids':{row['id'] for row in context.get('project_evidence',[])},
+             'fact_ids':{row['id'] for row in context.get('facts',[])},
+             'reference_ids':{row['id'] for row in context.get('references',[])},
+             'visual_ids':{row['id'] for row in context.get('available_visuals',[])}}
+    for row in context.get('project_evidence',[]):
+        if row.get('origin_type')=='source':
+            source_id=row.get('origin_id') or (row.get('payload') or {}).get('source_id')
+            if source_id:allowed['source_ids'].add(source_id)
+    for index,paragraph in enumerate(candidate.get('paragraphs',[])):
+        links=bound_links(paragraph)
+        links['visual_ids']=paragraph.get('visual_ids',[])
+        links['reference_ids']=list(dict.fromkeys([*links['reference_ids'],
+            *[row['reference_id'] for row in paragraph.get('citation_intents',[])
+              if isinstance(row,dict) and isinstance(row.get('reference_id'),str)]]))
+        for key,values in links.items():
+            if key not in allowed:continue
+            unknown=set(values)-allowed[key]
+            if unknown:return f'第{index+1}段{key}引用了本次未提供的编号：'+','.join(sorted(unknown))
+    return ''
 
 
 def bound_categories(pid, paragraph, context=None, manifest=None):
@@ -541,8 +605,39 @@ def compile_paragraph(pid, paragraph, context, manifest=None, *, node_id=None):
 
 
 def _asserts_measurement(text):
-    return any(_RESULT.search(clause) and not _NEGATIVE.search(clause)
-               for clause in re.split(r'[，,；;。！？!?]',text))
+    # A qualification before 但/因为 cannot hide the positive result after it.
+    clauses=[]
+    for sentence in re.split(r'[，,；;。！？!?]',text):
+        subject=None
+        for clause in re.split(r'但是|然而|但|却|因为|由于',sentence):
+            own_subject=_RESULT_SUBJECT.search(clause)
+            if own_subject:subject=own_subject.group()
+            elif subject:clause=subject+' '+clause
+            clauses.append(clause)
+    for clause in clauses:
+        if _NEGATIVE.search(clause):continue
+        for match in _RESULT.finditer(clause):
+            phrase=match.group()
+            predicate=_RESULT_PREDICATE.search(phrase)
+            result_start=match.start()+(predicate.start() if predicate else 0)
+            if _DECLINES_RESULT.search(clause,0,result_start):continue
+            prefix=clause[max(0,match.start()-16):match.end()]
+            if (phrase.startswith('验证') and re.search(r'为\s*\d$',phrase)
+                    and _DIMENSION_SUFFIX.match(clause,match.end())
+                    and _SPECIFICATION.search(prefix)
+                    and not _EXECUTION_CONTEXT.search(prefix)):
+                continue
+            # In verification architecture, 证明 can name a cryptographic
+            # proof, rather than assert that an execution proved a result.
+            # Explicit tests/results and later quantitative matches still
+            # require the original execution-evidence guard.
+            if (phrase.startswith('验证') and phrase.endswith('证明')
+                    and (_PROOF_TERM.match(clause,match.end())
+                         or re.fullmatch(r'验证(?:过|后|通过|成功)?的(?:零知识|密码学)?证明',phrase))
+                    and not _EXECUTION_CONTEXT.search(phrase)):
+                continue
+            return True
+    return False
 
 
 def _result_item(pid,item):
@@ -560,6 +655,8 @@ def _result_item(pid,item):
     return value
 
 
+@db.read_session()
+@cache_inputs(fresh=True)
 def check_candidate(pid, paragraphs, context, manifest=None):
     """Local integrity/level checks, returning actionable gaps for the caller."""
     from .writing_agent.sentences import ranges

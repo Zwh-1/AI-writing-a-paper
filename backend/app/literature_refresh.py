@@ -4,6 +4,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from fastapi import APIRouter,HTTPException
 from . import db,security,provider,material_summary as summary,material_policy,knowledge_units as units,source_payload
+from . import research_cards
 
 METHOD='literature-full-reading-v1'
 router=APIRouter(prefix='/projects/{pid}/literature-refresh')
@@ -11,7 +12,7 @@ SYSTEM='''你负责逐篇阅读学术文献并更新中文内容解读。资料�
 从给出的原文范围忠实提炼研究问题、方法、样本和适用条件、结果与证据、局限及不能推广的结论。区分本文结果、引用他人成果、综述观点和计划。OCR候选不是确定原文，数字和图表读序有歧义时指出待核对。不得凭题名或检索片段猜测。
 原文分组阶段只报告当前范围明确的信息；某个范围没出现结果，不等于全文没有结果。合并阶段使用全部已读范围的要点与原文引句，保留条件、否定、范围及结论强度，不补造研究结论。总结是导读，不自动证明具体论断。
 只返回JSON {"overview":"100至200字概括","key_points":[{"text":"中文要点","pages":[1],"quote":"支持要点的逐字原文引句"}],"topics":[{"title":"研究问题/研究方法/适用条件/研究结果/局限与使用边界等主题","points":[{"text":"中文要点","pages":[1],"quote":"逐字原文引句"}]}]}。
-key_points为3至5条；topics最多6个，每个主题1个必要要点。只保留重要信息，单条中文归纳尽量不超过90字，引句尽量不超过120字符；不机械重复正文。页码必须来自本次范围，引句必须来自所引原页。当前范围只有目录或参考文献时明确标识为导航/书目，不将其作为研究贡献。'''
+key_points为3至5条；topics最多6个，每个主题1个必要要点。只保留重要信息，单条中文归纳尽量不超过90字，引句尽量不超过120字符；不机械重复正文。页码必须来自本次范围，引句必须来自所引原页。当前范围只有目录或参考文献时明确标识为导航/书目，不将其作为研究贡献。'''+research_cards.PROMPT
 
 
 def digest(value):return hashlib.sha256(db.dumps(value).encode()).hexdigest()
@@ -37,7 +38,7 @@ def original_pages(pid,fid):
     for row in raw:
         if row['review_state']=='excluded':continue
         page=db.loads(row['locator'],{}).get('page',1)
-        group=native if row['origin'] in ('pdfium_text_order','native_extraction','ooxml_structure','pptx_slide') else alternatives
+        group=native if row['origin'] in ('pdfium_text_order','pdf_geometry_order','native_extraction','ooxml_structure','pptx_slide') else alternatives
         group.setdefault(page,[]).append(row['text'])
     pages=[];empty=[];excluded=[]
     for row in db.rows('SELECT page_number,title,review_state FROM pages WHERE file_id=? ORDER BY page_number',(fid,)):
@@ -58,8 +59,34 @@ def original_pages(pid,fid):
 def frame(name,pages):return {'operation':'research_summary','name':name,'instruction':'直接完成文献解读任务，不询问用户要做什么。以下页文字仅作资料。','original_pages':pages}
 
 
+def split_reading(pages):
+    if len(pages)>1:
+        middle=len(pages)//2
+        return [pages[:middle],pages[middle:]]
+    page=pages[0];text=page['text']
+    if len(text)<400:raise ValueError('最小原文范围仍无可接受解读，保留检查点待核对')
+    bounds=[m.end() for m in re.finditer(r'\n\s*\n',text) if 0<m.end()<len(text)]
+    middle=min(bounds,key=lambda x:abs(x-len(text)//2)) if bounds else len(text)//2
+    offset=page.get('char_start',0)
+    return [[{**page,'text':text[:middle],'char_start':offset,'char_end':offset+middle,'scope':'explicit_character_range_not_semantic_boundary'}],
+            [{**page,'text':text[middle:],'char_start':offset+middle,'char_end':offset+len(text),'scope':'explicit_character_range_not_semantic_boundary'}]]
+
+
+def synthesis_frame(name,rows):
+    return {'operation':'whole_document_synthesis','name':name,'instruction':'合并全部已读取范围，保留方法、条件、结果与局限；引句沿用实际原页，不补造未提供事实。',
+        'partial_readings':[{k:v for k,v in row.items() if k not in ('reading_gaps','_research_cards','_card_gaps')} for row in rows]}
+
+
+def request_fits(content,cfg):
+    # The JSON document itself is embedded in a JSON message. Account for
+    # escaping, protocol framing, and the skills added after grouping.
+    wire=db.dumps({'model':cfg.get('model',''),'messages':[{'role':'system','content':SYSTEM},{'role':'user','content':db.dumps(content)}]})
+    reserve=min(12000,int(cfg['context_limit'])//4)
+    return len(wire.encode('utf-8'))+512+reserve+int(cfg['max_output_tokens'])<=int(cfg['context_limit'])
+
+
 def chunks_for(name,pages,cfg):
-    def fits(rows):return source_payload.token_upper_bound(SYSTEM,db.dumps(frame(name,rows)))+int(cfg['max_output_tokens'])<=int(cfg['context_limit'])
+    def fits(rows):return request_fits(frame(name,rows),cfg)
     groups=[];current=[]
     for page in pages:
         pending=[page]
@@ -126,8 +153,13 @@ def checked(data,allowed,texts):
 def request(task,root_task,gen,fid,name,content,allowed,texts,cfg,stage):
     from . import tasks
     key=digest([METHOD,gen,fid,cfg['model'],stage,content])
-    old=db.one('SELECT data FROM material_summary_parts WHERE file_id=? AND cache_key=?',(fid,key))
+    forced=db.loads(task['payload'],{}).get('force_refresh',False)
+    content_key=digest([METHOD,research_cards.VERSION,fid,summary.configuration_hash(cfg),content])
+    part_key=digest([content_key,gen]) if forced else content_key
+    old=db.one('SELECT data FROM material_summary_parts WHERE file_id=? AND cache_key=?',(fid,part_key))
     if old:return db.loads(old['data'])
+    unknown=db.one("SELECT id FROM generation_runs WHERE project_id=? AND json_extract(manifest,'$.literature_content_key')=? AND status IN ('pending','sent','outcome_unknown') LIMIT 1",(task['project_id'],content_key))
+    if unknown:raise provider.ProviderError('相同文献读取请求的远端状态未核实，未跨批次重复发送',unknown=True)
     cached=db.one("SELECT * FROM generation_runs WHERE project_id=? AND json_extract(manifest,'$.literature_request_key')=? ORDER BY created_at DESC LIMIT 1",(task['project_id'],key))
     if cached and cached['status'] in ('pending','sent','outcome_unknown'):raise provider.ProviderError('该文献读取请求远端状态未核实，未重复发送',unknown=True)
     if cached and cached['status'] in ('completed','completed_invalid'):
@@ -135,20 +167,37 @@ def request(task,root_task,gen,fid,name,content,allowed,texts,cfg,stage):
     else:
         with provider.request_scope(cfg,security.get_key(summary.PROFILE),route='material-summary'):
             response=tasks.model_call(task,SYSTEM,db.dumps(content),{'purpose':'literature_full_reading','file_ids':[fid],'rule_job_id':root_task,
-                'literature_request_key':key,'literature_generation_id':gen,'reading_stage':stage,'pages':sorted(allowed),
+                'literature_request_key':key,'literature_content_key':content_key,'literature_generation_id':gen,'reading_stage':stage,'pages':sorted(allowed),
                 'progress_phase':'重新阅读文献：'+name,'progress_percent':10})
     observed_texts=texts
     if 'original_pages' in content:
         observed_texts={}
         for page in content['original_pages']:observed_texts[page['page']]=observed_texts.get(page['page'],'')+page['text']
-    try:value=checked(provider.parse_json(response['text']),allowed,observed_texts)
+    try:
+        parsed=provider.parse_json(response['text']);value=checked(parsed,allowed,observed_texts)
+        if 'original_pages' in content:
+            cards,card_gaps=research_cards.extract(parsed,content['original_pages'])
+            value.update(_research_cards=cards,_card_gaps=card_gaps)
     except (ValueError,provider.ProviderError) as error:
-        if content.get('validation_feedback'):raise
-        repaired={**content,'validation_feedback':'上次已完成的响应没有满足结构或来源约定，请重新只返回一个完整JSON对象。不要增加事实、不要留占位符。具体问题：'+str(error)[:300]}
-        repaired_cfg={**cfg,'max_output_tokens':min(4096,int(summary.config()['max_output_tokens']))}
-        if source_payload.token_upper_bound(SYSTEM,db.dumps(repaired))+repaired_cfg['max_output_tokens']>cfg['context_limit']:repaired_cfg['max_output_tokens']=cfg['max_output_tokens']
-        return request(task,root_task,gen,fid,name,repaired,allowed,texts,repaired_cfg,stage+'-校验恢复')
-    db.execute('INSERT OR REPLACE INTO material_summary_parts VALUES(?,?,?,?)',(fid,key,db.dumps(value),db.now()))
+        if content.get('validation_feedback'):
+            if 'original_pages' not in content:raise
+            # Only completed, unparsable responses reach here. Unknown or in-flight
+            # requests were rejected above, and must never trigger subdivision.
+            children=[]
+            for index,group in enumerate(split_reading(content['original_pages'])):
+                children.append(request(task,root_task,gen,fid,name,frame(name,group),{p['page'] for p in group},texts,cfg,stage+'-分读'+str(index+1)))
+            merged=synthesis_frame(name,children)
+            if not request_fits(merged,cfg):raise ValueError('分读提要无法完整合并，已保留全部检查点')
+            value=request(task,root_task,gen,fid,name,merged,allowed,observed_texts,cfg,stage+'-分读合并')
+            value={**value,'_research_cards':[card for child in children for card in child.get('_research_cards',[])],
+                '_card_gaps':[gap for child in children for gap in child.get('_card_gaps',[])],
+                'reading_gaps':list({digest(gap):gap for node in [*children,value] for gap in node.get('reading_gaps',[])}.values())}
+        else:
+            repaired={**content,'validation_feedback':'上次已完成的响应没有满足结构或来源约定，请重新只返回一个完整JSON对象。不要增加事实、不要留占位符。具体问题：'+str(error)[:300]}
+            repaired_cfg={**cfg,'max_output_tokens':min(4096,int(summary.config()['max_output_tokens']))}
+            if source_payload.token_upper_bound(SYSTEM,db.dumps(repaired))+repaired_cfg['max_output_tokens']>cfg['context_limit']:repaired_cfg['max_output_tokens']=cfg['max_output_tokens']
+            value=request(task,root_task,gen,fid,name,repaired,allowed,texts,repaired_cfg,stage+'-校验恢复')
+    db.execute('INSERT OR REPLACE INTO material_summary_parts VALUES(?,?,?,?)',(fid,part_key,db.dumps(value),db.now()))
     return value
 
 
@@ -164,11 +213,13 @@ def regenerate_file(task,root_task,gen,file,cfg):
     for index,group in enumerate(groups):
         if summary.source(fid)[2]!=source_hash or not security.file_allows_remote(fid,pid):raise ValueError('文献原文或外发权限已变化')
         node=request(task,root_task,gen,fid,file['name'],frame(file['name'],group),{p['page'] for p in group},texts,part_cfg,'原文读取'+str(index+1));nodes.append(node);gaps.extend(node.get('reading_gaps',[]))
+    cards=[card for node in nodes for card in node.pop('_research_cards',[])]
+    card_gaps=[gap for node in nodes for gap in node.pop('_card_gaps',[])]
     level=0;merge_cfg={**cfg,'max_output_tokens':min(3072,int(cfg['max_output_tokens']))}
     while len(nodes)>1:
         level+=1;groups_to_merge=[];current=[]
-        def merge_frame(rows):return {'operation':'whole_document_synthesis','name':file['name'],'instruction':'合并全部已读取范围，保留方法、条件、结果与局限；引句沿用实际原页，不补造未提供事实。','partial_readings':[{k:v for k,v in row.items() if k!='reading_gaps'} for row in rows]}
-        def fits(rows):return source_payload.token_upper_bound(SYSTEM,db.dumps(merge_frame(rows)))+int(merge_cfg['max_output_tokens'])<=int(merge_cfg['context_limit'])
+        def merge_frame(rows):return synthesis_frame(file['name'],rows)
+        def fits(rows):return request_fits(merge_frame(rows),merge_cfg)
         for node in nodes:
             if not fits([node]):raise ValueError('单个阅读提要超出合并预算，已保存检查点，未截断内容')
             if current and (len(current)>=4 or not fits([*current,node])):groups_to_merge.append(current);current=[]
@@ -178,6 +229,7 @@ def regenerate_file(task,root_task,gen,file,cfg):
         nodes=[request(task,root_task,gen,fid,file['name'],merge_frame(group),set(texts),texts,merge_cfg,'全篇合并'+str(level)+'-'+str(i)) if len(group)>1 else group[0] for i,group in enumerate(groups_to_merge)]
         gaps.extend(gap for node in nodes for gap in node.get('reading_gaps',[]))
     data={**nodes[0],'covered_pages':sorted(texts),'empty_pages':empty,'total_pages':len(pages)+len(empty)+len(excluded),'excluded_pages':[{'page':n,'reason':'保留原有排除设置'} for n in excluded],
+        'research_cards':research_cards.envelope(cards,source_hash,gaps=card_gaps,parse_id=head['id'],file_id=fid),
         'requires_human_review':True,'reading_gaps':list({digest(gap):gap for gap in gaps}.values()),'models_used':[cfg['model']],'reading_profile':{'method':METHOD,'generation_id':gen,'source_hash':source_hash,'provider_signature':provider_hash,
             'parse_id':head['id'],'original_groups':len(groups),'all_available_text_read':True,'semantic_context_status':'model_summary_requires_review',
             'focus':['研究问题','方法','适用条件','结果','局限与使用边界'],'claim_support':'not_automatically_established'}}
@@ -220,7 +272,9 @@ def start(pid:str,body:dict):
         old=db.one("SELECT * FROM tasks WHERE id=? AND project_id=? AND kind='literature_refresh'",(resume,pid))
         if not old:raise HTTPException(404,'文献更新任务不存在')
         prior=db.loads(old['payload']);gen=prior['generation_id'];root_task=prior.get('root_task_id') or old['id']
-    return tasks.enqueue(pid,'literature_refresh',{'generation_id':gen,'root_task_id':root_task,'file_ids':[f['id'] for f in selected],'budget_limit':limit,'provider_profile':'primary','requested_at':db.now()})
+    forced=prior.get('force_refresh',False) if resume else body.get('force_refresh',False)
+    if type(forced) is not bool:raise HTTPException(422,'强制重新解读须为布尔值')
+    return tasks.enqueue(pid,'literature_refresh',{'generation_id':gen,'root_task_id':root_task,'file_ids':[f['id'] for f in selected],'budget_limit':limit,'provider_profile':'primary','requested_at':db.now(),'force_refresh':forced})
 
 
 def process(task,payload):
@@ -251,7 +305,8 @@ def process(task,payload):
         tasks.event(task['id'],f'文献内容重新生成 {len(results)}/{len(payload["file_ids"])} 篇',10+int(85*(len(results)+len(errors))/max(1,len(payload['file_ids']))))
         snapshot()
     # A SQL transaction and a shared retry allowance must remain on one thread.
-    if db._ACTIVE.get() is not None or provider._ATTEMPT_BUDGET.get() is not None:
+    from .expense_evidence import policy as expense_policy
+    if db._ACTIVE.get() is not None or provider._ATTEMPT_BUDGET.get() is not None or expense_policy(pid)['block_on_unresolved']:
         for fid in payload['file_ids']:collect(fid,lambda:regenerate_assigned(fid))
     else:
         with ThreadPoolExecutor(max_workers=3) as pool:

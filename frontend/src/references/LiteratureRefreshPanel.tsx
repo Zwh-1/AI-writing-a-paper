@@ -20,6 +20,7 @@ export default function LiteratureRefreshPanel({
     state = useWorkspaceResource<Row>(base, tick);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [forceRefresh,setForceRefresh]=useState(false);
   const callback = useRef(onCompleted);
   callback.current = onCompleted;
   const completed = useRef("");
@@ -41,7 +42,7 @@ export default function LiteratureRefreshPanel({
     setBusy(true);
     setError("");
     try {
-      await send(base, resume ? { resume_task_id: task?.id } : {});
+      await send(base, resume ? { resume_task_id: task?.id } : { force_refresh: forceRefresh });
       await state.load();
     } catch (e) {
       setError((e as Error).message);
@@ -72,12 +73,13 @@ export default function LiteratureRefreshPanel({
       {task && <p className="muted">{task.phase}</p>}
       {(error || state.error) && <p role="alert">{error || state.error}</p>}
       <div className="actions">
+        <label><input type="checkbox" checked={forceRefresh} disabled={busy || running} onChange={e=>setForceRefresh(e.target.checked)} />强制重新解读已缓存原文</label>
         <button
           className="btn"
           disabled={busy || running || gate.blocked}
           onClick={() => void start()}
         >
-          重新生成全部文献总结（计费）
+          更新文献解读（新增请求计费）
         </button>
         {task &&
           ["incomplete", "budget_blocked", "failed"].includes(task.status) && (
@@ -94,7 +96,7 @@ export default function LiteratureRefreshPanel({
         </button>
       </div>
       <p className="muted">
-        使用已配置的独立资料总结接口，受项目可用预算约束；已保存内容可逐篇查看，旧总结保留历史备份。
+        默认复用原文与模型配置未变化的已完成分段；强制重新解读会重新调用模型。使用独立资料总结接口并受项目预算约束，旧总结保留历史备份。
       </p>
       <details>
         <summary>逐篇内容与更新时间</summary>

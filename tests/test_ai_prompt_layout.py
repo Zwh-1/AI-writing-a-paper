@@ -153,7 +153,7 @@ def test_legacy_unit_and_semantic_repair_text_stay_exact():
         '去除对已有长段的复述；只返回本单元合法JSON，保留事实、来源及待补边界。')
     assert system.encode()==expected.encode() and request is context
     system,request=writing_flow._semantic_repair_prompt(value,'system',context,1,'错误')
-    assert system==('system 第2/5次核验格式尝试。上一次完整响应未通过核验结构检查：错误。'
+    assert system==('system 第2/3次核验格式尝试。上一次完整响应未通过核验结构检查：错误。'
         '请仅按相同claims和actual_sources重新核验，完整覆盖expected_claim_ids；'
         '只返回claim_reviews、point_reviews、findings、summary组成的JSON，'
         '不要输出或重写论文正文，也不要把缺乏证据的判断改成supported。')

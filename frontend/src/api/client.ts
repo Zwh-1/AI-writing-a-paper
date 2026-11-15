@@ -13,8 +13,53 @@ export class ApiError extends Error {
 export const setCsrf = (value: string) => { csrf = value; };
 export type ApiOptions = RequestInit & { timeout?: number };
 
+type ReadFlight = { promise: Promise<ApiEnvelope<any>>; controller: AbortController; subscribers: number };
+const reads = new Map<string, ReadFlight>();
+
 /** Complete contract for callers that need collection/task metadata. No automatic retries. */
-export async function request<T = unknown>(path: string, options: ApiOptions = {}): Promise<ApiEnvelope<T>> {
+export function request<T = unknown>(path: string, options: ApiOptions = {}): Promise<ApiEnvelope<T>> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    // Reads started before a mutation must never satisfy its subsequent reload.
+    reads.clear();
+    return performRequest<T>(path, options).finally(() => reads.clear());
+  }
+  // Custom headers/cache directives retain their own transport semantics.
+  if (method !== 'GET' || Object.keys(options).some(key => !['method', 'signal', 'timeout'].includes(key)))
+    return performRequest<T>(path, options);
+  if (options.signal?.aborted) return Promise.reject(options.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  const key = apiUrl(path) + ':' + (options.timeout ?? 0);
+  let flight = reads.get(key);
+  if (!flight || flight.controller.signal.aborted) {
+    const controller = new AbortController();
+    flight = { controller, subscribers: 0, promise: performRequest(path, { ...options, signal: controller.signal }) };
+    reads.set(key, flight);
+    const current = flight;
+    const clear = () => { if (reads.get(key) === current) reads.delete(key); };
+    flight.promise.then(clear, clear);
+  }
+  const current = flight;
+  current.subscribers++;
+  return new Promise<ApiEnvelope<T>>((resolve, reject) => {
+    let settled = false;
+    const finish = (complete: () => void) => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener('abort', abort);
+      current.subscribers--;
+      if (!current.subscribers) {
+        if (reads.get(key) === current) reads.delete(key);
+        current.controller.abort();
+      }
+      complete();
+    };
+    const abort = () => finish(() => reject(options.signal?.reason ?? new DOMException('Aborted', 'AbortError')));
+    options.signal?.addEventListener('abort', abort, { once: true });
+    current.promise.then(value => finish(() => resolve(value)), error => finish(() => reject(error)));
+  });
+}
+
+async function performRequest<T = unknown>(path: string, options: ApiOptions = {}): Promise<ApiEnvelope<T>> {
   const { timeout, ...rest } = options;
   const headers = new Headers(rest.headers);
   if (!(rest.body instanceof FormData) && rest.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");

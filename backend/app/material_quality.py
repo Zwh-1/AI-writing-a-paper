@@ -1,6 +1,6 @@
 """Local extraction diagnostics; extraction and human approval are independent."""
 from . import db
-PARSER_VERSION = "0.3.1"
+PARSER_VERSION = "0.4.0-pdf-layout"
 
 def key(fid): return "material_parse:" + fid
 
@@ -27,7 +27,7 @@ def summary(file, include_pages=False):
             state["ocr_state"] = "reviewed" if page["review_state"] == "reviewed" else "excluded"
         details.append(state)
     pending = sum(p["review_state"] == "unreviewed" and p["ocr_state"] in ("pending", "running", "legacy_ocr") for p in details)
-    failed = sum(p["review_state"] == "unreviewed" and (p["ocr_state"] in ("failed", "partial", "unavailable") or bool(p["errors"])) for p in details)
+    failed = sum(p["review_state"] == "unreviewed" and (p["ocr_state"] in ("failed", "partial", "unavailable") or bool(p["errors"]) or bool(p.get('native_issues')) and p['ocr_state'] not in ('complete','reviewed')) for p in details)
     completed = sum(p["machine_ocr_state"] in ("complete", "no_text") for p in details)
     excluded = sum(p["review_state"] == "not_applicable" for p in details)
     reviewed = sum(p["review_state"] == "reviewed" for p in details)

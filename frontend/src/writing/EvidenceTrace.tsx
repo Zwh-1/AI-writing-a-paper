@@ -96,6 +96,10 @@ export default function EvidenceTrace({ pid, sectionId, bundle, quality, argumen
           <div><dt>待补与核对</dt><dd>{gaps.length}<small>项缺口</small></dd></div>
         </dl>
         {bundle.query && <p className="writing-trace-question"><strong>本次取材问题</strong>{bundle.query}</p>}
+        {bundle.research_brief && <details><summary>章节研究问题与原文卡片</summary>
+          <ul>{array(bundle.research_brief.questions).map(q => <li key={q.id}>{q.question} · {q.status === 'needs_original_reading' ? '尚缺结构化原文定位' : '已定位原文，待核对支持性'}</li>)}</ul>
+          {array(bundle.research_brief.cards).map(card => <article key={card.id}><blockquote>{card.quote}</blockquote><p>第 {card.page} 页 · {card.conditions.join('；')}</p></article>)}
+        </details>}
         <p className="writing-trace-note">命中项须读取原文后使用。已读素材仍需核对具体主张、条件和归属；规范、示例与笔记保留各自用途。</p>
       </>}
       {(quality || contextCoverage) && <section className="writing-trace-quality" aria-label="写作质量核验">

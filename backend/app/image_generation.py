@@ -79,7 +79,7 @@ def snapshot():
     return cfg,key
 
 
-def _input_asset(pid,aid):
+def _input_asset(pid,aid,version_id=None):
     from .paper_visuals import visual_asset
     asset=visual_asset(pid,aid)
     if asset['kind']!='figure':raise HTTPException(422,'图片编辑须选择论文设计示意图')
@@ -87,6 +87,14 @@ def _input_asset(pid,aid):
     if asset['metadata'].get('figure_purpose') in PROTECTED or any(r['artifact_id']==aid and r['purpose'] in PROTECTED for r in inventory(pid)):
         raise HTTPException(403,'真实截图、原创或实验结果图片不能使用生图模型改动')
     if asset['metadata'].get('egress','local_only')=='local_only':raise HTTPException(403,'该图片仅限本机使用，不能发送生图模型')
+    from .resource_refs import validate
+    validate(pid,asset['metadata'].get('source_refs',[]),True)
+    if version_id:
+        selected=visual_asset(pid,aid,version_id)
+        if selected['metadata'].get('figure_purpose') in PROTECTED:raise HTTPException(403,'该版本不是可外发修改的设计示意图')
+        if selected['metadata'].get('egress','local_only')=='local_only':raise HTTPException(403,'所选历史图片版本仅限本机使用，不能发送生图模型')
+        validate(pid,selected['metadata'].get('source_refs',[]),True)
+        return selected
     return asset
 
 
@@ -138,8 +146,9 @@ def _prepare(pid,body):
     context=source_context(pid,body.get('source_context'))
     aid=body.get('source_artifact_id')
     if aid:
-        asset=_input_asset(pid,aid)
-        context=source_context(pid,{**context,'source_artifact_id':aid})
+        version_id=body.get('reference_asset_version_id') or context.get('source_asset_version_id')
+        asset=_input_asset(pid,aid,version_id)
+        context=source_context(pid,{**context,'source_artifact_id':aid,**({'source_asset_version_id':version_id} if version_id else {})})
     sid=body.get('section_id')
     if sid is not None:
         if not isinstance(sid,str):raise HTTPException(422,'章节标识无效')
@@ -160,6 +169,7 @@ def _prepare(pid,body):
     payload={'kind':kind,'title':title,'instruction':instruction,'section_id':sid,'source_context':context,
              'current_spec':spec,'source_artifact_id':aid,'provider_profile':PROFILE,**annotations,
              **{k:body[k] for k in ('anchor_node_id','required_labels','forbidden_content','layout') if k in body}}
+    if context.get('source_asset_version_id'):payload['reference_asset_version_id']=context['source_asset_version_id']
     from .image_briefs import build,prompt
     payload['image_brief']=build(pid,payload)
     payload['prepared_prompt']=prompt(payload['image_brief'])
@@ -217,7 +227,8 @@ def _decode(data):
 
 def generate(task):
     from .task_agents import call
-    return call(task,'images:generate','image_generate',lambda:_generate(task),
+    from .visual_generation import image
+    return call(task,'images:generate','image_generate',lambda:image(task),
         agent_role='visual_agent',execution='model_stage')
 
 
@@ -228,14 +239,14 @@ def _generate(task):
     assert_ai_allowed(pid,payload.get('figure_purpose','design_schematic'))
     from .image_briefs import assert_current
     if not payload.get('image_brief'):payload=_prepare(pid,payload)
-    assert_current(pid,payload['image_brief'])
+    assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
     cfg,key=snapshot();check_context(pid,context)
     from .expense_evidence import resolve_config,preflight
     cfg=resolve_config(pid,cfg,key)
     if cfg['currency']!=provider.config().get('currency','USD'):raise BudgetExceeded('生图费用币种与项目预算币种不同')
     prompt=_prompt(pid,payload);reference=None
     if payload.get('source_artifact_id'):
-        asset=_input_asset(pid,payload['source_artifact_id'])
+        asset=_input_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))
         path=security.safe_object(asset['sha256'])
         if not path.is_file():raise ValueError('参考图片文件缺失，请重新打开图表')
         reference=path.read_bytes()
@@ -267,9 +278,12 @@ def _generate(task):
     trace_token=provider._CLIENT_REQUEST_ID.set(identity)
     try:
         assert_ai_allowed(pid,payload.get('figure_purpose','design_schematic'))
-        assert_current(pid,payload['image_brief'])
+        assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
         check_context(pid,context)
-        if payload.get('source_artifact_id'):_input_asset(pid,payload['source_artifact_id'])
+        if payload.get('source_artifact_id'):_input_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))
+        if payload.get('visual_scope'):
+            from .visual_actions import assert_inputs
+            assert_inputs(pid,payload)
         tasks.event(task['id'],'正在使用 gpt-image-2 '+('修改图片' if reference is not None else '生成图片'),45)
         db.execute("UPDATE generation_runs SET status='sent' WHERE id=?",(identity,));sent=True
         with provider.request_scope(cfg,key):data=request_image(cfg,key,prompt,reference)
@@ -280,7 +294,9 @@ def _generate(task):
         db.execute('UPDATE generation_runs SET status=?,usage=?,manifest=?,cost=?,remote_id=? WHERE id=?',('completed',db.dumps(normalized),db.dumps(manifest),cfg['image_price'],str(data.get('id') or data.get('created') or ''),identity))
         png,size,revised=_decode(data)
         alignment_status='pending_human_review';alignment_message='需逐项核对图片与目标段落'
-        try:assert_current(pid,payload['image_brief'])
+        try:
+            assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
+            if payload.get('visual_scope'):assert_inputs(pid,payload)
         except HTTPException as error:
             alignment_status='source_changed';alignment_message=str(error.detail)
         sha=security.put_blob(png);manifest.update({'image_blob':sha,'width':size[0],'height':size[1]})
@@ -292,6 +308,8 @@ def _generate(task):
                   'generation_run_id':identity,'task_id':task['id'],'prompt_blob':manifest['prompt_blob'],
                   'revised_prompt':revised if isinstance(revised,str) else None,'image_brief':payload['image_brief'],
                   'alignment_status':alignment_status,'alignment_message':alignment_message,'prompt_version':payload['image_brief']['version']}
+        if payload.get('visual_scope') is not None:metadata['visual_scope']=payload['visual_scope']
+        if payload.get('reference_asset_version_id'):metadata['parent_asset_version_id']=payload['reference_asset_version_id']
         aid=db.uid()
         with db.transaction():
             db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,payload['title'],'figure',sha,db.dumps(metadata),db.now()))

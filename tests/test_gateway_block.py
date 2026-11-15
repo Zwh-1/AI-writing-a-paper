@@ -25,7 +25,7 @@ def test_generation_block_is_readable_and_not_retryable(monkeypatch, protocol, s
             (provider_stream.generate if streaming else provider.generate)('rules', 'question')
     assert len(requests) == 1
     assert 'Cloudflare' in str(error.value) and 'HTTP 403' in str(error.value)
-    assert '系统代理' in str(error.value) and '接口与设置' in str(error.value)
+    assert '系统代理' in str(error.value) and '模型接口' in str(error.value)
     assert '<html' not in str(error.value) and 'fake-block-key' not in str(error.value)
     assert error.value.unknown is False and error.value.retryable is False
 

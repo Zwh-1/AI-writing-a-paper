@@ -358,10 +358,15 @@ def parsing_health(pid:str):return parsing.health(pid)
 
 @router.post(BASE+'/parsing/{fid}')
 def advanced_parse(pid:str,fid:str,body:dict):
-    store.require_file(pid,fid);return tasks.enqueue(pid,'studio',{**body,'action':'parse','file_id':fid})
+    parsing.validate_original(store.require_file(pid,fid));return tasks.enqueue(pid,'studio',{**body,'action':'parse','file_id':fid})
 
 @router.post(BASE+'/parse-results/{identity}/adopt')
 def adopt_parse(pid:str,identity:str,body:dict):return parsing.adopt(pid,identity,body.get('revision'))
+
+@router.get(BASE+'/parse-results/{identity}')
+def parse_result_preview(pid:str,identity:str,offset:int=0,limit:int=20):
+    if offset<0 or not 1<=limit<=50:raise HTTPException(422,'解析预览分页无效')
+    return parsing.result_preview(pid,identity,offset,limit)
 
 @router.put(BASE+'/credentials/{name}')
 def credential(pid:str,name:str,body:dict):
@@ -405,6 +410,7 @@ def install_execution(pid:str):
 @router.post(BASE+'/execution')
 def execute_python(pid:str,body:ExecutionCommand):
     body=body.model_dump(exclude_unset=True)
+    if body.get('section_id') and security.require_section(body['section_id'])['project_id']!=pid:raise HTTPException(404,'目标章节不属于当前项目')
     if body.get('message_id'):store.get(pid,body['message_id'],'message')
     if body.get('product_refs'):
         from .product_execution import prepare

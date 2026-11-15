@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import modal
 ROOT=Path(__file__).resolve().parent
-image=(modal.Image.debian_slim(python_version='3.12').pip_install('surya-ocr==0.17.1','fastapi','python-multipart','uvicorn').env({'SURYA_DATA_ROOT':'/data/surya','HF_HOME':'/data/model-cache'}).add_local_file(str(ROOT/'surya_service.py'),'/app/surya_service.py'))
+image=(modal.Image.debian_slim(python_version='3.12').pip_install('surya-ocr==0.17.1','fastapi','python-multipart','uvicorn').env({'SURYA_DATA_ROOT':'/data/surya','HF_HOME':'/data/model-cache'}).add_local_file(str(ROOT/'surya_service.py'),'/app/surya_service.py').add_local_file(str(ROOT/'pdf_layout.py'),'/app/services/pdf_layout.py'))
 app=modal.App('yantai-surya');volume=modal.Volume.from_name('yantai-surya-data',create_if_missing=True)
 def service_module():
     import sys

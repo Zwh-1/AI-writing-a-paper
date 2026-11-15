@@ -177,7 +177,7 @@ def test_explain_changed_model_call_count(writing_project):
     print('AUDIT_FINDINGS', [(f.get('kind'), f.get('category')) for f in result['writing_quality']['findings']])
     print('AUDIT_REPAIR_ROUNDS', result['writing_quality']['repair_rounds'])
     stages=[db.loads(row['manifest'],{}).get('writing_stage') for row in runs]
-    assert stages==['draft','semantic_review','discourse_review'], 'Only drafting and the two required independent reviews may call the model.'
+    assert stages[0]=='draft' and sorted(stages[1:])==['discourse_review','semantic_review'], 'Drafting must precede exactly one of each independent review; completion order is not fixed.'
 
 
 def test_recheck_reviews_existing_candidate_without_regeneration(manuscript):

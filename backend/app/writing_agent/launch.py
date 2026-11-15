@@ -21,8 +21,8 @@ def preflight(pid,sid,profile_id=None,budget_limit=None):
         if profile_id:_,cfg,_=profiles.for_session(pid,profile_id)
         else:
             cfg,key=profiles.resolve_config({'route':'primary'})
-            if not key:block('PROVIDER_KEY_MISSING','请先在“接口与设置”中保存模型接口密钥')
-            if not cfg.get('model'):block('PROVIDER_MODEL_MISSING','请先在“接口与设置”中选择写作模型')
+            if not key:block('PROVIDER_KEY_MISSING','请先在“模型接口”中保存模型接口密钥')
+            if not cfg.get('model'):block('PROVIDER_MODEL_MISSING','请先在“模型接口”中选择写作模型')
     except HTTPException as error:
         detail=error.detail if isinstance(error.detail,dict) else {'message':str(error.detail)}
         block(detail.get('code','WRITING_NOT_READY'),detail.get('message','模型配置不可用'))

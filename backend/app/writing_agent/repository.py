@@ -125,11 +125,16 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
         if not current['target_snapshot_id'] and not unstable:update_state(pid,current['revision'],target_snapshot_id=snapshot)
     from .code_index import index_snapshot
     index_snapshot(pid,snapshot)
+    if not unstable:
+        from ..project_map import index_snapshot as index_project_map
+        index_project_map(pid,snapshot)
     return get_snapshot(pid,snapshot)
 
 def get_snapshot(pid,sid):
     r=owned('snapshot',sid,pid)
-    return {**r,'manifest':unblob(r['manifest_blob']),'parse_states':db.rows('SELECT parse_state,COUNT(*) n FROM repository_snapshot_files WHERE snapshot_id=? GROUP BY parse_state',(sid,)),'index_limitations':['静态关系及导入别名只提供调查线索，解析缺口或动态调用不能用来认定功能不存在']}
+    map_state=db.one('SELECT status,map_version,fingerprint,file_count,indexed_content_count,created_at '
+                     'FROM project_map_snapshots WHERE snapshot_id=?',(sid,))
+    return {**r,'manifest':unblob(r['manifest_blob']),'parse_states':db.rows('SELECT parse_state,COUNT(*) n FROM repository_snapshot_files WHERE snapshot_id=? GROUP BY parse_state',(sid,)),'project_map':map_state or {'status':'not_built'},'index_limitations':['静态关系及导入别名只提供调查线索，解析缺口或动态调用不能用来认定功能不存在']}
 
 def read(pid,sid,path,line_start=1,line_end=None,remote=False):
     s=owned('snapshot',sid,pid);binding=owned('repository',s['binding_id'],pid)
@@ -145,12 +150,5 @@ def read(pid,sid,path,line_start=1,line_end=None,remote=False):
 
 def search(pid,sid,query,limit=15,remote=False):
     if not isinstance(query,str) or not query.strip() or len(query)>1000:fail('INVALID_QUERY','请输入检索问题')
-    words=re.findall(r'[\w]+',query.lower());hits=[]
-    files=db.rows('SELECT * FROM repository_snapshot_files WHERE snapshot_id=?',(sid,));owned('snapshot',sid,pid)
-    for f in files:
-        data=read(pid,sid,f['relative_path'],1,1,remote=remote)
-        lines=security.safe_object(f['blob_sha256']).read_bytes().decode(f['encoding']).splitlines();matches=[i for i,l in enumerate(lines) if any(w in l.lower() for w in words)]
-        for i in matches[:3]:
-            start=max(0,i-6);end=min(len(lines),i+18)
-            hits.append({**data,'text':'\n'.join(lines[start:end]),'line_start':start+1,'line_end':end,'more_lines_available':end<len(lines),'next_line':end+1 if end<len(lines) else None,'file_complete_in_result':start==0 and end==len(lines),'score':sum(w in ('\n'.join(lines[start:end])).lower() for w in words)})
-    return sorted(hits,key=lambda x:x['score'],reverse=True)[:max(1,min(limit,40))]
+    from ..project_map import search as search_project_map
+    return search_project_map(pid,sid,query,limit,remote)

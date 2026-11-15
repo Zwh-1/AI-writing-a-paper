@@ -65,3 +65,63 @@ test('caller cancellation works when a timeout is also configured', async () => 
   control.abort();
   await assert.rejects(pending, {name: 'AbortError'});
 });
+
+test('simultaneous reads share transport and one subscriber can cancel independently', async () => {
+  let calls = 0, complete, transportSignal;
+  global.fetch = async (_, options) => {
+    calls++; transportSignal = options.signal;
+    return new Promise(resolve => { complete = () => resolve(Response.json({value: 7})); });
+  };
+  const controller = new AbortController();
+  const cancelled = api('/shared-read', {signal: controller.signal});
+  const kept = api('/shared-read');
+  controller.abort();
+  await assert.rejects(cancelled, {name: 'AbortError'});
+  assert.equal(transportSignal.aborted, false);
+  complete();
+  assert.deepEqual(await kept, {value: 7});
+  assert.equal(calls, 1);
+});
+
+test('last subscriber cancellation aborts transport and a later read starts fresh', async () => {
+  let calls = 0, signal;
+  global.fetch = async (_, options) => {
+    calls++; signal = options.signal;
+    if (calls > 1) return Response.json({fresh: true});
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  };
+  const controller = new AbortController();
+  const pending = api('/cancel-all', {signal: controller.signal});
+  controller.abort();
+  await assert.rejects(pending, {name: 'AbortError'});
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await api('/cancel-all'), {fresh: true});
+  assert.equal(calls, 2);
+});
+
+test('a mutation prevents subsequent reads from joining an older request', async () => {
+  let reads = 0, complete;
+  global.fetch = async (_, options) => {
+    if (options.method === 'POST') return Response.json({saved: true});
+    reads++;
+    if (reads === 1) return new Promise(resolve => { complete = () => resolve(Response.json({value: 'old'})); });
+    return Response.json({value: 'new'});
+  };
+  const old = api('/mutable-resource');
+  await api('/mutable-resource', {method: 'POST', body: '{}'});
+  assert.deepEqual(await api('/mutable-resource'), {value: 'new'});
+  complete();
+  assert.deepEqual(await old, {value: 'old'});
+  assert.equal(reads, 2);
+});
+
+test('completed and failed reads are evicted instead of returning stale results', async () => {
+  let calls = 0;
+  global.fetch = async () => {
+    calls++;
+    return calls === 1 ? Response.json({detail: 'temporary'}, {status: 503}) : Response.json({calls});
+  };
+  await assert.rejects(api('/retry-read'), {status: 503});
+  assert.deepEqual(await api('/retry-read'), {calls: 2});
+  assert.deepEqual(await api('/retry-read'), {calls: 3});
+});

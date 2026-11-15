@@ -128,7 +128,14 @@ def test_worker_recovery_does_not_resend_sent_request(client):
 def test_writing_manifest_and_candidate_accept(client,monkeypatch):
     p=project(client);manual_package(client,p);s=section(client,p);cfg=provider.config();cfg['model']='test-model';db.set_setting('provider',cfg);seen={}
     def fake(system,user,images=None):
-        seen['context']=db.loads(user);assert seen['context']['rules'];return {'text':db.dumps({'paragraphs':[{'text':'系统设计采用分层方案，具体测试结果【待补证据】','source_ids':[],'reference_ids':[]}],'missing_materials':['测试记录']}),'usage':{'input_tokens':100,'output_tokens':40},'cost':.01,'remote_id':'mock','request_hash':'hash'}
+        context=db.loads(user)
+        if context.get('operation')=='review_candidate_discourse':
+            review={'coverage_complete':True,'findings':[],'rule_reviews':[
+                {'rule_id':rule['id'],'status':'satisfied','paragraph_indices':[0],
+                 'quote':context['candidate_paragraphs'][0]['text'],'reason':'未将缺失的测试记录写成事实。'}
+                for rule in context.get('rule_applications',[])]}
+            return {'text':db.dumps(review),'usage':{},'cost':0,'remote_id':'review','request_hash':'review-hash'}
+        seen['context']=context;assert isinstance(context.get('rule_applications'),list);return {'text':db.dumps({'paragraphs':[{'text':'系统设计采用分层方案，具体测试结果【待补证据】','source_ids':[],'reference_ids':[]}],'missing_materials':['测试记录']}),'usage':{'input_tokens':100,'output_tokens':40},'cost':.01,'remote_id':'mock','request_hash':'hash'}
     monkeypatch.setattr(provider,'generate',fake);t=client.post(f'/api/v1/sections/{s}/writing-tasks',json={'base_revision_id':None,'operation':'generate'}).json();tasks.run_one();row=db.one('SELECT * FROM tasks WHERE id=?',(t['id'],));assert row['status']=='succeeded',row['error'];run=db.one('SELECT * FROM generation_runs');manifest=db.loads(run['manifest']);assert manifest['required_rule_ids']==manifest['loaded_rule_ids'];assert security.require_section(s)['current_revision_id'] is None
     r=client.post(f'/api/v1/sections/{s}/accept',json={'task_id':t['id'],'base_revision_id':None});assert r.status_code==200,r.text;assert '待补证据' in r.json()['text']
 
@@ -144,7 +151,7 @@ def test_dpapi_key_not_returned_or_backed_up(client):
 def test_docx_export_contains_text_and_snapshot(client):
     p=project(client);manual_package(client,p);s=section(client,p);save(client,s,'这是已保存的研究正文。');out=exports.export_project(p,{'mode':'draft','pdf':True});folder=exports.DATA/'exports'/out['export_id'];assert (folder/'论文.docx').exists();assert (folder/'论文交付包.zip').exists()
     from docx import Document
-    doc=Document(folder/'论文.docx');assert any('研究正文' in x.text for x in doc.paragraphs);assert db.loads((folder/'版本清单.json').read_text())['sections'][0]['revision_id']==security.require_section(s)['current_revision_id']
+    doc=Document(folder/'论文.docx');assert any('研究正文' in x.text for x in doc.paragraphs);assert db.loads((folder/'版本清单.json').read_text(encoding='utf-8'))['sections'][0]['revision_id']==security.require_section(s)['current_revision_id']
 
 def test_backup_restore_hash_and_credentials_exclusion(client):
     p=project(client);file(client,p);b=exports.backup();out=exports.restore_backup((exports.DATA/'backups'/b['filename']).read_bytes());restored=Path(out['restored_data_directory']);assert (restored/'workbench.sqlite3').exists();c=sqlite3.connect(restored/'workbench.sqlite3');assert c.execute('SELECT title FROM projects WHERE id=?',(p,)).fetchone()[0]=='测试论文';c.close()
@@ -297,7 +304,7 @@ def test_sources_without_formal_references_remain_linked(client,monkeypatch):
     p=project(client);f=file(client,p);manual_package(client,p);sid=section(client,p);source_id=db.one('SELECT id FROM sources')['id'];cfg=provider.config();cfg['model']='test';db.set_setting('provider',cfg);monkeypatch.setattr(provider,'generate',lambda *a,**kw:{'text':db.dumps({'paragraphs':[{'text':'根据提供资料组织的论述','source_ids':[source_id]}]}),'usage':{},'cost':0,'remote_id':'test','request_hash':'h'});t=tasks.enqueue(p,'write',{'section_id':sid,'base_revision_id':None,'operation':'generate'});tasks.run_one();r=client.post(f'/api/v1/sections/{sid}/accept',json={'task_id':t['id'],'base_revision_id':None});assert r.status_code==200,r.text;assert db.loads(r.json()['document'])['content'][0]['attrs']['sourceIds']==[source_id]
 
 def test_completed_paid_call_is_not_automatically_regenerated_on_recovery(client):
-    p=project(client);t=tasks.enqueue(p,'write',{'section_id':'example'});db.execute("UPDATE tasks SET status='running',lease_until=0 WHERE id=?",(t['id'],));output=security.put_blob(b'completed response');manifest={'output_blob':output};db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,created_at) VALUES(?,?,?,?,?,?,?,?)',(db.uid(),t['id'],p,'completed','test','openai',db.dumps(manifest),db.now()));tasks.recover();row=db.one('SELECT * FROM tasks WHERE id=?',(t['id'],));assert row['status']=='incomplete';assert db.loads(row['result'])['raw_text']=='completed response';assert client.post('/api/v1/tasks/'+t['id']+'/retry',json={}).status_code==422
+    p=project(client);t=tasks.enqueue(p,'write',{'section_id':section(client,p)});db.execute("UPDATE tasks SET status='running',lease_until=0 WHERE id=?",(t['id'],));output=security.put_blob(b'completed response');manifest={'output_blob':output};db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,created_at) VALUES(?,?,?,?,?,?,?,?)',(db.uid(),t['id'],p,'completed','test','openai',db.dumps(manifest),db.now()));tasks.recover();row=db.one('SELECT * FROM tasks WHERE id=?',(t['id'],));assert row['status']=='incomplete';assert db.loads(row['result'])['raw_text']=='completed response';assert client.post('/api/v1/tasks/'+t['id']+'/retry',json={}).status_code==422
 
 def test_archived_projects_are_hidden_and_recoverable(client):
     p=project(client);client.patch('/api/v1/projects/'+p,json={'archived':1});assert client.get('/api/v1/projects').json()==[];assert client.get('/api/v1/projects?include_archived=true').json()[0]['id']==p;client.patch('/api/v1/projects/'+p,json={'archived':0});assert client.get('/api/v1/projects').json()[0]['id']==p

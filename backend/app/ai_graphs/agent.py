@@ -39,7 +39,7 @@ def compiled_router():
 def route(task, stage, output, operation):
     if frozen(task)['engine']=='legacy':
         return decision(stage,output,operation)
-    from langsmith import tracing_context
-    with tracing_context(enabled=False):
+    from ..ai_runtime.langsmith_tracing import trace_context
+    with trace_context():
         result=compiled_router().invoke({'stage':stage,'output':output,'operation':operation},config={'callbacks':[]})
     return {name:result[name] for name in ('status','next_stage')}

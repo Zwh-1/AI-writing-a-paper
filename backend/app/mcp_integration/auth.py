@@ -7,6 +7,7 @@ import anyio
 from .. import db, credential_service
 from .contracts import digest, fail
 from . import registry, policy
+from .io import run as run_io
 
 
 class Storage:
@@ -31,20 +32,20 @@ class Storage:
             self.save({**saved, **values})
     async def get_tokens(self):
         from mcp.shared.auth import OAuthToken
-        saved = self.read()
+        saved = await run_io(self.read)
         if not saved.get('tokens'): return None
         token = dict(saved['tokens'])
         if token.get('expires_in') is not None:
             token['expires_in'] = max(0, int(saved['saved_at'] + token['expires_in'] - time.time()))
         return OAuthToken.model_validate(token)
     async def set_tokens(self, tokens):
-        self.merge({'tokens': tokens.model_dump(mode='json'), 'saved_at': time.time()})
+        await run_io(self.merge, {'tokens': tokens.model_dump(mode='json'), 'saved_at': time.time()})
     async def get_client_info(self):
         from mcp.shared.auth import OAuthClientInformationFull
-        saved = self.read().get('client_info')
+        saved = (await run_io(self.read)).get('client_info')
         return OAuthClientInformationFull.model_validate(saved) if saved else None
     async def set_client_info(self, client_info):
-        self.merge({'client_info': client_info.model_dump(mode='json')})
+        await run_io(self.merge, {'client_info': client_info.model_dump(mode='json')})
 
 
 def callback_uri():
@@ -64,26 +65,32 @@ def provider(pid, config, identity, auth_session=None):
             row = db.one('SELECT a.*,t.status task_status,t.cancel_requested,t.attempt FROM mcp_auth_sessions a JOIN tasks t ON t.id=a.task_id WHERE a.id=? AND a.project_id=?', (auth_session, pid))
             if not row or row['state'] not in ('pending', 'awaiting_user', 'exchanging') or row['expires_at'] < db.now() or row['cancel_requested'] or row['task_status'] != 'running' or row['attempt'] != session_epoch['lease_epoch']:
                 fail('AUTH_REVOKED', '授权会话已取消、过期或被新执行器接管', 409)
-    async def redirect(url):
+    def save_redirect(url, issuer):
         guard()
         if not auth_session: fail('AUTH_REQUIRED', 'OAuth需重新授权，请从服务设置发起', 409)
         policy.check_url(url, config)
         fields = parse_qs(urlsplit(url).query)
         state = fields.get('state', [''])[0]
         if not state or fields.get('code_challenge_method') != ['S256']: fail('AUTH_INVALID', '授权缺少state或S256 PKCE')
-        issuer = str(oauth.context.oauth_metadata.issuer) if oauth.context.oauth_metadata else policy.origin(url)
         with db.transaction():
             db.execute("UPDATE mcp_auth_sessions SET state_hash=?,issuer=?,authorization_url=?,state='awaiting_user' WHERE id=? AND project_id=? AND state='pending'",
                 (hashlib.sha256(state.encode()).hexdigest(), issuer, url, auth_session, pid))
+    async def redirect(url):
+        issuer = str(oauth.context.oauth_metadata.issuer) if oauth.context.oauth_metadata else policy.origin(url)
+        await run_io(save_redirect, url, issuer)
+    def poll_callback():
+        guard()
+        session = db.one('SELECT * FROM mcp_auth_sessions WHERE id=? AND project_id=?', (auth_session, pid))
+        if not session or session['expires_at'] < db.now() or session['state'] in ('cancelled', 'failed'): fail('AUTH_EXPIRED', '授权已取消或过期', 409)
+        answer = credential_service.read_secret(session['secret_ref'])
+        if answer:
+            credential_service.write_secret(session['secret_ref'], '')
+            return db.loads(answer, {})
     async def callback():
         while True:
-            guard()
-            session = db.one('SELECT * FROM mcp_auth_sessions WHERE id=? AND project_id=?', (auth_session, pid))
-            if not session or session['expires_at'] < db.now() or session['state'] in ('cancelled', 'failed'): fail('AUTH_EXPIRED', '授权已取消或过期', 409)
-            answer = credential_service.read_secret(session['secret_ref'])
-            if answer:
-                credential_service.write_secret(session['secret_ref'], '')
-                return AuthorizationCodeResult.model_validate(db.loads(answer, {}))
+            answer = await run_io(poll_callback)
+            if answer is not None:
+                return AuthorizationCodeResult.model_validate(answer)
             await anyio.sleep(.25)
     metadata = OAuthClientMetadata(client_name='砚台论文工作台', redirect_uris=[callback_uri()],
         grant_types=['authorization_code', 'refresh_token'], response_types=['code'], token_endpoint_auth_method='none', scope=config['oauth_scopes'] or None)

@@ -4,6 +4,7 @@ import { base, Row, TaskStatus, useStudioTask } from "../research/shared";
 import { RichTextEditor as NoteEditor } from "../editor/ResearchTextEditor";
 import { researchApi } from "../api/research";
 import {useWorkspaceLocation} from '../workspace/WorkspaceContext';
+import VisualAssistant from '../visuals/VisualAssistant';
 export default function StudioAssets({
   pid,
   onRefresh,
@@ -179,6 +180,7 @@ export default function StudioAssets({
             <p>
               可在学术对话中选择此资源，助手会读取实际内容并按来源权限发送。
             </p>
+            {['paper-image-v1', 'paper-visuals-v1'].includes(selected.metadata.generator) && <VisualAssistant key={selected.id} pid={pid} asset={selected} onSaved={async () => { await load(); await onRefresh(); }} />}
           </>
         )}
         <TaskStatus task={task} />

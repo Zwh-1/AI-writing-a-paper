@@ -1,3 +1,4 @@
+import { FriendlyData, TextFields } from './SettingsFields';
 import { useEffect, useState } from 'react';
 import { api, send } from '../client';
 
@@ -25,11 +26,11 @@ export default function OptimizationControls({ pid }: { pid: string }) {
     const page = await api(`${path}/tasks/${encodeURIComponent(taskId.trim())}/trace?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     setTrace(cursor ? { ...page, items: [...(trace?.items || []), ...page.items] } : page);
   }
-  return <details className="settings-fieldset"><summary>检索、阅读与质量评价</summary>
+  return <div className="research-preferences"><h3>检索与原文阅读</h3>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    {settings && <fieldset disabled={busy}><legend>新任务策略</legend>
+    {settings && <fieldset className="settings-fieldset" disabled={busy}><legend>新任务策略</legend>
       <label className="checkbox"><input type="checkbox" checked={settings.enabled} onChange={e => void act(async () => setSettings(await send('/ai-runtime/optimization', { enabled: e.target.checked }, 'PUT')), '新任务策略已保存。')} />启用按问题检索、原文补读和相关记忆选取</label>
-      <p>新策略会保留原文位置和选取记录。论文质量收益需通过下方配对评价核实。</p>
+      <p>根据研究问题选取相关资料，补读原文，并保留阅读位置和选取记录。</p>
       <label>任务总时限（秒，留空表示不限）<input type="number" min={30} max={604800} value={settings.execution_policy.total_timeout_seconds ?? ''} onChange={e => setSettings({ ...settings, execution_policy: { ...settings.execution_policy, total_timeout_seconds: e.target.value ? Number(e.target.value) : null } })} /></label>
       <button className="btn" type="button" onClick={() => void act(async () => setSettings(await send('/ai-runtime/optimization', { execution_policy: settings.execution_policy }, 'PUT')), '时限已保存，用于新任务。')}>保存时限</button>
     </fieldset>}
@@ -39,7 +40,7 @@ export default function OptimizationControls({ pid }: { pid: string }) {
       {trace && <><p>逻辑请求 {trace.logical_requests} · 实际尝试 {trace.attempt_entries} · 已开始发送 {trace.send_started}</p>
         <ul>{trace.items?.map((row: Row) => <li key={row.id}>{row.object_kind} · {row.object_id}{row.object_kind === 'context_receipt' && <button className="btn" type="button" disabled={busy} onClick={() => void act(async () => setReceipt(await api(`${path}/tasks/${encodeURIComponent(taskId.trim())}/receipts/${encodeURIComponent(row.object_id)}`)), '已核对当前来源权限。')}>查看内容</button>}</li>)}</ul>
         {trace.next_cursor && <button className="btn" disabled={busy} type="button" onClick={() => void act(() => loadTrace(trace.next_cursor), '已读取下一页。')}>下一页记录</button>}
-      </>}{receipt && <pre className="runtime-json">{pretty(receipt)}</pre>}
+      </>}{receipt && <FriendlyData value={receipt} />}
     </details>
     <details><summary>登记、运行与评定配对实验</summary>
       <p>登记和读取报告只访问本地记录。“开始执行”会创建任务，写作样本会使用登记的共同费用上限。候选仍需人工审阅后采用。</p>
@@ -50,21 +51,27 @@ export default function OptimizationControls({ pid }: { pid: string }) {
       <fieldset><legend>预登记质量门槛</legend><p>门槛与样本一同冻结，执行后不能修改。费用上限与质量门槛的费用限制分别填写。</p>
         {([{ key: 'minimum_cases', label: '最少可比样本', min: 1, max: 1000, step: 1 }, { key: 'citation_support_delta_floor', label: '引用支持率差值下限（B−A）', min: -1, max: 1, step: 0.01 }, { key: 'critical_omission_limit', label: '重要遗漏数量上限', min: 0, step: 1 }, { key: 'unsupported_claim_limit', label: '无依据断言数量上限', min: 0, step: 1 }, { key: 'cost_ceiling', label: '费用门槛', min: 0, step: 0.01 }, { key: 'time_ceiling_seconds', label: '总耗时门槛（秒）', min: 0.01, step: 1 }] as const).map(field => <label key={field.key}>{field.label}<input type="number" required min={field.min} max={'max' in field ? field.max : undefined} step={field.step} value={thresholds[field.key]} onChange={e => setThresholds({ ...thresholds, [field.key]: Number(e.target.value) })} /></label>)}
       </fieldset>
-      <label>冻结样本与人工原文标注（JSON 数组）<textarea rows={8} value={cases} onChange={e => setCases(e.target.value)} /></label>
-      <p>每项填写 case_id、task_kind、section_id、question、source_refs、answerability、gold、annotator。原文范围以 Unicode 字符位置登记；未标注样本使用 unlabelled。</p>
+      <TextFields label="实验样本与人工标注" value={cases} onChange={setCases} schema={experimentSchema} disabled={busy} />
+      <p>逐项添加样本，选择任务类型并填写问题、章节和人工原文依据。尚未核对的样本请选择“尚未标注”。</p>
       <button className="btn" type="button" disabled={busy} onClick={() => void act(async () => { const result = await send(`${path}/quality-experiments`, { cases: JSON.parse(cases), axis, budget_limit: Number(budget), repetitions, order, thresholds }); setExperimentId(result.id); setReport(result); setRevealed(false); }, '实验已登记，尚未调用模型。')}>登记实验</button>
       <label>实验编号<input value={experimentId} onChange={e => { setExperimentId(e.target.value); setReport(null); setRevealed(false); }} /></label>
       <button className="btn" type="button" disabled={busy || !experimentId} onClick={() => void act(async () => { setReport(await api(`${path}/quality-experiments/${encodeURIComponent(experimentId)}?blind=true`)); setRevealed(false); }, '已读取盲评报告。')}>读取盲评报告</button>
       <button className="btn" type="button" disabled={busy || !experimentId} onClick={() => void act(async () => setReport(await send(`${path}/quality-experiments/${encodeURIComponent(experimentId)}/execute`, {})), '实验任务已入队，共同预算已绑定。')}>开始执行登记实验</button>
       {report && <><p>状态：{report.status} · 人工评价{report.human_evaluation_complete ? '完整' : '尚未完整'} · 质量门槛{report.quality_verified ? '通过' : '尚未通过'}</p>
-        <ul>{report.items?.map((item: Row) => <li key={item.id}>{item.blind_label || item.id} · {item.status} · 费用占用 {item.budget_occupancy}<details><summary>候选与评价依据</summary><pre className="runtime-json">{pretty(item.result)}</pre></details></li>)}</ul>
+        <ul>{report.items?.map((item: Row) => <li key={item.id}>{item.blind_label || item.id} · {item.status} · 费用占用 {item.budget_occupancy}<details><summary>候选与评价依据</summary><FriendlyData value={item.result} /></details></li>)}</ul>
         <label>评定样本<select value={itemId} onChange={e => setItemId(e.target.value)}><option value="">请选择</option>{report.items?.filter((item: Row) => item.status === 'succeeded').map((item: Row) => <option key={item.id} value={item.id}>{item.blind_label || item.id}</option>)}</select></label>
         <label>评价人<input value={reviewer} maxLength={200} onChange={e => setReviewer(e.target.value)} /></label>
-        <label>人工计数与逐项原文依据（JSON）<textarea rows={6} value={annotation} onChange={e => setAnnotation(e.target.value)} /></label>
+        <TextFields label="人工评价与原文依据" value={annotation} onChange={setAnnotation} disabled={busy} />
         <button className="btn" type="button" disabled={busy || !itemId || !reviewer.trim()} onClick={() => void act(async () => { const item = report.items.find((row: Row) => row.id === itemId); await send(`${path}/quality-experiments/${encodeURIComponent(experimentId)}/assessments`, { item_id: itemId, candidate_hash: item.candidate_hash, reviewer, annotation: JSON.parse(annotation) }); setReport(await api(`${path}/quality-experiments/${encodeURIComponent(experimentId)}?blind=${!revealed}`)); }, '人工评价已绑定候选版本。')}>保存人工评价</button>
         <button className="btn" type="button" disabled={busy} onClick={() => void act(async () => { setReport(await api(`${path}/quality-experiments/${encodeURIComponent(experimentId)}?blind=false`)); setRevealed(true); }, '已揭示实验分组。')}>揭示分组与配对差值</button>
-        {revealed && <pre className="runtime-json">{pretty({ axis: report.axis, pairs: report.pairs, decision: report.decision })}</pre>}
+        {revealed && <FriendlyData value={{ axis: report.axis, pairs: report.pairs, decision: report.decision }} />}
       </>}
     </details></>}
-  </details>;
+  </div>;
 }
+
+const experimentSchema = { type: 'array', items: { type: 'object', properties: {
+ case_id: { type: 'string' }, task_kind: { type: 'string' }, section_id: { type: 'string' }, question: { type: 'string', format: 'textarea' },
+ source_refs: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, id: { type: 'string' } } } },
+ answerability: { type: 'string', enum: ['unlabelled', 'answerable', 'unanswerable'] }, gold: { type: 'object' }, annotator: { type: 'string' }
+} } };

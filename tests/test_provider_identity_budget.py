@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from test_workbench import client, project
+from task_test_helpers import claimed_task
 from app import budget_usage, db, expense_evidence, provider, provider_identity, rule_review_receipts, security, summary_billing, tasks
 from app.writing_agent import budget as agent_budget
 
@@ -148,7 +149,8 @@ def test_strict_generation_with_real_client_hooks_does_not_reject_its_own_reserv
         return original(**kwargs)
     monkeypatch.setattr(provider.httpx,'Client',connection)
     task=tasks.enqueue(pid,'expense_test',{})
-    result=tasks.model_call(task,'Original system.','Original evidence.',{})
+    with claimed_task(task) as live:
+        result=tasks.model_call(live,'Original system.','Original evidence.',{})
     assert len(sent)==1 and result['text']=='{"ok":true}'
     assert db.one('SELECT state FROM provider_attempts')['state']=='persisted'
     assert db.one('SELECT state FROM request_intents')['state']=='persisted'

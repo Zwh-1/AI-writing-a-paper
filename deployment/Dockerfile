@@ -3,6 +3,7 @@ WORKDIR /app
 COPY deployment/requirements.server.lock.txt /app/requirements.server.lock.txt
 RUN ["python","-m","pip","install","--no-cache-dir","-r","/app/requirements.server.lock.txt"]
 COPY backend /app/backend
+COPY services/pdf_layout.py /app/services/pdf_layout.py
 COPY runner.py /app/runner.py
 COPY prompts /app/prompts
 COPY frontend/src/collaboration.html /app/frontend/src/collaboration.html

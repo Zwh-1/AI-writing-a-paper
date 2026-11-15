@@ -12,9 +12,25 @@ def owner(task):
         raise InterruptedError('AI工作流执行代次失效或已取消')
 
 
+def acknowledged_run_ids(task):
+    """Read the owning task's stored consent, never a caller's transient payload."""
+    live=db.one('SELECT payload FROM tasks WHERE id=? AND project_id=?',(task['id'],task['project_id']))
+    return set(db.loads(live['payload'],{}).get('acknowledged_run_ids',[])) if live else set()
+
+
+def unacknowledged_runs(task, *, executing=()):
+    """Share the persisted author-acknowledgement rule across workflow gates."""
+    acknowledged=acknowledged_run_ids(task)
+    rows = db.rows("SELECT id,status FROM generation_runs WHERE task_id=? AND status IN ('pending','sent','outcome_unknown')", (task['id'],))
+    # The resume API records explicit author acknowledgement in the owning task.
+    # It permits retrying that unknown request, without settling it or admitting
+    # a pending/sent request outside the current parallel execution scope.
+    return [row for row in rows if row['id'] not in executing and not (row['status']=='outcome_unknown' and row['id'] in acknowledged)]
+
+
 def unresolved(task):
-    row = db.one("SELECT id FROM generation_runs WHERE task_id=? AND status IN ('pending','sent','outcome_unknown') LIMIT 1", (task['id'],))
-    if row:
+    from .parallel import active_run_ids
+    if unacknowledged_runs(task,executing=active_run_ids(task)):
         raise provider.ProviderError('工作流仍有未核实模型请求，未自动重发或重计划', unknown=True)
 
 

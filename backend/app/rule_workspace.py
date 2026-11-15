@@ -50,6 +50,8 @@ def diagnostics(pid,items=None):
     pending_pages=[p for p in pending_pages if not page_covered(db.one('SELECT * FROM pages WHERE id=?',(p['id'],)))]
     from .rule_governance import machine_validity
     publishable=[r for r in items if r['state'] in ('confirmed','machine_verified') and r['modality'] in ('mandatory','recommended')]
+    from .rule_precedence import resolve
+    publishable,source_resolutions=resolve(pid,publishable)
     machine_rules=[r for r in publishable if r['state']=='machine_verified']
     validity=machine_validity(pid,machine_rules)
     stale_machine=[r for r in machine_rules if not validity[r['id']]]
@@ -69,7 +71,7 @@ def diagnostics(pid,items=None):
     hard=rules.conflicts(pid,mandatory_only=True)
     if hard:blockers.append({'code':'RULE_CONFLICT','message':f'已确认强制规则仍有{len(hard)}组冲突，请先解决','conflicts':hard})
     package=db.one('SELECT * FROM rule_packages WHERE id=(SELECT rule_package_id FROM projects WHERE id=?)',(pid,))
-    def signature(r):return {k:db.loads(r.get(k),[]) if k=='operations' else db.loads(r.get(k)) if k=='value' else r.get(k) for k in ('id','statement','state','category','modality','scope','checker','rule_key','value','operations','conditions','source_id','decision_note')}
+    def signature(r):return {k:db.loads(r.get(k),[]) if k=='operations' else db.loads(r.get(k)) if k=='value' else r.get(k) for k in ('id','statement','state','category','modality','scope','checker','rule_key','value','operations','conditions','source_id','decision_note','source_precedence')}
     manifest=db.rows("SELECT id,sha256,egress FROM files WHERE project_id=? AND role='rules' AND active=1 ORDER BY id",(pid,))
     dirty=bool(package) and (sorted([signature(r) for r in publishable],key=lambda r:r['id'])!=sorted([signature(r) for r in db.loads(package['rules'],[])],key=lambda r:r['id']) or sorted(db.loads(package['source_manifest'],[]),key=lambda r:r['id'])!=manifest)
     return {'files':files,'pending_pages':pending_pages,'blockers':blockers,'can_publish':not blockers,'dirty':dirty,'publishable_count':len(publishable),'counts':{state:sum(r['state']==state for r in items) for state in STATES},'package_rule_count':len(db.loads(package['rules'],[])) if package else 0}

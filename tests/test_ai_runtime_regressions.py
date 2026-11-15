@@ -270,6 +270,7 @@ def test_semantic_batch_disagreement_survives_actual_stage_projection(writing_pr
     env = writing_project
     task = _running(env)
     context, manifest = _basis(env)
+    monkeypatch.setattr(writing_flow, 'SEMANTIC_BATCH_CLAIMS', 8)
     context['writing_brief'] = {'points': [{'id': 'p1', 'text': '说明模块职责', 'required': True}]}
     paragraphs = [{'text': f'模块职责与维护边界说明{i}。', 'source_ids': [context['sources'][0]['id']]} for i in range(9)]
     local = writing_evidence_quality.check_candidate(env['pid'], paragraphs, context, manifest)

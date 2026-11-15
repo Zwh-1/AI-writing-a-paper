@@ -1,5 +1,7 @@
 """Explicit Word page boundaries and actual PDF continuation captions."""
 from copy import deepcopy
+import math
+import unicodedata
 from fastapi import HTTPException
 
 
@@ -19,8 +21,94 @@ def validate_breaks(rows,breaks):
     return headers,positions
 
 
+def auto_break_rows(rows,column_widths_mm,*,page_height_mm=297,top_margin_mm=25,bottom_margin_mm=25,
+                    font_size=12,line_spacing=1.5,three_line=True):
+    """Estimate safe Word continuation points for tables that would otherwise overflow."""
+    headers,_=validate_breaks(rows,[])
+    data_count=len(rows)-headers
+    if not headers or data_count<2 or not column_widths_mm:return []
+    if any(not isinstance(width,(int,float)) or isinstance(width,bool) or not math.isfinite(width) or width<=0
+           for width in column_widths_mm):return []
+    if font_size<=0 or line_spacing<=0:return []
+    page_height=(page_height_mm-top_margin_mm-bottom_margin_mm)*72/25.4
+    if page_height<=0:return []
+    leading=font_size*(1.15 if three_line else line_spacing)
+    padding=4 if three_line else 2
+    caption_height=24
+    widths=[max(1,width*72/25.4) for width in column_widths_mm]
+
+    def node_text(node):
+        if node.get('type')=='text':return str(node.get('text',''))
+        if node.get('type')=='hardBreak':return '\n'
+        return ''.join(node_text(child) for child in node.get('content',[]))
+
+    def cell_lines(value,width):
+        capacity=max(1.0,width/max(1.0,font_size*0.56))
+        lines=0
+        for line in value.splitlines() or ['']:
+            units=sum(1.0 if unicodedata.east_asian_width(char) in ('F','W') else
+                      0.3 if char.isspace() else 0.55 for char in line)
+            lines+=max(1,math.ceil(units/capacity))
+        return lines
+
+    heights=[];occupied=set()
+    for row in rows:
+        i=len(heights);j=0;row_height=leading+padding
+        for cell in row.get('content',[]):
+            while (i,j) in occupied and j<len(widths):j+=1
+            if j>=len(widths):break
+            attrs=cell.get('attrs',{});span=max(1,int(attrs.get('colspan',1)))
+            cell_width=sum(widths[j:min(len(widths),j+span)])
+            row_height=max(row_height,cell_lines(node_text(cell),cell_width)*leading+padding)
+            for r in range(i,i+max(1,int(attrs.get('rowspan',1)))):
+                for c in range(j,min(len(widths),j+span)):occupied.add((r,c))
+            j+=span
+        heights.append(row_height)
+    repeated_header=sum(heights[:headers])
+    total=caption_height+sum(heights)
+    if total<=page_height*0.95:return []
+    target=min(page_height-font_size*2,max(page_height*0.9,caption_height+repeated_header+font_size*2))
+    breaks=[];used=caption_height+repeated_header;rows_in_segment=0;position=headers
+    while position<len(rows):
+        height=heights[position]
+        if rows_in_segment and used+height>target:
+            boundary=position
+            changed=True
+            while changed:
+                changed=False
+                for start,row in enumerate(rows):
+                    for cell in row.get('content',[]):
+                        end=start+max(1,int(cell.get('attrs',{}).get('rowspan',1)))
+                        if start<boundary<end:
+                            boundary=end;changed=True
+            value=boundary-headers+1
+            if boundary<len(rows) and 2<=value<=data_count and (not breaks or value>breaks[-1]):
+                breaks.append(value)
+                used=caption_height+repeated_header+sum(heights[position:boundary])
+                rows_in_segment=boundary-position
+                position=boundary
+                continue
+        used+=height;rows_in_segment+=1;position+=1
+    if breaks:
+        last_start=headers+breaks[-1]-1
+        last_height=caption_height+repeated_header+sum(heights[last_start:])
+        prior_start=headers+breaks[-2]-1 if len(breaks)>1 else headers
+        prior_height=caption_height+repeated_header+sum(heights[prior_start:last_start])
+        if last_height<page_height*0.22 and prior_height+sum(heights[last_start:])<=page_height*0.98:
+            breaks.pop()
+    return breaks
+
+
+def continuation_breaks(rows,column_widths_mm,requested=None,**layout):
+    """Keep explicit user choices, including an explicit request for no breaks."""
+    if requested is not None:
+        validate_breaks(rows,requested)
+        return requested
+    return auto_break_rows(rows,column_widths_mm,**layout)
+
+
 def split_word(doc,table,source_rows,breaks,caption):
-    """Honor author-selected data row boundaries; never guess Word pagination."""
+    """Render selected data-row boundaries as separate Word tables with continuation captions."""
     from docx.table import Table
     from docx.oxml.ns import qn
     from docx.enum.text import WD_BREAK

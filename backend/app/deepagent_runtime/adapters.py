@@ -3,6 +3,33 @@ from . import runner,journal
 from .contracts import digest,ResearchStop
 from .tool_bridge import WritingAdapter
 
+
+def _prepared_material_coverage(section,context):
+    kind=section.get('kind')
+    if context.get('evidence_gaps') or context.get('research_gaps') or context.get('investigation'):
+        return []
+    if kind in {'requirements','system_design','implementation'}:
+        if context.get('project_understanding') and context.get('project_evidence'):
+            return ['project_evidence']
+        return []
+    if kind=='results':
+        lanes=[name for name in ('facts','research_products') if context.get(name)]
+        return lanes
+    if kind in {'introduction','literature','methods'}:
+        return ['knowledge_units'] if context.get('knowledge_units') else []
+    if kind in {'abstract','abstract_en','conclusion'}:
+        return ['paper_draft_sections'] if context.get('paper_draft_sections') else []
+    return [name for name in ('knowledge_units','research_products','project_evidence') if context.get(name)]
+
+
+def _auto_prewrite_skip(task,section,context,manifest):
+    from .policy import selected,decision
+    if selected(task).get('depth')!='auto':return None
+    choice=decision(task,context=context,manifest=manifest)
+    if choice.get('reason')!='paper_coordination':return None
+    lanes=_prepared_material_coverage(section,context)
+    return lanes or None
+
 def investigate(task,step,session,profile,payload,manifest,*,allowed_tools=None,**kwargs):
     adapter=WritingAdapter(task,step,session,profile,payload,dict(manifest),allowed_tools)
     repair=payload.get('operation') in ('repair','evidence_repair')
@@ -18,11 +45,16 @@ def investigate(task,step,session,profile,payload,manifest,*,allowed_tools=None,
 
 def prewrite(task,section,state):
     from .policy import enabled
-    if not enabled(task,context=state['context'],manifest=state['manifest']):return state
+    context=state['context'];manifest=state['manifest']
+    if not enabled(task,context=context,manifest=manifest):return state
+    covered=_auto_prewrite_skip(task,section,context,manifest)
+    if covered:
+        manifest['deep_prewrite_decision']={'status':'skipped','reason':'prepared_materials_available_no_recorded_gaps',
+            'evidence_lanes':covered,'research_depth':'auto'}
+        return {**state,'context':context,'manifest':manifest}
     from ..writing_tool_runtime import collect,augment_context
     from ..writing_flow import merge_context,sync_manifest
     result=collect(task,section,(section['title']+' '+section.get('goal',''))[:2000],operation='deep_prewrite',initial_context=state['context'],initial_manifest=state['manifest'])
-    context=state['context'];manifest=state['manifest']
     from ..writing_agent import evidence
     supplied=[evidence.get(task['project_id'],identity,remote=True) for identity in result.get('evidence_ids',[])]
     merge_context(context,{'project_evidence':[{**evidence.for_model(e),'origin_type':e['origin_type'],'origin_version':e['origin_version'],'file_id':e['payload'].get('file_id')} for e in supplied]})

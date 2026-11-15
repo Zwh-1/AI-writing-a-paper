@@ -66,7 +66,7 @@ def catalog(pid):
     result = []
     for i in CONTRACTS:
         saved = profile(pid, i); is_api = saved['mode'] == 'api'
-        result.append({**BUSINESS[i], **manifest(i), 'id': i, **saved,
+        result.append({**BUSINESS[i], **manifest(i), **saved, 'id': i, 'profile_id': saved.get('id'),
              'price_per_call': str(saved['config'].get('price_per_call', '0')) if is_api else '0',
              'currency': saved['config'].get('currency', 'CNY') if is_api else 'CNY',
              'supported_modes': ['api', 'demo'] if i in PAID_DEMOS else ['free', 'api', 'demo'], 'subscription_policy': 'demo_only',

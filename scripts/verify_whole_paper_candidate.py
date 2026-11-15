@@ -27,8 +27,8 @@ def read_only_database():
     connect, execute = db.connect, db.execute
 
     def readonly_connect():
-        path = Path(db.DB_PATH).resolve().as_posix()
-        connection = sqlite3.connect('file:' + path + '?mode=ro', uri=True, timeout=20)
+        path = Path(db.DB_PATH).resolve().as_uri()
+        connection = sqlite3.connect(path + '?mode=ro', uri=True, timeout=20, factory=db._Connection)
         connection.row_factory = sqlite3.Row
         connection.execute('PRAGMA query_only=ON')
         return connection
@@ -149,7 +149,11 @@ def candidate_snapshot(task, report):
     mapping = [{'section_id': item['section_id'], 'document': item['document'],
                 'manifest': item.get('manifest', {}), 'writing_quality': item.get('writing_quality', {})}
                for item in output['paper_sections']]
-    return {'snapshot': frozen, 'mode': 'draft', 'snapshot_id': report['paper_hash'],
+    from app.academic_standards import report as bibliography_report
+    cited={row['reference_id'] for row in frozen['citations']}
+    checks={'bibliography':bibliography_report([row for key,row in frozen['references'].items() if key in cited],
+        frozen['settings']['academic_standards:'+task['project_id']])}
+    return {'snapshot': frozen, 'mode': 'draft', 'snapshot_id': report['paper_hash'], 'checks':checks,
             'writing_report': {'candidate_task_id': task['id'], 'candidate_review': report,
                                'sentence_mapping': mapping, 'human_review': 'pending'}}
 

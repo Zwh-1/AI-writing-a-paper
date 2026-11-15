@@ -33,17 +33,23 @@ def observations(sources,superseded=None,preserve_unverified=False):
     for source in sources:
         loc=db.loads(source.get('locator'),{})
         if source['id'] in superseded:
-            target=source['id'];seen=set()
+            target=source['id'];seen=set();projection_reasons=[]
             while target in superseded and target not in seen:
-                seen.add(target);target=superseded[target].get('replacement_source_id')
+                seen.add(target);projection_reasons.append(superseded[target].get('reason'));target=superseded[target].get('replacement_source_id')
             replacement=lookup.get(target);meta=db.loads((replacement or {}).get('locator'),{})
             complete=bool(replacement and meta.get('transcription_scope')=='complete_image_text' and not meta.get('source_issues')
                 and (meta.get('evidence_asset_sha256') or meta.get('asset_sha256'))==loc.get('asset_sha256')
                 and replacement.get('file_id')==source.get('file_id') and replacement.get('page_id')==source.get('page_id'))
+            projected=bool(replacement and meta.get('projection_kind')=='pdf_body' and meta.get('raw_source_id')==source['id']
+                           and replacement.get('file_id')==source.get('file_id') and replacement.get('page_id')==source.get('page_id')
+                           and meta.get('asset_sha256')==loc.get('asset_sha256'))
+            upgraded=bool(replacement and projection_reasons and all(reason in ('pdf_margin_projection','pdf_ocr_layout_upgrade') for reason in projection_reasons)
+                          and replacement.get('file_id')==source.get('file_id') and replacement.get('page_id')==source.get('page_id')
+                          and meta.get('asset_sha256')==loc.get('asset_sha256'))
             # An inspected excerpt replaces only its own text, not the rest of
             # the image. Keep the original observation in a separate channel.
             # Missing coverage on historical corrections is unknown, never full.
-            if not (preserve_unverified and not complete and source['method']=='windows_ocr'):continue
+            if not (preserve_unverified and not complete and not projected and not upgraded and source['method']=='windows_ocr'):continue
             restored[source['id']]=target
         start=loc.get('char_start');asset=loc.get('asset_sha256')
         if source['method']=='windows_ocr' and asset and type(start) is int and start>=0:

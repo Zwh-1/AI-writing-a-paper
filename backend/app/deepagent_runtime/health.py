@@ -18,9 +18,11 @@ def _fingerprint(files):
 
 def fingerprint():
     files=[ROOT/'deployment/requirements-deepagents.lock.txt',ROOT/'.runtime/deepagents-manifest.json',*sorted((ROOT/'services/deepagents_worker').glob('*.py')),*sorted((ROOT/'backend/app/deepagent_runtime').glob('*.py'))]
-    files.extend(ROOT/'backend/app'/name for name in ('tasks.py','provider_request.py','writing_tool_runtime.py','assistant_service.py',
+    files.extend(ROOT/'backend/app'/name for name in ('tasks.py','worker_io.py','worker_process_tree.py','db.py','provider_request.py','writing_tool_runtime.py','assistant_service.py',
+        'research_cards.py','writing_retrieval.py','rule_precedence.py','rules.py',
         'writing_agent/provider_adapter.py','writing_agent/tools.py','ai_runtime/policy.py','task_agents.py','task_agent_registry.py','agent_collaboration.py',
-        'mcp_integration/bridge.py','mcp_integration/executor.py','mcp_integration/billing.py'))
+        'mcp_integration/bridge.py','mcp_integration/executor.py','mcp_integration/billing.py',
+        'mcp_integration/client.py','mcp_integration/connections.py','mcp_integration/io.py','mcp_integration/auth.py','mcp_integration/legacy_inputs.py'))
     return _fingerprint(tuple((str(p),_stamp(p)) for p in files if p.is_file()))
 
 def status(pid=None):

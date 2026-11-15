@@ -34,7 +34,7 @@ LONG_KINDS=frozenset({
     'writing_diagnostic_comparison','writing_disagreement','writing_arbitration',
     'writing_policy_evaluation','writing_blind_score','writing_real_diagnostic',
     'writing_real_diagnostic_review','writing_position_swap','agent_paper_review',
-    'quality_case','paper_visual','paper_image','outline_ai',*LOCAL_KINDS})
+    'quality_case','paper_visual','paper_image','outline_ai','project_brief',*LOCAL_KINDS})
 QUICK_KINDS=frozenset({'provider_probe','provider_image_probe','mcp_authorize'})
 
 

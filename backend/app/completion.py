@@ -43,14 +43,22 @@ def outline_tree(pid):
     return {'version':p['outline_revision'],'nodes':flatten_tree(nodes),'archives':db.rows("SELECT id,title,current_revision_id FROM sections WHERE project_id=? AND state='archived'",(pid,))}
 
 @router.put('/projects/{pid}/outline/tree')
+@db.atomic
 def save_tree(pid,body:dict):
+    from .input_validation import section_fields
     nodes=active_sections(pid);mapping={n['id']:n for n in nodes};incoming=body.get('nodes',[])
+    if not isinstance(incoming,list) or any(not isinstance(n,dict) or not isinstance(n.get('id'),str) for n in incoming):raise HTTPException(422,'提纲节点须为带章节标识的对象数组')
+    normalized=[]
+    for node in incoming:
+        node=dict(node)
+        if isinstance(node.get('dependencies'),str):
+            node['dependencies']=db.loads(node['dependencies'],node['dependencies'])
+        normalized.append({'id':node['id'],**section_fields(node)})
+    incoming=normalized
     if set(n.get('id') for n in incoming)!=set(mapping) or len(incoming)!=len(nodes):raise HTTPException(422,'提纲更新必须包含所有未归档章节，删除请使用归档')
     merged=[{**mapping[n['id']],**{k:v for k,v in n.items() if k in ('id','parent_id','position','title','kind','target_words','goal','dependencies')}} for n in incoming];validate_outline(merged)
     merged=flatten_tree(merged)
     for index,n in enumerate(merged,1):n['position']=index
-    for n in merged:
-        if not isinstance(n['title'],str) or not n['title'].strip() or not 0<=int(n['target_words'])<=300000:raise HTTPException(422,'标题或篇幅无效')
     with db.transaction() as c:
         p=c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone()
         if not p:raise HTTPException(404,'项目不存在')

@@ -13,6 +13,7 @@ coverage/
 htmlcov/
 .coverage
 test-results/
+/output/论文技能_*/
 playwright-report/
 *.pyc
 *.pyo
@@ -30,6 +31,7 @@ playwright-report/
 *.p12
 *.pfx
 *.log
+Typora_Hook_Log*.txt
 *.tmp
 *.zip
 *.lnk

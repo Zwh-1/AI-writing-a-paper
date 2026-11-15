@@ -68,6 +68,30 @@ def test_selection_changes_do_not_revoke_other_chapters_evidence(client):
     assert evidence.get(pid,observed['id'])['validity']=='current'
 
 
+def test_parse_switch_batches_invalidation_without_losing_unit_consumers(client,monkeypatch):
+    from app import knowledge_lineage as lineage,knowledge_wiki as wiki
+    from app.writing_agent import impact
+    pid=project(client);original,parsed,item=library(client,pid);sid=section(client,pid)
+    observed=evidence.sync_unit(pid,item['id'])
+    ref=client.post(f'/api/v1/projects/{pid}/references',json={'metadata':{'title':'条件研究'},'file_id':original['id']}).json()
+    draft,_=drafting.document({'paragraphs':[{'local_id':'p','text':'仅限单用户。','reference_ids':[ref['id']]}]},references=[{**ref,'source_ids':[],'knowledge_unit_ids':[item['id']]}])
+    documents.save(security.require_section(sid),draft,None)
+    db.execute("UPDATE citations SET support='supported'")
+    page=wiki.create_page(pid,{'namespace':'literature','slug':'old-unit-dependent','kind':'topic','title':'旧单元派生内容'})
+    version=wiki.revise(pid,page['id'],{'base_version_id':None,'blocks':[{'key':'x','kind':'note','text':'保留原文条件','sources':[lineage.ref(pid,'unit',item['id'])]}]})
+    calls=[];real=impact.changed
+    def track(*args,**kwargs):
+        calls.append(args[1:3]);return real(*args,**kwargs)
+    monkeypatch.setattr(impact,'changed',track)
+    rebuilt=units.build(pid,original['id'],strategy='page')
+    assert rebuilt['id']!=parsed['id']
+    assert db.one('SELECT validity FROM evidence_items WHERE id=?',(observed['id'],))['validity']=='stale'
+    assert db.one('SELECT support FROM citations')['support']=='unknown'
+    assert db.one('SELECT state FROM wiki_versions WHERE id=?',(version['version']['id'],))['state']=='stale'
+    assert calls==[('file',original['id'])]
+    assert not units.get(pid,item['id'])['current']
+
+
 def test_automatic_rebuild_respects_manual_head(client):
     pid=project(client);original,parsed,item=library(client,pid)
     changed=units.revise(pid,item['id'],{'expected_hash':item['content_hash'],'text':item['text'],'reviewer':'核对人','note':'人工选择的分段版本'})
@@ -192,9 +216,10 @@ def test_remote_send_checks_exclusion_again_before_budget_and_provider(client,mo
     from app import provider
     pid=project(client);original,parsed,item=library(client,pid)
     source=db.one('SELECT id FROM sources WHERE file_id=?',(original['id'],))
+    # Freeze a valid task first, then revoke its source before the actual send.
+    task=tasks.enqueue(pid,'write',{})
     units.review(pid,item['id'],{'state':'excluded','expected_hash':item['content_hash'],'reviewer':'核对人','note':'禁止继续用于写作'})
     calls=[];monkeypatch.setattr(provider,'generate',lambda *a,**k:calls.append(1));monkeypatch.setattr(provider,'get_key',lambda:'test-key')
-    task=tasks.enqueue(pid,'write',{})
     with pytest.raises(ValueError,match='已被排除'):tasks._model_call(task,'核对','原文',{'source_ids':[source['id']],'file_ids':[original['id']]})
     assert not calls and not db.rows('SELECT * FROM generation_runs')
 

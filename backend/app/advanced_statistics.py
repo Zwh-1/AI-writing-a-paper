@@ -9,7 +9,11 @@ def analyze(pid,body):
     from statsmodels.stats.multitest import multipletests
     fid=body['file_id'];source=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
     if not source or source['extension'] not in ('.csv','.xlsx'):raise ValueError('请选择本项目的CSV或XLSX原始数据')
-    path=security.safe_object(source['sha256']);df=pd.read_csv(path) if source['extension']=='.csv' else pd.read_excel(path)
+    path=security.safe_object(source['sha256']);csv_options=None
+    if source['extension']=='.csv':
+        from .csv_reading import read_registered_frame
+        df,csv_options=read_registered_frame(source,body.get('csv_options'))
+    else:df=pd.read_excel(path)
     if len(df)>200000 or len(df.columns)>500:raise ValueError('数据超出当前统计上限')
     columns=body.get('columns',[]);method=body.get('method');missing=body.get('missing','reject')
     if not 1<=len(columns)<=20 or any(c not in df.columns for c in columns):raise ValueError('统计列不存在或数量不在1至20之间')
@@ -22,7 +26,7 @@ def analyze(pid,body):
     if min(map(len,arrays))<3:raise ValueError('每个有效样本组须至少3行')
     alpha=float(body.get('alpha',.05))
     if not 0<alpha<1:raise ValueError('显著性水平须介于0和1之间')
-    base={'method':method,'n':len(numeric),'n_by_group':{c:len(a) for c,a in zip(columns,arrays)},'original_rows':len(df),'dropped_rows':dropped,'source_sha256':source['sha256'],'columns':columns,'alpha':alpha,'missing_policy':missing,'warnings':['观察数据不能单独证明因果；显著性与实际效应大小需分别解释。']}
+    base={'csv_options':csv_options,'method':method,'n':len(numeric),'n_by_group':{c:len(a) for c,a in zip(columns,arrays)},'original_rows':len(df),'dropped_rows':dropped,'source_sha256':source['sha256'],'columns':columns,'alpha':alpha,'missing_policy':missing,'warnings':['观察数据不能单独证明因果；显著性与实际效应大小需分别解释。']}
     if method=='welch_t':
         if len(arrays)!=2:raise ValueError('Welch检验需要两列')
         result=stats.ttest_ind(*arrays,equal_var=False);delta=float(arrays[0].mean()-arrays[1].mean());var=[a.var(ddof=1)/len(a) for a in arrays];se=math.sqrt(sum(var))

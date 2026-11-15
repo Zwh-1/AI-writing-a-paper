@@ -1,5 +1,7 @@
 """Native, editable Word three-line tables shared by standalone and thesis export."""
 import io
+import math
+import unicodedata
 from docx import Document
 from docx.shared import Mm, Pt
 from docx.oxml import OxmlElement
@@ -22,6 +24,57 @@ def unindent(paragraph):
         ind.set(qn('w:firstLineChars'),'0')
 
 
+def table_column_weights(rows, columns, requested=None):
+    if requested is not None:
+        if not isinstance(requested,list) or len(requested)!=columns or any(
+                isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0
+                for value in requested):
+            raise ValueError('表格列宽比例无效')
+        return [float(value) for value in requested]
+    preferred=[[] for _ in range(columns)]
+    occupied=set()
+    for i,row in enumerate(rows):
+        j=0
+        for cell in row.get('content',[]):
+            while (i,j) in occupied:j+=1
+            attrs=cell.get('attrs',{});span=max(1,int(attrs.get('colspan',1)))
+            widths=attrs.get('colwidth')
+            if isinstance(widths,list) and len(widths)==span and all(
+                    not isinstance(value,bool) and isinstance(value,(int,float)) and math.isfinite(value) and value>0
+                    for value in widths):
+                for offset,value in enumerate(widths):
+                    if j+offset<columns:preferred[j+offset].append(float(value))
+            for r in range(i,i+max(1,int(attrs.get('rowspan',1)))):
+                for c in range(j,min(columns,j+span)):occupied.add((r,c))
+            j+=span
+    if all(preferred):return [sum(values)/len(values) for values in preferred]
+
+    def text(node):
+        if node.get('type')=='text':return str(node.get('text',''))
+        if node.get('type')=='hardBreak':return '\n'
+        return ''.join(text(child) for child in node.get('content',[]))
+
+    observed=[[] for _ in range(columns)]
+    occupied.clear()
+    for i,row in enumerate(rows):
+        j=0
+        for cell in row.get('content',[]):
+            while (i,j) in occupied:j+=1
+            attrs=cell.get('attrs',{});span=max(1,int(attrs.get('colspan',1)))
+            units=sum(1.0 if unicodedata.east_asian_width(char) in ('F','W') else 0.55 for char in text(cell))
+            per_column=max(1.0,units/span)
+            for column in range(j,min(columns,j+span)):observed[column].append(per_column)
+            for r in range(i,i+max(1,int(attrs.get('rowspan',1)))):
+                for c in range(j,j+span):occupied.add((r,c))
+            j+=span
+    result=[]
+    for values in observed:
+        values.sort()
+        typical=values[min(len(values)-1,int((len(values)-1)*0.75))] if values else 6
+        result.append(max(4.0,min(24.0,typical)))
+    return result
+
+
 def add_caption(doc, text):
     paragraph = doc.add_paragraph(text)
     paragraph.alignment = 1
@@ -31,7 +84,9 @@ def add_caption(doc, text):
     return paragraph
 
 
-def style_three_line(table):
+def style_three_line(table, outer_rule_points=1.5, header_rule_points=.75):
+    outer_size=round(float(outer_rule_points)*8)
+    header_size=round(float(header_rule_points)*8)
     table.style = 'Normal Table'
     table.alignment = 1
     props = table._tbl.tblPr
@@ -39,7 +94,7 @@ def style_three_line(table):
         props.remove(previous)
     borders = OxmlElement('w:tblBorders')
     for name in ('top','bottom','left','right','insideH','insideV'):
-        _border(borders,name,'single' if name in ('top','bottom') else 'nil',12 if name in ('top','bottom') else 0)
+        _border(borders,name,'single' if name in ('top','bottom') else 'nil',outer_size if name in ('top','bottom') else 0)
     props.append(borders)
     for i, row in enumerate(table.rows):
         if i == 0:
@@ -58,23 +113,23 @@ def style_three_line(table):
                 cp.remove(old)
             cb = OxmlElement('w:tcBorders')
             for name in ('top','bottom','left','right','insideH','insideV'):
-                _border(cb,name,'single' if i == 0 and name == 'bottom' else 'nil',6 if i == 0 and name == 'bottom' else 0)
+                _border(cb,name,'single' if i == 0 and name == 'bottom' else 'nil',header_size if i == 0 and name == 'bottom' else 0)
             if i == 0:
                 cb.find(qn('w:top')).set(qn('w:val'),'single')
-                cb.find(qn('w:top')).set(qn('w:sz'),'12')
+                cb.find(qn('w:top')).set(qn('w:sz'),str(outer_size))
             # Bottom table rule must win over an explicit nil on the last cells.
             if i == len(table.rows)-1:
                 cb.find(qn('w:bottom')).set(qn('w:val'),'single')
-                cb.find(qn('w:bottom')).set(qn('w:sz'),'12')
+                cb.find(qn('w:bottom')).set(qn('w:sz'),str(outer_size))
             cp.append(cb)
             shading = cp.find(qn('w:shd'))
             if shading is not None:
                 cp.remove(shading)
             for paragraph in cell.paragraphs:
-                paragraph.alignment = 1
+                paragraph.alignment = 1 if i==0 else 0
                 unindent(paragraph)
-                paragraph.paragraph_format.space_before = Pt(4)
-                paragraph.paragraph_format.space_after = Pt(4)
+                paragraph.paragraph_format.space_before = Pt(2)
+                paragraph.paragraph_format.space_after = Pt(2)
                 paragraph.paragraph_format.line_spacing = 1.15
                 for run in paragraph.runs:
                     if i==0:run.bold=True

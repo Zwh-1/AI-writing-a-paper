@@ -12,16 +12,16 @@ from app import writing_live
 from app.paper_format import resolve
 
 
-def no_literature(monkeypatch):
-    monkeypatch.setattr(knowledge_service,'prepare_writing',lambda *a,**k:{'sources':[],'knowledge_units':[],
+def no_literature(monkeypatch,sources=()):
+    monkeypatch.setattr(knowledge_service,'prepare_writing',lambda *a,**k:{'sources':list(sources),'knowledge_units':[],
         'selected_unit_ids':[],'gaps':[],'document_readings':[]})
 
 
-def generate(env,monkeypatch,visual=False):
+def generate(env,monkeypatch,visual=False,literature=()):
     # This fixture never contacts a paid provider; budget mechanics are tested
     # separately from the application's invoice-evidence gate.
     db.set_setting('expense_policy:'+env['pid'],{'require_pricing_basis':False,'block_on_unresolved':False})
-    no_literature(monkeypatch)
+    no_literature(monkeypatch,literature)
     captured={}
     def call(system,user,images=None):
         c=db.loads(user)
@@ -81,8 +81,13 @@ def test_project_source_and_format_changes_invalidate_a_prepared_candidate(env,m
 
 
 def test_reference_edits_invalidate_ordinary_candidates_and_existing_support(env,monkeypatch):
-    ref=env['client'].post(f'/api/v1/projects/{env["pid"]}/references',json={'metadata':{'title':'原文题名','year':'2025'}}).json()['id']
-    task,result,_=generate(env,monkeypatch)
+    original=file(env['client'],env['pid'],'授权要求发行方身份且启用开关，静态条件不能证明运行结果。')
+    ref=env['client'].post(f'/api/v1/projects/{env["pid"]}/references',json={'file_id':original['id'],'metadata':{'title':'原文题名','year':'2025'}}).json()['id']
+    sources=db.rows('SELECT * FROM sources WHERE file_id=?',(original['id'],))
+    task,result,context=generate(env,monkeypatch,literature=sources)
+    assert ref in {row['id'] for row in context['references']}
+    manifest=db.loads(db.one('SELECT manifest FROM generation_runs WHERE task_id=?',(task['id'],))['manifest'])
+    assert manifest['reference_versions']=={ref:db.one('SELECT revision FROM bibliography WHERE id=?',(ref,))['revision']}
     assert env['client'].patch(f'/api/v1/references/{ref}',json={'metadata':{'title':'已修改题名','year':'2026'}}).status_code==200
     rejected=env['client'].post(f'/api/v1/sections/{env["sid"]}/accept',json={'task_id':task['id'],'base_revision_id':None})
     assert rejected.status_code==409
@@ -267,6 +272,7 @@ def test_automatic_literature_skips_oversized_first_document_and_reads_a_complet
 
 
 def test_reused_visual_proposal_does_not_duplicate_a_preserved_table(env,monkeypatch):
+    db.set_setting('provider',{**provider.config(),'context_limit':64000})
     task,result,_=generate(env,monkeypatch,visual=True)
     accepted=env['client'].post(f'/api/v1/sections/{env["sid"]}/accept',json={'task_id':task['id'],'base_revision_id':None})
     assert accepted.status_code==200,accepted.text

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi import FastAPI,File,UploadFile,Header,HTTPException
 from fastapi.responses import FileResponse
+from services.pdf_layout import reading_order,text_issues
 
 ROOT=Path(os.environ.get('SURYA_DATA_ROOT','/data/surya')).resolve();ROOT.mkdir(parents=True,exist_ok=True)
 TOKEN=os.environ.get('PAPER_PARSE_TOKEN','');pool=ThreadPoolExecutor(max_workers=int(os.environ.get('SURYA_WORKERS','1')))
@@ -24,7 +25,11 @@ def normalize_results(layout,ocr):
         return [min(p[0] for p in points),min(p[1] for p in points),max(p[0] for p in points),max(p[1] for p in points)] if points else None
     blocks=[]
     for index,page in enumerate(layout):
+        start=len(blocks)
         recognised=ocr[index].get('text_lines',[]) if index<len(ocr) else [];regions=page.get('bboxes',page.get('boxes',[]));assigned=set()
+        # Without explicit model positions, input array order is not a reading order.
+        if regions and not all('position' in region for region in regions):
+            regions=reading_order(regions,page.get('image_bbox',[0,0,0,0])[2] or None)
         ordered=sorted(enumerate(regions),key=lambda item:item[1].get('position',item[0]))
         for order,region in ordered:
             box=bbox(region)
@@ -32,11 +37,17 @@ def normalize_results(layout,ocr):
             lines=[]
             for number,line in enumerate(recognised):
                 bounds=bbox(line)
-                if number not in assigned and bounds and box[0]<=(bounds[0]+bounds[2])/2<=box[2] and box[1]<=(bounds[1]+bounds[3])/2<=box[3]:lines.append((bounds[1],bounds[0],line.get('text','')));assigned.add(number)
-            text='\n'.join(item[2] for item in sorted(lines))
-            if text.strip():blocks.append({'page':index+1,'type':region.get('label','paragraph'),'text':text,'bbox':box,'order':region.get('position',order),'coordinate_system':'image_pixels_top_left','page_size':page.get('image_bbox',[0,0,0,0])[2:],'confidence':region.get('confidence')})
+                if number not in assigned and bounds and box[0]<=(bounds[0]+bounds[2])/2<=box[2] and box[1]<=(bounds[1]+bounds[3])/2<=box[3]:lines.append({**line,'bbox':bounds});assigned.add(number)
+            label=region.get('label','paragraph')
+            ordered_lines=sorted(lines,key=lambda item:(item['bbox'][1],item['bbox'][0])) if 'table' in str(label).lower() else reading_order(lines,page.get('image_bbox',[0,0,0,0])[2] or None)
+            text='\n'.join(item.get('text','') for item in ordered_lines)
+            visual=str(label).lower() in ('picture','figure','image','equation','formula','math','textinlinemath')
+            if text.strip() or visual:blocks.append({'page':index+1,'type':label,'text':text,'bbox':box,'order':region.get('position',order),'coordinate_system':'image_pixels_top_left','page_size':page.get('image_bbox',[0,0,0,0])[2:],'confidence':region.get('confidence'),'issues':text_issues(text)+(['formula_needs_original_review'] if str(label).lower() in ('equation','formula','math','textinlinemath') else [])})
         for number,line in enumerate(recognised):
             if number not in assigned and line.get('text','').strip():blocks.append({'page':index+1,'type':'paragraph','text':line['text'],'bbox':bbox(line),'order':len(regions)+number,'coordinate_system':'image_pixels_top_left','confidence':line.get('confidence')})
+        if not regions or not all('position' in region for region in regions):
+            ordered_blocks=reading_order(blocks[start:],page.get('image_bbox',[0,0,0,0])[2] or None)
+            blocks[start:]=[{**block,'order':order} for order,block in enumerate(ordered_blocks)]
     for index,page in enumerate(ocr[len(layout):],len(layout)):
         for order,line in enumerate(page.get('text_lines',[])):
             if line.get('text','').strip():blocks.append({'page':index+1,'type':'paragraph','text':line['text'],'bbox':bbox(line),'order':order,'coordinate_system':'image_pixels_top_left'})
@@ -48,7 +59,11 @@ def process(identity):
         write(identity,{'job_id':identity,'status':'processing'})
         for tool in ('surya_layout','surya_ocr'):
             output=target/tool;output.mkdir(exist_ok=True)
-            result=subprocess.run([tool,str(target/'document.pdf'),'--output_dir',str(output)],capture_output=True,timeout=3600)
+            executable=shutil.which(tool)
+            if not executable:raise RuntimeError(tool+' is not installed; run 准备Surya解析.ps1')
+            result=subprocess.run([executable,str(target/'document.pdf'),'--output_dir',str(output)],capture_output=True,timeout=3600,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+            (target/(tool+'.stdout.log')).write_bytes(result.stdout)
+            (target/(tool+'.stderr.log')).write_bytes(result.stderr)
             if result.returncode:raise RuntimeError(tool+' failed: '+result.stderr.decode(errors='replace')[-1000:])
         def read_result(tool):
             files=list((target/tool).rglob('results.json'))
@@ -59,7 +74,18 @@ def process(identity):
     except Exception as error:write(identity,{'job_id':identity,'status':'failed','error':str(error)[:1500]})
 
 @app.get('/health')
-def health():return {'ready':bool(shutil.which('surya_layout') and shutil.which('surya_ocr')),'engine':'surya-cli','layout_available':bool(shutil.which('surya_layout')),'ocr_available':bool(shutil.which('surya_ocr'))}
+def health():
+    layout=bool(shutil.which('surya_layout'));ocr=bool(shutil.which('surya_ocr'))
+    models=True
+    if os.environ.get('SURYA_REQUIRE_MODELS')=='1':
+        from services.surya_runtime import CHECKPOINTS
+        cache=Path(os.environ.get('MODEL_CACHE_DIR',''))
+        for checkpoint in CHECKPOINTS:
+            try:
+                manifest=json.loads((cache/checkpoint/'manifest.json').read_text(encoding='utf-8'))
+                if not all((cache/checkpoint/name).is_file() and (cache/checkpoint/name).stat().st_size for name in manifest['files']):models=False
+            except (OSError,ValueError,KeyError):models=False
+    return {'ready':layout and ocr and models,'engine':'surya-cli','layout_available':layout,'ocr_available':ocr,'models_ready':models}
 @app.post('/parse')
 async def parse(file:UploadFile=File(...),authorization:str=Header(default='')):
     auth(authorization);raw=await file.read(120*1024*1024+1)

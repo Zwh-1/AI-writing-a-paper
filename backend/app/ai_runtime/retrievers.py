@@ -29,9 +29,9 @@ class WorkspaceRetriever(BaseRetriever):
 
 
 def search(pid,sid,query,*,limit=8,channels=None,source_refs=None,remote=True):
-    from langsmith import tracing_context
+    from .langsmith_tracing import trace_context
     retriever=WorkspaceRetriever(project_id=pid,section_id=sid,limit=limit,
         channels=channels,source_refs=source_refs,remote=remote)
-    with tracing_context(enabled=False):
+    with trace_context():
         documents=retriever.invoke(query,config={'callbacks':[]})
     return {**retriever._result,'items':[document.metadata['native_hit'] for document in documents]}

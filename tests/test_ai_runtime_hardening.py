@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Event
 import pytest
 from fastapi import HTTPException
-from test_workbench import client, project
+from test_workbench import client, project, section
 from test_ai_runtime import live_task
 from test_writing_flow_integration import writing_project, write
 from test_ai_runtime_regressions import paired_tasks
@@ -17,7 +17,7 @@ from app.ai_runtime import policy, evaluation, health, parallel, gateway
 def test_queued_and_resumed_tasks_keep_quality_values(client):
     pid = project(client)
     writing_flow.save_settings(pid, {'semantic_review': False, 'max_revision_rounds': 0})
-    task = tasks.enqueue(pid, 'write', {'section_id': 's'})
+    task = tasks.enqueue(pid, 'write', {'section_id': section(client, pid)})
     original = policy.frozen(task)
     writing_flow.save_settings(pid, {'semantic_review': True, 'max_revision_rounds': 2})
     assert writing_flow.task_settings(pid, task)['semantic_review'] is False

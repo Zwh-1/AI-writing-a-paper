@@ -56,6 +56,47 @@ def test_three_saved_chapters_share_one_scan_but_next_gate_is_fresh(env,monkeypa
     assert calls==[env['pid'],env['pid']]
 
 
+def test_saved_chapters_share_bulk_versions_but_next_gate_observes_material_changes(env,monkeypatch):
+    task=saved_manuscript(env);original=writing_live.versions;calls=[]
+    def observed(pid,ignore_task=None):
+        calls.append((pid,ignore_task))
+        return original(pid,ignore_task)
+    monkeypatch.setattr(writing_live,'versions',observed)
+    paper.validate_request(task)
+    assert calls==[(env['pid'],task['id'])]
+    db.set_setting('format:'+env['pid'],{'revision':'changed'})
+    with pytest.raises(HTTPException):paper.validate_request(task)
+    assert calls==[(env['pid'],task['id']),(env['pid'],task['id'])]
+
+
+def test_presend_shares_scan_with_saved_chapters_and_continuity_but_next_send_is_fresh(env,monkeypatch):
+    from app.writing_continuity import outline,outline_hash
+    task=saved_manuscript(env)
+    manifest=deepcopy(db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'])['paper_sections'][0]['manifest'])
+    manifest['live_input_versions']=writing_live.versions(env['pid'],task['id'])
+    manifest['writing_state']['continuity_outline_hash']=outline_hash(outline(env['pid']))
+    original=writing_live._repository_status;calls=[]
+    def observed(pid,progress=None):
+        calls.append(pid)
+        return original(pid,progress)
+    monkeypatch.setattr(writing_live,'_repository_status',observed)
+    tasks._validate_model_presend(task,manifest)
+    assert calls==[env['pid']]
+    assert writing_live._REPOSITORY_VALIDATION.get() is None
+    (env['root']/'gate.ts').write_text('export const changed = true;\n','utf-8')
+    with pytest.raises(HTTPException):tasks._validate_model_presend(task,manifest)
+    assert calls==[env['pid'],env['pid']]
+    assert writing_live._REPOSITORY_VALIDATION.get() is None
+
+
+def test_public_gate_does_not_reuse_an_older_observation(env):
+    task=saved_manuscript(env)
+    with writing_live.repository_validation_scope():
+        assert not writing_live.repository_status(env['pid'])['changed']
+        (env['root']/'gate.ts').unlink()
+        with pytest.raises(HTTPException):paper.validate_request(task)
+
+
 @pytest.mark.parametrize('change',['edit','delete','new_file','new_directory_file'])
 def test_later_validation_observes_filesystem_changes(env,change):
     with writing_live.repository_validation_scope():
@@ -98,6 +139,15 @@ def test_permission_revocation_still_checked_on_every_gate(env):
     paper.validate_request(task)
     repository.set_egress(env['pid'],env['binding']['id'],'local_only')
     with pytest.raises(HTTPException):paper.validate_request(task)
+
+
+def test_permission_change_is_not_hidden_by_cached_live_versions(env):
+    task=saved_manuscript(env)
+    manifest=db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'])['paper_sections'][0]['manifest']['writing_state']
+    with writing_live.repository_validation_scope():
+        writing_live.validate(env['pid'],manifest,task['id'])
+        repository.set_egress(env['pid'],env['binding']['id'],'local_only')
+        with pytest.raises(HTTPException):writing_live.validate(env['pid'],manifest,task['id'])
 
 
 def test_corrupt_snapshot_path_escaping_parent_is_reported(env):

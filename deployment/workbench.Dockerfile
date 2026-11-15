@@ -1,9 +1,11 @@
 FROM python:3.12-slim AS identity
 WORKDIR /app
 COPY backend ./backend
+COPY services ./services
 COPY frontend ./frontend
 COPY prompts ./prompts
 COPY skills ./skills
+COPY skill-templates ./skill-templates
 COPY scripts ./scripts
 COPY .github/workflows ./.github/workflows
 COPY deployment ./deployment
@@ -28,6 +30,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt -r requirements-ai.
 COPY backend ./backend
 COPY prompts ./prompts
 COPY skills ./skills
+COPY skill-templates ./skill-templates
 COPY runner.py ./runner.py
 COPY services ./services
 COPY scripts/yantai_data_offline.py ./scripts/yantai_data_offline.py

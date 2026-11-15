@@ -1,20 +1,22 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiUrl, send } from "../client";
 import { base, Row, TaskStatus, useStudioTask } from "../research/shared";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
-const MCPSettings = lazy(() => import('./MCPSettings'));
+import { FriendlyData } from './SettingsFields';
 
 export default function StudioSettings({
   pid,
   files: providedFiles,
   onRefresh,
+  area = 'documents',
 }: {
   pid: string;
   files: Row[];
   onRefresh: () => Promise<void>;
+  area?: 'documents' | 'storage';
 }) {
   const resource = useWorkspaceResource<Row[]>(
-    providedFiles.length ? "" : `/projects/${pid}/files`,
+    area === 'storage' || providedFiles.length ? "" : `/projects/${pid}/files`,
     0,
   );
   const files = providedFiles.length ? providedFiles : resource.data || [];
@@ -31,51 +33,108 @@ export default function StudioSettings({
     [parseKey, setParseKey] = useState(""),
     [executionKey, setExecutionKey] = useState(""),
     [health, setHealth] = useState<Row | null>(null);
-  const task = useStudioTask(() => {
-    void loadResults();
+  const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const resultRequest = useRef(0);
+  const testTools = useRef<HTMLDetailsElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
+  const requests = useStudioTask();
+  const task = useStudioTask(async (value) => {
+    if (value && 'exit_code' in value) setResult(value);
+    if (value?.installed) {
+      setExecution(await api(base(pid) + '/execution'));
+      setNotice('隔离绘图镜像已准备，可以运行测试代码。');
+    }
+    if (value?.kind === 'parse_result') await loadResults();
   }, pid + ":parsing-execution");
+  const busy = task.busy || requests.busy;
   const load = useCallback(async () => {
-    const [p, e, c] = await Promise.all([
-      api(base(pid) + "/parsing"),
-      api(base(pid) + "/execution"),
-      api("/studio/cache"),
-    ]);
-    setParsing(p);
-    setExecution(e);
-    setCache(c);
-  }, [pid]);
+    if (area === 'storage') setCache(await api('/studio/cache'));
+    else {
+      const [p, e] = await Promise.allSettled([api(base(pid) + '/parsing'), api(base(pid) + '/execution')]);
+      if (p.status === 'fulfilled') setParsing(p.value);
+      if (e.status === 'fulfilled') setExecution(e.value);
+      if (p.status === 'rejected') throw p.reason;
+      if (e.status === 'rejected') throw e.reason;
+    }
+  }, [pid, area]);
   useEffect(() => {
-    void task.run(load);
+    void requests.run(load);
   }, [load]);
+  useEffect(() => {
+    if (result && testTools.current) {
+      testTools.current.open = true;
+      testTools.current.scrollIntoView({ block: 'nearest' });
+    }
+  }, [result]);
+  useEffect(() => {
+    if (task.error || requests.error || notice || health)
+      feedback.current?.scrollIntoView({ block: 'nearest' });
+  }, [task.error, requests.error, notice, health]);
   const loadResults = async () => {
-    if (fid)
-      setParseResults(
-        await api(base(pid) + `/records?kind=parse_result&owner=${fid}`),
-      );
+    const request = ++resultRequest.current;
+    const rows = fid ? await api(base(pid) + `/records?kind=parse_result&owner=${fid}`) : [];
+    if (request === resultRequest.current) setParseResults(rows);
   };
   useEffect(() => {
     if (!files.some((row) => row.id === fid)) setFid(files[0]?.id || "");
   }, [files, fid]);
   useEffect(() => {
-    if (fid) void task.run(loadResults);
-  }, [fid]);
+    setParseResults([]);
+    setLoadError('');
+    void loadResults().catch(error => setLoadError(error instanceof Error ? error.message : String(error)));
+    return () => { resultRequest.current++; };
+  }, [pid, fid]);
   const provider = parsing?.provider || "surya-local",
     config = parsing?.providers?.[provider] || {};
+  const selectedFile = files.find(file => file.id === fid);
+  const supported = !!selectedFile && /\.(pdf|pptx|docx)$/i.test(selectedFile.extension || selectedFile.name);
+  const saveParsing = async () => {
+    if (!parsing) throw new Error('解析设置尚未加载，请重新打开本页。');
+    const saved = await send(base(pid) + '/parsing', {
+      provider,
+      providers: { [provider]: { ...config, ...(parseKey ? { api_key: parseKey } : {}) } },
+    }, 'PUT');
+    setParsing(saved); setParseKey('');
+    return saved;
+  };
+  const saveExecution = async () => {
+    if (!execution) throw new Error('运行设置尚未加载，请重新打开本页。');
+    const saved = await send(base(pid) + '/execution', {
+      ...execution, ...(executionKey ? { api_key: executionKey } : {}),
+    }, 'PUT');
+    setExecution(saved); setExecutionKey('');
+    return saved;
+  };
+  const checkExecution = async () => {
+    await saveExecution();
+    const status = await api(base(pid) + '/execution/health');
+    setHealth(status);
+    if (status.provider === 'local-container')
+      setExecution(previous => previous && { ...previous, plot_image_ready: status.image_ready });
+    return status;
+  };
   return (
-    <section>
-      <Suspense fallback={<p>正在加载工具设置…</p>}><MCPSettings pid={pid} /></Suspense>
+    <section onChangeCapture={() => setNotice('')} onClickCapture={() => setNotice('')}>
+      <div ref={feedback}>
       <TaskStatus task={task} />
+      <TaskStatus task={requests} />
+      {loadError && <p className="studio-error" role="alert">{loadError}</p>}
+      {resource.error && <p className="studio-error" role="alert">文献列表加载失败：{resource.error}</p>}
+      {notice && !task.error && !requests.error && <p className="settings-feedback success" role="status">{notice}</p>}
       {health && (
         <div className="studio-card" role="status">
           <h3>连接状态</h3>
-          <pre>{JSON.stringify(health, null, 2)}</pre>
+          <FriendlyData value={health} />
         </div>
       )}
-      <div className="studio-card">
+      </div>
+      {area === 'documents' && <><div className="studio-card">
         <h3>高级文档解析</h3>
         <p>
           原有本地解析继续可用。高级解析保留结构类型、阅读顺序与页坐标，结果须核对后再设为当前阅读版本。
         </p>
+        <p className="muted">支持 PDF、PPTX 和 DOCX；Office 文档先使用本机 Office 转为 PDF。Surya 本地服务需单独启动，默认端口为 8769。检查和提交时会先保存当前设置。</p>
         {parsing && (
           <>
             <div className="studio-toolbar">
@@ -83,6 +142,7 @@ export default function StudioSettings({
                 解析来源
                 <select
                   aria-label="高级解析来源"
+                  disabled={busy}
                   value={provider}
                   onChange={(e) => {
                     setParsing({ ...parsing, provider: e.target.value });
@@ -97,6 +157,8 @@ export default function StudioSettings({
               <label>
                 服务地址
                 <input
+                  aria-label="高级解析服务地址"
+                  disabled={busy}
                   value={config.url || ""}
                   onChange={(e) =>
                     setParsing({
@@ -113,6 +175,8 @@ export default function StudioSettings({
                 访问凭证
                 <input
                   type="password"
+                  aria-label="高级解析访问凭证"
+                  disabled={busy}
                   value={parseKey}
                   onChange={(e) => setParseKey(e.target.value)}
                   placeholder={
@@ -125,25 +189,11 @@ export default function StudioSettings({
             </div>
             <button
               className="btn"
-              disabled={task.busy}
+              disabled={busy}
               onClick={() =>
                 void task.run(async () => {
-                  setParsing(
-                    await send(
-                      base(pid) + "/parsing",
-                      {
-                        provider,
-                        providers: {
-                          [provider]: {
-                            ...config,
-                            ...(parseKey ? { api_key: parseKey } : {}),
-                          },
-                        },
-                      },
-                      "PUT",
-                    ),
-                  );
-                  setParseKey("");
+                  await saveParsing();
+                  setNotice('解析设置已保存。');
                 })
               }
             >
@@ -151,11 +201,12 @@ export default function StudioSettings({
             </button>
             <button
               className="btn"
-              disabled={task.busy}
+              disabled={busy}
               onClick={() =>
-                void task.run(async () =>
-                  setHealth(await api(base(pid) + "/parsing/health")),
-                )
+                void task.run(async () => {
+                  await saveParsing();
+                  setHealth(await api(base(pid) + "/parsing/health"));
+                })
               }
             >
               检查解析连接
@@ -167,6 +218,7 @@ export default function StudioSettings({
             待解析文献
             <select
               aria-label="待解析文献"
+              disabled={busy}
               value={fid}
               onChange={(e) => setFid(e.target.value)}
             >
@@ -180,35 +232,44 @@ export default function StudioSettings({
           </label>
           <button
             className="btn primary"
-            disabled={task.busy || !fid}
+            disabled={busy || !supported || !parsing}
             onClick={() =>
               void task
-                .run(() => send(base(pid) + `/parsing/${fid}`, { provider }))
-                .then((value) => value && loadResults())
+                .run(async () => {
+                  await saveParsing();
+                  const status = await api(base(pid) + '/parsing/health');
+                  setHealth(status);
+                  if (status.ready === false || status.configured === false)
+                    throw new Error(status.message || '解析服务尚未就绪，请检查连接。');
+                  return send(base(pid) + `/parsing/${fid}`, { provider });
+                })
+                .then(() => requests.run(loadResults))
             }
           >
             提交高级解析
           </button>
           <button
             className="btn"
-            disabled={task.busy || !fid}
+            disabled={busy || !fid}
             onClick={() => void task.run(loadResults)}
           >
             刷新解析结果
           </button>
         </div>
+        {fid && !supported && <p role="status">所选文件不支持高级解析，请使用原有本地解析，或选择 PDF、PPTX、DOCX。</p>}
         {parseResults.map((row) => (
           <article key={row.id} className="studio-card">
             <strong>{row.data.provider}</strong>
             <p>
               {row.data.status === "completed"
                 ? `${row.data.pages} 页 · ${row.data.blocks} 个结构块`
-                : "远端任务处理中"}
+                : row.data.status === 'failed' ? '解析失败' : "远端任务处理中"}
               {row.data.job_id ? ` · 任务 ${row.data.job_id}` : ""}
             </p>
+            {row.data.error && <p className="studio-error">{row.data.error}</p>}
             <button
               className="btn"
-              disabled={task.busy || row.data.status !== "completed"}
+              disabled={busy || row.data.status !== "completed"}
               onClick={() =>
                 void task.run(async () => {
                   await send(base(pid) + `/parse-results/${row.id}/adopt`, {
@@ -234,6 +295,7 @@ export default function StudioSettings({
                 运行引擎
                 <select
                   aria-label="Python 运行引擎"
+                  disabled={busy}
                   value={execution.provider}
                   onChange={(e) =>
                     setExecution({ ...execution, provider: e.target.value })
@@ -248,6 +310,8 @@ export default function StudioSettings({
                   <label>
                     远端地址
                     <input
+                      aria-label="Python 远端执行地址"
+                      disabled={busy}
                       value={execution.url}
                       onChange={(e) =>
                         setExecution({ ...execution, url: e.target.value })
@@ -258,6 +322,8 @@ export default function StudioSettings({
                     访问凭证
                     <input
                       type="password"
+                      aria-label="Python 执行访问凭证"
+                      disabled={busy}
                       value={executionKey}
                       onChange={(e) => setExecutionKey(e.target.value)}
                       placeholder={
@@ -273,20 +339,11 @@ export default function StudioSettings({
             <div className="studio-toolbar">
               <button
                 className="btn"
-                disabled={task.busy}
+                disabled={busy}
                 onClick={() =>
                   void task.run(async () => {
-                    setExecution(
-                      await send(
-                        base(pid) + "/execution",
-                        {
-                          ...execution,
-                          ...(executionKey ? { api_key: executionKey } : {}),
-                        },
-                        "PUT",
-                      ),
-                    );
-                    setExecutionKey("");
+                    await saveExecution();
+                    setNotice('运行设置已保存。');
                   })
                 }
               >
@@ -294,38 +351,40 @@ export default function StudioSettings({
               </button>
               <button
                 className="btn"
-                disabled={task.busy}
+                disabled={busy}
                 onClick={() =>
-                  void task.run(async () =>
-                    setHealth(await api(base(pid) + "/execution/health")),
-                  )
+                  void task.run(checkExecution)
                 }
               >
                 检查运行引擎
               </button>
-              <button
+              {execution.provider === 'local-container' && <button
                 className="btn"
-                disabled={task.busy}
+                disabled={busy}
                 onClick={() =>
                   void task
-                    .run(() => send(base(pid) + "/execution/install", {}))
-                    .then((value) => value && load())
+                    .run(async () => {
+                      const status = await checkExecution();
+                      if (!status.docker_engine) throw new Error(status.message);
+                      return send(base(pid) + "/execution/install", {});
+                    })
                 }
               >
                 准备隔离绘图镜像
-              </button>
-              <span>
+              </button>}
+              {execution.provider === 'local-container' && <span>
                 {execution.plot_image_ready
                   ? "绘图镜像已准备"
                   : "绘图镜像待准备"}
-              </span>
+              </span>}
             </div>
           </>
         )}
-        <label>
+        <details ref={testTools} className="settings-test-tools"><summary>测试 Python 绘图环境</summary><p className="muted">填写测试代码，运行后可预览并收集图片。</p><label>
           Python 代码
           <textarea
             aria-label="研究助手 Python 代码"
+            disabled={busy}
             rows={8}
             value={code}
             onChange={(e) => setCode(e.target.value)}
@@ -333,13 +392,16 @@ export default function StudioSettings({
         </label>
         <button
           className="btn primary"
-          disabled={task.busy || !code.trim()}
+          disabled={busy || !execution || !code.trim()}
           onClick={() =>
             void task
-              .run(() =>
-                send(base(pid) + "/execution", { code, timeout_seconds: 30 }),
-              )
-              .then((value) => value && setResult(value))
+              .run(async () => {
+                setResult(null);
+                const status = await checkExecution();
+                if (status.ready === false || status.image_ready === false)
+                  throw new Error(status.message || '绘图环境尚未就绪，请检查运行引擎。');
+                return send(base(pid) + "/execution", { code, timeout_seconds: 30 });
+              })
           }
         >
           运行并收集图片
@@ -347,6 +409,7 @@ export default function StudioSettings({
         {result && (
           <div>
             <p>退出状态：{result.exit_code}</p>
+            {result.timed_out_or_output_limited && <p role="alert">运行已超过时限或输出上限，请缩短代码后重试。</p>}
             <pre>{result.stdout}</pre>
             {result.stderr && <pre>{result.stderr}</pre>}
             {result.artifacts?.map((item: Row) => (
@@ -361,15 +424,16 @@ export default function StudioSettings({
             ))}
           </div>
         )}
-      </div>
-      <div className="studio-card">
+        </details>
+      </div></>}
+      {area === 'storage' && <><div className="studio-card">
         <h3>作者与关键词图谱</h3>
         <p>
           从当前书目建立作者和关键词导航。作者未提供唯一标识时保留独立身份，避免同名误合并。
         </p>
         <button
           className="btn"
-          disabled={task.busy}
+          disabled={busy}
           onClick={() =>
             void task.run(() => send(base(pid) + "/metadata-graph", {}))
           }
@@ -382,7 +446,7 @@ export default function StudioSettings({
         <p>原始资料、论文正文与历史版本不属于可再生缓存。</p>
         <button
           className="btn"
-          disabled={task.busy}
+          disabled={busy}
           onClick={() => void task.run(load)}
         >
           重新统计
@@ -403,7 +467,7 @@ export default function StudioSettings({
                 </span>
                 <button
                   className="btn"
-                  disabled={task.busy || !item.bytes}
+                  disabled={busy || !item.bytes}
                   onClick={() =>
                     void task.run(async () => {
                       await send("/studio/cache/clear", {
@@ -422,7 +486,7 @@ export default function StudioSettings({
         )}
         <button
           className="btn"
-          disabled={task.busy}
+          disabled={busy}
           onClick={() =>
             void task.run(async () =>
               setOrphans(await api("/studio/cache/orphans")),
@@ -440,7 +504,7 @@ export default function StudioSettings({
             </p>
             <button
               className="btn"
-              disabled={task.busy || !orphans.items.length}
+              disabled={busy || !orphans.items.length}
               onClick={() =>
                 void task.run(async () => {
                   await send("/studio/cache/orphans", {
@@ -458,7 +522,7 @@ export default function StudioSettings({
             </button>
           </div>
         )}
-      </div>
+      </div></>}
     </section>
   );
 }

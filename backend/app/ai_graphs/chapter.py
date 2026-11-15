@@ -23,6 +23,9 @@ def node_input(value):
     manifest=result.get('manifest') or {}
     for key in ('evidence_bundle_hash','prompt_preparation_profile','stable_block_cache_hit'):
         manifest.pop(key,None)
+    # Older receipts used this exact default implicitly. Adding the explicit
+    # marker must not invalidate a paid draft's graph checkpoint.
+    if manifest.get('project_snapshot_used',True):manifest.pop('project_snapshot_used',None)
     bundles=[result.get('evidence_bundle'),manifest.get('evidence_bundle'),
              (result.get('context') or {}).get('evidence_bundle')]
     for bundle in bundles:
@@ -39,12 +42,21 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
     policy = frozen(task)
     if policy['engine'] != 'langgraph_v1':
         state = initial
-        for name, operation in stages:
-            state = assigned(name,operation,state)
+        names=[name for name,_ in stages];index=0
+        while index<len(stages):
+            name,operation=stages[index]
+            state=assigned(name,operation,state)
+            if name in (routes or {}):
+                choose,targets=routes[name]
+                target=choose(state)
+                if target not in targets or target not in names or names.index(target)<=index:
+                    raise ValueError('章节图路由目标无效')
+                index=names.index(target)
+            else:index+=1
         return state
     from langgraph.graph import StateGraph, START, END
     from langgraph.checkpoint.sqlite import SqliteSaver
-    from langsmith import tracing_context
+    from ..ai_runtime.langsmith_tracing import trace_context
     run_id = task['id']+':'+section['id']+('' if namespace=='chapter' else ':'+namespace)
     # Existing resume endpoints explicitly record confirmed, uncheckpointed
     # responses. A confirmed regeneration gets a new namespace, while old
@@ -85,7 +97,7 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
     folder = Path(db.DB_PATH).parent
     checkpoint = folder/'ai-graph-checkpoints.sqlite3'
     initial_ref = security.put_blob(db.dumps(initial).encode('utf-8'))
-    with tracing_context(enabled=False), SqliteSaver.from_conn_string(str(checkpoint)) as saver:
+    with trace_context(), SqliteSaver.from_conn_string(str(checkpoint)) as saver:
         compiled = graph.compile(checkpointer=saver)
         result = compiled.invoke({'state_ref': initial_ref},
                                  config={'configurable': {'thread_id': thread_id},

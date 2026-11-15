@@ -105,8 +105,8 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
             lines.append(caption);rows=node.get('content',[])
             columns=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1)
             table=doc.add_table(rows=len(rows),cols=columns);table.style='Table Grid';table.autofit=False
-            weights=attrs.get('columnWidths') or [1]*columns
-            if len(weights)!=columns:raise ValueError('检测提交副本的表格列宽数量不一致')
+            from .paper_tables import table_column_weights
+            weights=table_column_weights(rows,columns,attrs.get('columnWidths'))
             available=section.page_width-section.left_margin-section.right_margin
             widths=[int(available*weight/sum(weights)) for weight in weights]
             for column,width in zip(table.columns,widths):column.width=width
@@ -148,9 +148,11 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
                         shading=OxmlElement('w:shd');shading.set(qn('w:fill'),'F2F2F2');cell._tc.get_or_add_tcPr().append(shading)
                     j+=span
                 lines.append('\t'.join(values))
-            if attrs.get('pageBreakRows'):
-                from .table_continuation import split_word
-                table=split_word(doc,table,rows,attrs['pageBreakRows'],caption)
+            from .table_continuation import continuation_breaks,split_word
+            breaks=continuation_breaks(rows,[width/36000 for width in widths],attrs.get('pageBreakRows'),
+                page_height_mm=section.page_height.mm,top_margin_mm=section.top_margin.mm,
+                bottom_margin_mm=section.bottom_margin.mm,font_size=11,line_spacing=1.2,three_line=False)
+            if breaks:table=split_word(doc,table,rows,breaks,caption)
             if attrs.get('note'):
                 note='注：'+documents.normalize_workflow_terms(attrs['note']);doc.add_paragraph(note);lines.append(note)
             counts['tables']+=1;return

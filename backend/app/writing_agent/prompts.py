@@ -12,7 +12,7 @@ DRAFT+=' '+POLICY+' 优先使用terminology中给定的中英文术语；保持�
 DRAFT+='\n'+guidance()
 from ..writing_visual_policy import summary as visual_guidance
 DRAFT+='\n'+visual_guidance()
-DRAFT+=' chapter_materials是本次实际读取的表结构、页面和测试定义及其图表计划。先按计划中的具体字段或组件关系组织说明段落，每段可返回project_material_ids、visual_plan_ids及计划中全部evidence_ids；一个计划首次只关联一个解释段落。程序按计划生成图表，不把源码示意当运行截图，不把测试定义当通过记录。'
+DRAFT+=' chapter_materials是本次实际读取的表结构、页面和测试定义及其图表计划。完整章节起草时，逐项采用本章已提供的有效计划，不另造无依据图表。每项计划对应独立说明段，必须点明计划中的具体字段、节点、路由或用例并解释其关系及本节作用，同时返回project_material_ids、visual_plan_ids及计划中全部evidence_ids；一个计划首次只关联一个解释段落。程序按计划生成图表，不把源码示意当运行截图，不把测试定义当通过记录。'
 ANNOTATE=BOUNDARY+'''独立阅读冻结候选的每个句子，拆解其中所有独立论断。返回 {"sentences":[{"sentence_id":"给定ID","role":"fact|purpose|inference|transition|unknown","claims":[{"statement":"原子论断","evidence_ids":["给定证据ID"],"support":"supported|partial|unsupported|contradicted|unknown","conditions":[]}]}],"findings":[{"sentence_id":"给定ID","node_id":"给定ID或空","severity":"blocker|warning|info","kind":"问题类型","message":"具体问题","evidence_ids":[],"rationale":"简短核对理由"}],"coverage_complete":true,"summary":"覆盖和缺口"}。全部句子都需列出；事实句不能借标为过渡句跳过。目的可关联论文核心，过渡可关联章节任务。无充分来源的事实不能判supported。'''
 ANNOTATE+=' 本次只收到一个句子批次，它不是完整章节。不得因本批未出现其他批次的内容而报告整章漏项，也不对未给出的前文判定指代缺失。整章遗漏、主题推进和跨段指代由后续读取完整正文的semantic/coherence阶段检查。本批只核对实际给出的句子及其主张，否定“没有证明”不等于声称测试通过。'
 VERIFY=BOUNDARY+'''重新从候选正文核对实际承诺，对照证据和judgment检查：遗漏、角色/数值/否定变化、删条件、结论改强、额外主张和因果跳步。不要相信写作者自评。只返回 {"findings":[{"node_id":"给定节点或空","sentence_id":"给定句子或空","severity":"blocker|warning|info","kind":"问题类型","message":"可定位疑点","evidence_ids":[],"rationale":"简短依据"}],"coverage_complete":true,"summary":"实际检查范围"}。无法判断时指出，不默认通过。'''

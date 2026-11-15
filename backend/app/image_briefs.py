@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from .visual_generation import is_raster
 from fastapi import HTTPException
 from . import db, documents, security
 
@@ -74,7 +75,7 @@ def build(pid,payload):
     if layout not in ('auto','top_down','left_right'):raise HTTPException(422,'绘图方向无效')
     spec=payload.get('current_spec');previous=None
     if payload.get('source_artifact_id'):
-        parent=visual_asset(pid,payload['source_artifact_id'])['metadata']
+        parent=visual_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))['metadata']
         if parent['spec']['kind']!=payload['kind']:raise HTTPException(422,'参考图片类型与当前类型不同，请重新选择')
         previous=parent.get('image_brief')
         if previous:
@@ -96,7 +97,8 @@ def build(pid,payload):
            'support':support,'excluded_sources':excluded,'blockchain':settings['blockchain'],
            'policy_hash':digest({'blockchain':settings['blockchain']}),'size':cfg['size'],'quality':cfg['quality'],
            'reference_artifact_id':payload.get('source_artifact_id'),
-           'reference_sha256':visual_asset(pid,payload['source_artifact_id'])['sha256'] if payload.get('source_artifact_id') else None}
+           'reference_sha256':visual_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))['sha256'] if payload.get('source_artifact_id') else None}
+    if payload.get('reference_asset_version_id'):brief['reference_asset_version_id']=payload['reference_asset_version_id']
     # Preserve the prior visual contract during edits; changes must be explicitly requested.
     if previous:brief['preserve']={k:previous.get(k) for k in ('title','required_labels','forbidden_content','blueprint')}
     evidence='\n'.join([payload['instruction'],position['text'] if position else '',*(s['text'] for s in support)])
@@ -144,17 +146,21 @@ def prompt(brief):
     return text
 
 
-def assert_current(pid,brief,strict=True,check_config=True):
+def assert_current(pid,brief,strict=True,check_config=True,strict_revision=None):
     from .image_generation import config
     from .figure_standards import policy
     unsigned={k:v for k,v in brief.items() if k!='hash'}
     if digest(unsigned)!=brief.get('hash'):raise HTTPException(409,'绘图要求快照已变化，请重新预览')
+    if brief.get('reference_artifact_id'):
+        from .paper_visuals import visual_asset
+        if visual_asset(pid,brief['reference_artifact_id'],brief.get('reference_asset_version_id'))['sha256']!=brief.get('reference_sha256'):
+            raise HTTPException(409,'参考图片内容已变化，请重新预览')
     if brief['project_title']!=security.require_project(pid)['title'] or brief['policy_hash']!=digest({'blockchain':policy(pid)['blockchain']}):
         raise HTTPException(409,'论文题目或配图规范已变化，请重新预览绘图要求')
     if strict and check_config and any(config()[k]!=brief[k] for k in ('size','quality')):raise HTTPException(409,'生图尺寸或画质已变化，请重新预览绘图要求')
     if brief.get('target'):
         original=brief['target'];current=target(pid,original['section_id'],original['node_id'])
-        if current['semantic_hash']!=original['semantic_hash'] or strict and current['revision_id']!=original['revision_id']:
+        if current['semantic_hash']!=original['semantic_hash'] or (strict if strict_revision is None else strict_revision) and current['revision_id']!=original['revision_id']:
             raise HTTPException(409,'配图目标正文已变化，请依据当前段落重新生成图片')
     for source in brief['support']:
         sec=security.require_section(source['section_id'])
@@ -169,7 +175,7 @@ def review_signature(asset,position):
 def review(pid,aid,body):
     from .paper_visuals import visual_asset
     asset=visual_asset(pid,aid);meta=asset['metadata']
-    if meta.get('render_engine')!='gpt-image-2':raise HTTPException(422,'此核对入口用于生图候选')
+    if not is_raster(meta):raise HTTPException(422,'此核对入口用于图片候选')
     if body.get('confirmed') is not True:raise HTTPException(422,'请实际核对图片文字、连线、图后说明和目标段落后确认')
     if not isinstance(body.get('note'),str) or not 6<=len(body['note'].strip())<=2000:raise HTTPException(422,'请填写6–2000字的具体图意核对依据')
     if not meta.get('explanation'):raise HTTPException(422,'请先保存图后说明，再核对当前图片')
@@ -177,7 +183,7 @@ def review(pid,aid,body):
     position=target(pid,body.get('section_id'),body.get('anchor_node_id'))
     if original:
         if (position['section_id'],position['node_id'])!=(original['section_id'],original['node_id']):raise HTTPException(409,'产物绑定的是另一个段落，请在原位置插入或针对新位置重新生成')
-        assert_current(pid,brief,check_config=False)
+        assert_current(pid,brief,strict=False,check_config=False)
     if body.get('revision_id')!=position['revision_id']:raise HTTPException(409,'正文版本已变化，请重新读取目标位置并核对')
     record={'artifact_id':aid,'target':position,'signature':review_signature(asset,position),'note':body['note'].strip(),'sha256':asset['sha256']}
     identity=db.uid();db.execute('INSERT INTO project_revisions VALUES(?,?,?,?,?)',(identity,pid,'image_alignment_review',db.dumps(record),db.now()))
@@ -210,22 +216,27 @@ def insert(sid,aid,body):
 
 def validate_insertions(sec,doc,old):
     """Every app insertion route must honor the same review and anchor contract."""
-    before={(n.get('attrs',{}).get('nodeId'),n.get('attrs',{}).get('artifactId')) for n in documents.nodes(old or {}) if n.get('type')=='figure'}
+    before={(n.get('attrs',{}).get('nodeId'),n.get('attrs',{}).get('artifactId')):n.get('attrs',{}).get('assetVersionId') for n in documents.nodes(old or {}) if n.get('type')=='figure'}
     for node in documents.nodes(doc):
         if node['type']!='figure':continue
         attrs=node.get('attrs',{})
-        if (attrs.get('nodeId'),attrs.get('artifactId')) in before:continue
+        identity=(attrs.get('nodeId'),attrs.get('artifactId'))
+        if identity in before and (not before[identity] or before[identity]==attrs.get('assetVersionId')):continue
         asset=db.one('SELECT * FROM artifacts WHERE id=? AND project_id=?',(attrs.get('artifactId'),sec['project_id']))
         if not asset:continue
+        if attrs.get('assetVersionId'):
+            from .asset_service import version
+            frozen=version(sec['project_id'],asset['id'],attrs['assetVersionId'])
+            asset={**asset,**{key:frozen[key] for key in ('sha256','metadata','name','kind')}}
         asset['metadata']=db.loads(asset['metadata'],{});brief=asset['metadata'].get('image_brief')
-        if not brief:continue  # Existing imported/legacy assets are reported as unbound in checks.
+        if not brief and not is_raster(asset['metadata']):continue
         if node not in doc.get('content',[]):raise HTTPException(422,'生图候选须放在正文段落之后，不能嵌入表格或列表')
         i=doc['content'].index(node)
         record=db.one("SELECT content FROM project_revisions WHERE project_id=? AND kind='image_alignment_review' AND json_extract(content,'$.artifact_id')=? ORDER BY created_at DESC,id DESC LIMIT 1",(sec['project_id'],asset['id']))
-        if not record:raise HTTPException(422,'生图候选尚未完成图意与插入位置核对，请从论文图表窗口核对后插入')
+        if not record:raise HTTPException(422,'生图候选尚未完成图意与插入位置核对，请在当前内容的图表工具中核对后插入')
         record=db.loads(record['content'],{});position=target(sec['project_id'],sec['id'],record['target']['node_id'])
         if record['target']['section_id']!=sec['id'] or record['signature']!=review_signature(asset,position):raise HTTPException(409,'图片或目标正文已变化，请重新核对后插入')
-        assert_current(sec['project_id'],brief,check_config=False)
+        if brief:assert_current(sec['project_id'],brief,strict=False,check_config=False)
         desired=target(sec['project_id'],sec['id'],position['node_id'],document=doc)
         if desired['semantic_hash']!=position['semantic_hash']:raise HTTPException(409,'插入时目标段落发生变化，请重新核对')
         anchor=next((j for j,n in enumerate(doc['content']) if n.get('attrs',{}).get('nodeId')==position['node_id']),None)

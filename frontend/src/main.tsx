@@ -5,11 +5,13 @@ import ProductLink from './products/ProductLink';
 import ResearchSettings from './settings/ResearchSettings';
 import ResearchSync from './settings/ResearchSync';
 import RuntimeDiagnostics from './settings/RuntimeDiagnostics';
+import SettingsWorkspace from './settings/SettingsWorkspace';
 import { mcpContexts } from './mcp/contexts';
 import {useTask} from './tasks/useCommand';
+import ResearchBriefEditor from './project/ResearchBriefEditor';
+import PaperFrontmatter from './project/PaperFrontmatter';
 import SentenceLocator from "./SentenceLocator";
 import WritingSources from "./WritingSources";
-import PaperVisualsButton from "./PaperVisuals";
 import { lazy, Suspense } from "react";
 import WorkspaceDialog from "./workspace/WorkspaceDialog";
 import ProjectWorkspaceNavigation from "./workspace/ProjectWorkspaceNavigation";
@@ -324,6 +326,7 @@ function useLoad(path: string | null, refresh = 0) {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
   const requestVersion = useRef(0);
+  const loadedPath = useRef(path);
   // A direct update is newer than any reload that was already in flight.
   const set = useCallback((next: any) => {
     requestVersion.current += 1;
@@ -332,12 +335,17 @@ function useLoad(path: string | null, refresh = 0) {
   useEffect(() => {
     let alive = true;
     const version = ++requestVersion.current;
+    const controller = new AbortController();
     setError("");
+    if (loadedPath.current !== path) {
+      loadedPath.current = path;
+      setData(null);
+    }
     if (!path) {
       setData(null);
       return;
     }
-    api(path)
+    api(path, { signal: controller.signal })
       .then((d) => {
         if (alive && version === requestVersion.current) setData(d);
       })
@@ -346,6 +354,7 @@ function useLoad(path: string | null, refresh = 0) {
       });
     return () => {
       alive = false;
+      controller.abort();
     };
   }, [path, refresh,resourceEpoch]);
   return { data, error, set };
@@ -695,13 +704,22 @@ function App() {
               </div>
             </div>
             <button
+              className={page === "models" ? "active" : ""}
+              aria-label="模型接口"
+              aria-current={page === "models" ? "page" : undefined}
+              onClick={() => setPage("models")}
+            >
+              <KeyRound size={18} />
+              模型接口
+            </button>
+            <button
               className={page === "settings" ? "active" : ""}
-              aria-label="接口与设置"
+              aria-label="设置"
               aria-current={page === "settings" ? "page" : undefined}
               onClick={() => setPage("settings")}
             >
               <Settings size={18} />
-              接口与设置
+              设置
             </button>
           </div>
         </aside>
@@ -731,7 +749,9 @@ function App() {
             </div>
           </header>
           <main className={page === "outline" ? "outline-main" : page === "references" ? "references-main" : undefined}>
-            {page === "settings" ? (
+            {page === "models" ? (
+              <ModelSettingsPage />
+            ) : page === "settings" ? (
               <SettingsPage />
             ) : !project || project.id !== pid ? (
               <Empty
@@ -751,7 +771,7 @@ function App() {
                 {page === "rules" && <Rules />}
                 {page === "outline" && <Outline />}
                 {page === "editor" && <Writing key={pid} />}
-                {page === "agent-writing" && <Suspense fallback={<WorkspaceLoading page="agent-writing" message="正在打开有据写作…" />}><AgentWriting pid={pid} tick={tick} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />} onOpenEditor={(sectionId)=>{localStorage.setItem("paper_section",sectionId);setPage("editor");}} onOpenResearch={()=>setPage("research")} onOpenProject={()=>setPage("overview")} onOpenSettings={()=>setPage("settings")} onOpenRules={()=>setPage("rules")} /></Suspense>}
+                {page === "agent-writing" && <Suspense fallback={<WorkspaceLoading page="agent-writing" message="正在打开有据写作…" />}><AgentWriting pid={pid} tick={tick} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />} onOpenEditor={(sectionId)=>{localStorage.setItem("paper_section",sectionId);setPage("editor");}} onOpenResearch={()=>setPage("research")} onOpenProject={()=>setPage("overview")} onOpenSettings={()=>setPage("models")} onOpenRules={()=>setPage("rules")} /></Suspense>}
                 {page === "research" && <Research />}
                 {page === "studio" && <Suspense fallback={<WorkspaceLoading page="studio" message="正在打开研究助手…" />}><ResearchStudio key={pid} pid={pid} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />} onOpenSection={(sectionId)=>{localStorage.setItem("paper_section",sectionId);setPage("editor");}} /></Suspense>}
                 {page === 'products' && <Suspense fallback={<WorkspaceLoading page="products" message="正在读取项目产物…" />}><ProductWorkspace key={pid} pid={pid} navigation={<ProjectWorkspaceNavigation page={page} onNavigate={setPage} />}/></Suspense>}
@@ -853,7 +873,7 @@ function App() {
           </form>
         </Modal>
       )}
-      {showMcp && pid && <WorkspaceDialog title={`${projectPageLabel(page) || (page === 'overview' ? '项目概览' : '接口与设置')} · 外部工具与资料`} wide onClose={() => setShowMcp(false)}><Suspense fallback={<p>正在加载工具与业务合同…</p>}><MCPWorkspace key={pid + ':' + page} pid={pid} businessIds={mcpContexts[page]} /></Suspense></WorkspaceDialog>}
+      {showMcp && pid && <WorkspaceDialog title={`${projectPageLabel(page) || (page === 'overview' ? '项目概览' : page === 'models' ? '模型接口' : '设置')} · 外部工具与资料`} wide onClose={() => setShowMcp(false)}><Suspense fallback={<p>正在加载工具与业务合同…</p>}><MCPWorkspace key={pid + ':' + page} pid={pid} businessIds={mcpContexts[page]} /></Suspense></WorkspaceDialog>}
       {showTasks && (
         <Modal title="任务中心" wide onClose={() => setShowTasks(false)}>
           {groupedTasks.length ? (
@@ -888,6 +908,7 @@ function App() {
                         materials_rules_autopilot: "资料与规则 AI 托管",
                         autopilot_exception_repair: "修复资料与规则例外",
                         outline_ai: "规划提纲",
+                        project_brief: "生成研究简报",
                         knowledge_index: "更新文献知识库",
                         evidence_knowledge_build: "构建结构化证据知识库",
                         provider_probe: "验证模型生成",
@@ -1149,7 +1170,7 @@ function BudgetEntry() {
   );
 }
 function Overview() {
-  const { project, pid, tick, setPage, act, archiveProject } = useApp();
+  const { project, pid, tick, setPage, act, archiveProject, refresh } = useApp();
   const [editing, setEditing] = useState(false);
   const { data: sections } = useLoad("/projects/" + pid + "/sections", tick);
   const stats = project.stats ?? {};
@@ -1251,6 +1272,7 @@ function Overview() {
         ))}
       </div>
       <ReadinessPanel pid={pid} tick={tick} act={act} />
+      <PaperFrontmatter key={pid} pid={pid} tick={tick} onChanged={refresh} />
       <div className="two-col">
         <section className="panel">
           <div className="section-heading">
@@ -1331,85 +1353,16 @@ function Overview() {
           wide
           onClose={() => setEditing(false)}
         >
-          <form
-            onSubmit={async (e) => {
-              const f = formValues(e);
-              const brief = {
-                ...project.brief,
-                ...Object.fromEntries(
-                  Object.entries(f).filter(
-                    ([k]) => !["title", "target_words", "budget"].includes(k),
-                  ),
-                ),
-              };
+          <ResearchBriefEditor key={pid} project={project}
+            onSave={async (data) => {
               const d = await act(
-                () =>
-                  send(
-                    "/projects/" + pid,
-                    {
-                      title: f.title,
-                      target_words: Number(f.target_words),
-                      budget: Number(f.budget),
-                      brief,
-                    },
-                    "PATCH",
-                  ),
+                () => send("/projects/" + pid, data, "PATCH"),
                 "研究简报已保存，相关章节将提示复查",
               );
               if (d) setEditing(false);
+              return !!d;
             }}
-          >
-            <Field label="论文题目">
-              <input name="title" defaultValue={project.title} required />
-            </Field>
-            <div className="form-grid">
-              {[
-                ["研究问题", "question"],
-                ["研究目标", "objective"],
-                ["采用的方法", "method"],
-                ["研究范围与限制", "scope"],
-              ].map(([label, key]) => (
-                <Field key={key} label={label}>
-                  <textarea
-                    name={key}
-                    rows={3}
-                    defaultValue={project.brief?.[key] ?? ""}
-                  />
-                </Field>
-              ))}
-            </div>
-            <div className="form-grid">
-              {[
-                ["作者", "author"],
-                ["学校", "school"],
-                ["专业", "major"],
-                ["指导教师", "supervisor"],
-              ].map(([l, k]) => (
-                <Field key={k} label={l}>
-                  <input name={k} defaultValue={project.brief?.[k] ?? ""} />
-                </Field>
-              ))}
-              <Field label="目标字数">
-                <input
-                  type="number"
-                  name="target_words"
-                  defaultValue={project.target_words}
-                />
-              </Field>
-              <Field label="API 项目预算">
-                <input
-                  type="number"
-                  step="0.01"
-                  name="budget"
-                  defaultValue={project.budget}
-                />
-              </Field>
-            </div>
-            <Button type="submit" variant="primary">
-              <Save size={15} />
-              保存简报
-            </Button>
-          </form>
+          />
         </Modal>
       )}
     </>
@@ -1812,7 +1765,16 @@ const Figure = Node.create({
       ["figcaption", {}, HTMLAttributes.caption || "研究图表"],
     ];
   },
-  addNodeView(){return ({node})=>{let current=node;const dom=document.createElement("figure"),img=document.createElement("img"),caption=document.createElement("figcaption");dom.append(img,caption);const sync=()=>{dom.dataset.artifact=current.attrs.artifactId;img.src=current.attrs.assetVersionId?apiUrl(`/asset-versions/${current.attrs.assetVersionId}/file`):(artifactImages[current.attrs.artifactId]??"");img.alt=current.attrs.caption;const label=figureLabels[activeFigureSection+":"+current.attrs.nodeId];caption.textContent=(label?label+" ":"")+(current.attrs.caption||"研究图表");};sync();window.addEventListener("paper-figure-index",sync);return {dom,update(next:any){if(next.type.name!=="figure")return false;current=next;sync();return true;},ignoreMutation:()=>true,destroy(){window.removeEventListener("paper-figure-index",sync)}};}}
+  addNodeView(){return ({node})=>{
+    let current=node;
+    const dom=document.createElement("figure"),img=document.createElement("img"),caption=document.createElement("figcaption"),edit=document.createElement("button");
+    edit.type="button";edit.className="iv-image-edit";edit.contentEditable="false";edit.textContent="修改图片";
+    const editVisual=(event:MouseEvent)=>{event.preventDefault();event.stopPropagation();window.dispatchEvent(new CustomEvent("paper-visual-edit",{detail:{node_id:current.attrs.nodeId,section_id:activeFigureSection}}));};
+    edit.addEventListener("click",editVisual);dom.append(img,caption,edit);
+    const sync=()=>{dom.dataset.artifact=current.attrs.artifactId;dom.dataset.nodeId=current.attrs.nodeId;img.src=current.attrs.assetVersionId?apiUrl(`/asset-versions/${current.attrs.assetVersionId}/file`):(artifactImages[current.attrs.artifactId]??"");img.alt=current.attrs.caption;const label=figureLabels[activeFigureSection+":"+current.attrs.nodeId];caption.textContent=(label?label+" ":"")+(current.attrs.caption||"研究图表");};
+    sync();window.addEventListener("paper-figure-index",sync);
+    return {dom,stopEvent:(event:Event)=>edit.contains(event.target as globalThis.Node),update(next:any){if(next.type.name!=="figure")return false;current=next;sync();return true;},ignoreMutation:()=>true,destroy(){window.removeEventListener("paper-figure-index",sync);edit.removeEventListener("click",editVisual);}};
+  }}
 });
 const Formula = Node.create({
   name: "formula",
@@ -2586,38 +2548,6 @@ function RichEditor({
         <span>{locks.length} 个锁定段落</span>
       </div>
       <div className="inline-resource">
-        <PaperVisualsButton pid={pid} sectionId={content.section.id} onPrepare={saveNow} getAnchor={() => {
-          if (!editor) return undefined;
-          let anchor: string | undefined;
-          editor.state.doc.forEach((block, pos) => { if (pos <= editor.state.selection.from && pos + block.nodeSize > editor.state.selection.from) anchor = block.attrs.nodeId; });
-          return anchor;
-        }} onSaved={refresh} onInsert={async (node, asset) => {
-          if (!editor || editor.isDestroyed) return false;
-          if (parse(asset.metadata).render_engine === "gpt-image-2") {
-            if (!(await saveNow())) return false;
-            const result = await send(`/sections/${content.section.id}/paper-visuals/${asset.id}/insert`, {
-              base_revision_id: revision.current, review_id: asset.alignment_review_id,
-            });
-            revision.current = result.revision.id;
-            dirty.current = false;
-            artifactImages[asset.id] = apiUrl("/images/" + asset.sha256);
-            editor.commands.setContent(parse(result.revision.document), { emitUpdate: false });
-            localStorage.removeItem("paper_emergency_" + content.section.id);
-            updateState("已保存");
-            setContextRevision(value => value + 1);
-            return true;
-          }
-          let alreadyInserted = false;
-          editor.state.doc.descendants(current => { if (current.attrs.nodeId === node.attrs?.nodeId) alreadyInserted = true; });
-          if (alreadyInserted) return await saveNow();
-          if (asset.kind === "figure") artifactImages[asset.id] = apiUrl("/images/" + asset.sha256);
-          const insertNodes=asset.insert_nodes??[node];
-          const inserted = editor.isActive("table")
-            ? editor.chain().focus().insertContentAt(editor.state.selection.$from.after(1), insertNodes).run()
-            : editor.chain().focus().insertContent(insertNodes).run();
-          if (!inserted) return false;
-          return await saveNow();
-        }} />
         <select aria-label="选择图表交叉引用" value={crossTarget} onChange={e=>setCrossTarget(e.target.value)}><option value="">选择图表交叉引用…</option>{(figureIndex.data?.figures??[]).map((row:Row)=><option key={row.section_id+":"+row.node_id} value={row.section_id+":"+row.node_id}>{row.label} {row.caption||"【题名待补】"}</option>)}</select>
         <Button disabled={!crossTarget} onClick={()=>{const split=crossTarget.indexOf(":"),targetSectionId=crossTarget.slice(0,split),targetId=crossTarget.slice(split+1);if(!editor?.chain().focus().insertContent({type:"crossReference",attrs:{targetSectionId,targetId,nodeId:crypto.randomUUID()}}).run())notify("请将光标放入可编辑的正文段落后插入引用",true);}}>插入图表引用</Button>
         <select
@@ -2939,7 +2869,6 @@ function Research() {
         actions={
           <>
             <ChartTools />
-            <PaperVisualsButton pid={pid} onSaved={refresh} />
             <Button onClick={() => setPage("agent-writing")}><BookOpen size={15} />进入有据写作</Button>
             <Button onClick={() => setAnalysis(true)}>
               <FlaskConical size={15} />
@@ -3713,29 +3642,37 @@ function Exports() {
     </>
   );
 }
+function ModelSettingsPage() {
+  const { pid, refresh } = useApp();
+  return <>
+    <PageTitle title="模型接口" description="统一管理写作、生图的服务地址、密钥与模型。" />
+    <div className="preferences-intro"><KeyRound size={20} /><div><strong>先配置写作接口，再按需要添加备选和生图服务</strong><p>密钥加密保存在本机。保存配置与检测模型不会发起内容生成；计费测试由你手动执行。</p></div></div>
+    <SettingsWorkspace key={pid || 'global'} compact sections={[
+      { id: 'deepseek', label: 'DeepSeek 写作', description: '接口列表与当前模型', icon: PenLine, scope: '所有项目', content: <DeepSeekSettings onChanged={refresh} /> },
+      { id: 'gpt', label: 'GPT 备选', description: '失败切换与图片输入', icon: ShieldCheck, scope: '所有项目', content: <GptFallbackSettings pid={pid} /> },
+      { id: 'images', label: '图片生成', description: '生图专用接口与密钥', icon: Image, scope: '所有项目', content: <ImageGenerationSettings /> },
+    ]} />
+  </>;
+}
 function SettingsPage() {
   const { tick, pid, refresh } = useApp();
   const { data } = useLoad("/settings", tick);
   return (
     <>
-      <PageTitle title="接口与设置" description="管理 DeepSeek 接口，选择当前使用的服务商与模型。" />
-      <DeepSeekSettings onChanged={refresh} />
-      <GptFallbackSettings pid={pid} />
-      <ImageGenerationSettings />
-      <RuntimeDiagnostics pid={pid} />
-      <ResearchSettings key={pid} pid={pid} files={[]} onRefresh={async()=>{refresh();}}/>
-      <ResearchSync key={pid} pid={pid}/>
+      <PageTitle title="设置" description="按使用场景调整工作台。模型地址与密钥请前往左下方「模型接口」。" />
+      <SettingsWorkspace key={pid || 'global'} sections={[
+        { id: 'writing', label: '写作与研究', description: '任务执行、取材与核验', keywords: 'AI 质量 检索 记忆 缓存 超时', icon: PenLine, scope: '所有项目 · 用于新任务', content: <><p className="settings-save-note">开关与选项修改后自动保存；需要单独保存的项目会显示保存按钮。</p><RuntimeDiagnostics pid={pid} view="preferences" /></> },
+        { id: 'documents', label: '文档与绘图', description: '文献解析与 Python 运行', keywords: 'PDF OCR 识别 服务 Docker', icon: FileText, scope: '当前项目', content: pid ? <ResearchSettings pid={pid} area="documents" files={[]} onRefresh={async()=>{refresh();}} /> : <SettingsProjectNeeded /> },
+        { id: 'frontmatter', label: '封面与声明', description: '论文导出时的包含选项', keywords: 'DOCX 封面 声明 导出 上传', icon: FileText, scope: '当前项目', content: pid ? <PaperFrontmatter key={pid} pid={pid} tick={tick} onChanged={refresh} settings /> : <SettingsProjectNeeded /> },
+        { id: 'tools', label: '外部工具', description: '服务连接、权限与额度', keywords: 'MCP API 接口 密钥 免费 授权', icon: Sparkles, scope: '当前项目', content: pid ? <Suspense fallback={<p>正在加载工具设置…</p>}><MCPWorkspace pid={pid} /></Suspense> : <SettingsProjectNeeded /> },
+        { id: 'data', label: '数据与协作', description: '磁盘空间、记录与归档', keywords: '清理 缓存 存储 恢复 同步 图谱', icon: FolderOpen, scope: '本机与当前项目', content: <>{pid ? <><ResearchSettings pid={pid} area="storage" files={[]} onRefresh={async()=>{refresh();}} /><ResearchSync pid={pid} /></> : <SettingsProjectNeeded />}<ArchivedProjects showEmpty /></> },
+        { id: 'expenses', label: '费用与账单', description: '调用费用、凭证与核对', keywords: '金额 预算 报价 币种', icon: History, scope: '当前项目', content: pid ? <ExpenseLedger pid={pid} tick={tick} onChanged={refresh} /> : <SettingsProjectNeeded /> },
+        { id: 'about', label: '关于与诊断', description: '版本、运行状态与维护', keywords: '环境 路径 数据目录 错误 心跳', icon: Activity, scope: '当前设备', content: <>
       <div className="settings-layout">
         <section className="panel">
           <div className="section-heading"><h2>使用说明</h2><Settings size={17} /></div>
-          <ol className="guide-list">
-            <li>在 DeepSeek 接口列表中添加服务商地址、密钥与模型。</li>
-            <li>点击接口右侧的切换按钮，标记为“使用中”的接口用于后续 DeepSeek 请求。</li>
-            <li>论文写作、资料总结、规则整理与知识库共用当前 DeepSeek 接口。</li>
-            <li>可在接口的更多操作中查询余额，在编辑窗口中检测模型。</li>
-          </ol>
+          <ol className="guide-list"><li>在左下方「模型接口」管理服务商和密钥。</li><li>在「写作与研究」调整新任务的取材与核验方式。</li><li>在「数据与协作」清理缓存、导入记录或恢复归档项目。</li></ol>
           <div className="notice compact"><ShieldCheck size={18} /><p>原件在本机。API 调用会将选定资料发送给当前服务商，每份资料可设置为“仅限本地”。</p></div>
-          <ArchivedProjects />
         </section>
         <section className="panel">
           <h3>本机环境</h3>
@@ -3747,9 +3684,14 @@ function SettingsPage() {
           <details><summary>数据目录</summary><code className="path-text">{data?.data_directory}</code></details>
         </section>
       </div>
-      {pid && <ExpenseLedger pid={pid} tick={tick} onChanged={refresh} />}
+      <RuntimeDiagnostics pid={pid} view="diagnostics" />
+      </> },
+      ]} />
     </>
   );
+}
+function SettingsProjectNeeded() {
+  return <div className="preferences-project-needed"><h3>先选择一个论文项目</h3><p>在左侧打开或新建项目后，即可管理这组设置。模型接口与本机诊断可以直接使用。</p></div>;
 }
 function ReferenceTools() {
   const { pid, tick, act } = useApp();
@@ -4055,7 +3997,7 @@ function CandidateOutline({ task }: { task: Row }) {
     </section>
   );
 }
-function ArchivedProjects() {
+function ArchivedProjects({ showEmpty = false }: { showEmpty?: boolean }) {
   const { tick, act } = useApp();
   const { data } = useLoad("/projects?include_archived=true", tick);
   const archived = (data ?? []).filter((p: Row) => p.archived);
@@ -4084,7 +4026,7 @@ function ArchivedProjects() {
         </div>
       ))}
     </section>
-  ) : null;
+  ) : showEmpty ? <section className="panel"><h2>已归档项目</h2><p className="muted">暂无归档项目。归档后的项目可以在这里恢复。</p></section> : null;
 }
 function ResearchMap() {
   const { pid, tick, setPage } = useApp();

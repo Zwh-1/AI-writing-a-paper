@@ -147,7 +147,7 @@ def review(task,payload,job_id,sources):
         coverage=progress()
         event(task['id'],f'{selected_config["model"]} 疑难规则复核：已审核 {coverage["checked"]}/{coverage["total"]} 条，本批 {len(items)} 条'+('（缩小批次补齐）' if depth else ''),95)
         from .security import put_blob
-        manifest={'file_ids':sorted({s['file_id'] for _,s,_ in items}),'source_ids':sorted({s['id'] for _,s,_ in items}),'rule_ids':[r['id'] for r,_,_ in items],'source_hashes':{s['id']:source_payload.source_hash(s) for _,s,_ in items},'review_version':VERSION,'review_input_blob':put_blob(content.encode()),'rule_job_id':job_id,'purpose':'rule_verification','verification_fingerprints':[fp for _,_,fp in items],'progress_percent':95,'streaming_text':True,'recovery_attempt':depth,'request_options':{'max_output_tokens':limit,'reasoning_effort':'low'}}
+        manifest={'file_ids':sorted({s['file_id'] for _,s,_ in items}),'source_ids':sorted({s['id'] for _,s,_ in items}),'rule_ids':[r['id'] for r,_,_ in items],'source_hashes':{s['id']:source_payload.source_hash(s) for _,s,_ in items},'review_version':VERSION,'review_input_blob':put_blob(content.encode()),'rule_job_id':job_id,'purpose':'rule_verification','verification_fingerprints':[fp for _,_,fp in items],'progress_percent':95,'streaming_text':True,'recovery_attempt':depth,'request_options':{'max_output_tokens':limit}}
         selected={**task,'payload':db.dumps({**payload,'provider_profile':'primary'})}
         def request(gpt):
             base=model_routing.config() if gpt else provider.config()

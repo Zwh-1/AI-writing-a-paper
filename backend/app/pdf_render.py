@@ -61,6 +61,8 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
             from .documents import normalize_workflow_terms
             story.append(Paragraph(escape((row['label'] if row else f'表 {table_count}')+' '+normalize_workflow_terms(attrs.get('caption') or '【表题待补】')),caption))
             source_rows=n.get('content',[]);columns=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in source_rows),default=1)
+            from .paper_tables import table_column_weights
+            weights=table_column_weights(source_rows,columns,attrs.get('columnWidths'))
             values=[['']*columns for _ in source_rows];spans=[];occupied=set()
             for i,source_row in enumerate(source_rows):
                 j=0
@@ -76,7 +78,7 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
                 from .table_continuation import ContinuedTable
                 from .table_continuation import validate_breaks
                 headers,_=validate_breaks(source_rows,[])
-                table=ContinuedTable(values,colWidths=[width/columns]*columns,repeatRows=headers,hAlign='LEFT')
+                table=ContinuedTable(values,colWidths=[width*weight/sum(weights) for weight in weights],repeatRows=headers,hAlign='LEFT')
                 table.continuation_caption=escape((row['label'] if row else f'表 {table_count}')+' '+normalize_workflow_terms(attrs.get('caption') or '【表题待补】'))
                 table.caption_style=caption
                 style=[('LINEABOVE',(0,0),(-1,0),1.5,colors.black),('LINEBELOW',(0,0),(-1,0),.75,colors.black),('LINEBELOW',(0,-1),(-1,-1),1.5,colors.black)] if attrs.get('tableStyle')=='three-line' else [('GRID',(0,0),(-1,-1),.5,colors.HexColor('#b5c5bc')),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#edf3ee'))]

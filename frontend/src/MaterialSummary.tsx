@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import AdvancedParsing from './materials/AdvancedParsing';
 import { apiUrl, api, send } from "./client";
 import { useSourceBillingGate } from './workspace/SourceWorkspace';
 import ProductLink from './products/ProductLink';
@@ -289,6 +290,7 @@ export function MaterialSummary({
   );
   return (
     <section className="material-summary" data-testid="material-summary">
+      <AdvancedParsing pid={file.project_id} file={file} tick={tick} onAdopted={async () => { setData(await api('/files/' + file.id + '/summary')); }} />
       <div className="summary-heading">
         <div>
           <h3>资料概括与分点</h3>
@@ -399,6 +401,14 @@ export function MaterialSummary({
           </a>
           <h4>整体概括</h4>
           <p>{summary.overview}</p>
+          {summary.research_cards && <details><summary>原文证据卡（{summary.research_cards.items.length} 条）</summary>
+            <p className="muted">按研究问题、方法、数据、结果与局限定位，使用前仍需核对具体主张和条件。</p>
+            {summary.research_cards.items.map((card: Row) => <article key={card.id}><strong>{({ question: '研究问题', method: '方法', dataset: '数据与样本', result: '结果', limitation: '局限与条件' } as Record<string,string>)[card.kind]}</strong>
+              <blockquote>{card.quote}</blockquote>{refs([card.page])}
+              {!!card.conditions.length && <p>条件：{card.conditions.join('；')}</p>}
+            </article>)}
+            {summary.research_cards.gaps.map((gap: Row, i: number) => <p key={i}>{gap.reason}</p>)}
+          </details>}
           {!!summary.reading_gaps?.length && (
             <details className="summary-warning">
               <summary>阅读中待核对的事项（不作为已核实结论）</summary>

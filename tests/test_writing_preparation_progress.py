@@ -110,6 +110,109 @@ def test_revision_defers_only_unreferenced_automatic_documents(monkeypatch):
     assert request['evidence_gaps'][-1]['file_id']=='automatic'
 
 
+def test_revision_uses_initial_pack_inventory_to_defer_unlinked_project_observations(monkeypatch):
+    monkeypatch.setattr(writing_flow,'_stage_fits',lambda system,request,manifest:
+        sum(len(row.get('payload',{}).get('text','')) for row in request.get('project_evidence',[]))<1000)
+    observations=[
+        {'id':'pinned','payload':{'text':'固定观察。'},'origin_type':'code'},
+        {'id':'linked','payload':{'text':'候选引用的观察。'},'origin_type':'code'},
+        {'id':'unused','payload':{'text':'未引用的自动观察。'*200},'origin_type':'code'},
+    ]
+    context={'project_evidence':observations,'rules':'完整规则','sources':[],
+             'knowledge_units':[],'document_readings':[],'references':[]}
+    candidate={'paragraphs':[{'text':'引用的观察。','evidence_ids':['linked']}]}
+    manifest={'section_id':'section','context_budget':{'automatic_project_evidence_ids':['linked','unused']}}
+
+    request=writing_flow._revision_available_context(context,candidate,[],1,'system',manifest)
+
+    assert [row['id'] for row in request['project_evidence']]==['pinned','linked']
+    assert request['evidence_gaps'][-1]['evidence_id']=='unused'
+    assert [row['id'] for row in context['project_evidence']]==['pinned','linked','unused']
+    assert request['rules']==context['rules']
+
+
+def test_revision_keeps_automatic_project_observations_named_by_findings(monkeypatch):
+    monkeypatch.setattr(writing_flow,'_stage_fits',lambda system,request,manifest:
+        sum(len(row.get('payload',{}).get('text','')) for row in request.get('project_evidence',[]))<1000)
+    context={'project_evidence':[{'id':'required-by-finding','payload':{'text':'诊断指定观察。'*100}}],
+             'sources':[],'knowledge_units':[],'document_readings':[],'references':[]}
+    candidate={'paragraphs':[{'text':'已有候选。'}]}
+    manifest={'section_id':'section','context_budget':{'automatic_project_evidence_ids':['required-by-finding']}}
+
+    request=writing_flow._revision_available_context(context,candidate,
+        [{'message':'请核对该观察。','evidence_ids':['required-by-finding']}],1,'system',manifest)
+
+    assert [row['id'] for row in request['project_evidence']]==['required-by-finding']
+    assert not request.get('evidence_gaps')
+
+
+def test_restricted_revision_patch_fits_by_sending_only_editable_paragraph_and_linked_evidence(monkeypatch):
+    from copy import deepcopy
+    from app.writing_revision_patch import contract
+
+    monkeypatch.setattr(writing_flow, '_stage_fits', lambda system, request, manifest:
+        len(db.dumps(request)) < 6000)
+    candidate = {'paragraphs': [
+        {'text':'需要修订的结论。','source_ids':['source-linked'],
+         'knowledge_unit_ids':['unit-linked'],'evidence_ids':['evidence-linked'],
+         'citation_intents':[{'claim_id':'claim-1','reference_id':'reference-linked'}],
+         'claim_spans':[{'local_id':'claim-1','text':'需要修订的结论。'}],
+         'project_material_ids':['material-linked'],'visual_plan_ids':['plan-linked'],
+         'visual_ids':['visual-linked']},
+        {'text':'未授权修改的段落。'*2000,'source_ids':['source-unused']},
+    ]}
+    issues = [{'paragraph_index':0,'message':'依据不足。','evidence_ids':['evidence-linked']}]
+    context = {
+        'project':{'title':'论文项目'}, 'section':{'id':'section','title':'研究设计'},
+        'section_contract':{'goal':'阐明本章设计。'}, 'thesis_core':{'research_question':'如何实现系统？'},
+        'rules':'必须遵守的章节规则。', 'paper_draft_sections':[{'text':'其他章节'*5000}],
+        'paper_plan':[{'section_id':'section','title':'研究设计','goal':'阐明本章设计。'},
+                      {'section_id':'other','title':'其他章节','goal':'全文衔接。'}],
+        'sources':[{'id':'source-linked','text':'用于修订的来源。'},
+                   {'id':'source-unused','text':'无关来源'*2000}],
+        'project_evidence':[{'id':'evidence-linked','payload':{'text':'对应证据。'}},
+                            {'id':'evidence-unused','payload':{'text':'无关观察。'*2000}}],
+        'knowledge_units':[{'unit_id':'unit-linked','file_id':'f1','text':'所选原文。'},
+                           {'unit_id':'unit-unused','file_id':'f2','text':'无关原文。'*2000}],
+        'facts':[], 'document_readings':[],
+        'references':[{'id':'reference-linked','metadata':{'title':'对应文献'}},
+                      {'id':'reference-unused','metadata':{'title':'无关文献'}}],
+        'chapter_materials':{'database_tables':[{'id':'material-linked','evidence_ids':['material-evidence']},
+                                                {'id':'material-unused','evidence_ids':['unused-evidence']}],
+                            'frontend_pages':[],'api_routes':[],'test_cases':[],'execution_records':[],
+                            'visual_plans':[{'id':'plan-linked','evidence_ids':['plan-evidence']},
+                                            {'id':'plan-unused','evidence_ids':['unused-evidence']}]},
+        'available_visuals':[{'id':'visual-linked','title':'已有关联图表'},
+                             {'id':'visual-unused','title':'无关图表'}],
+    }
+    context['project_evidence'].extend([
+        {'id':'material-evidence','payload':{'text':'图表对应结构依据。'}},
+        {'id':'plan-evidence','payload':{'text':'图表计划依据。'}},
+        {'id':'unused-evidence','payload':{'text':'无关证据。'}},
+    ])
+    before = deepcopy(context)
+    patch_contract = contract(candidate, issues)
+
+    request = writing_flow._revision_patch_available_context(
+        context, candidate, issues, 1, patch_contract)
+
+    assert writing_flow._stage_fits('system', request, {'writing_stage':'evidence_revision'})
+    assert [row['paragraph_index'] for row in request['candidate_to_repair']['paragraphs']] == [0]
+    assert [row['id'] for row in request['sources']] == ['source-linked']
+    assert {row['id'] for row in request['project_evidence']} == {
+        'evidence-linked', 'material-evidence', 'plan-evidence'}
+    assert [row['unit_id'] for row in request['knowledge_units']] == ['unit-linked']
+    assert [row['id'] for row in request['references']] == ['reference-linked']
+    assert [row['id'] for row in request['chapter_materials']['database_tables']] == ['material-linked']
+    assert [row['id'] for row in request['chapter_materials']['visual_plans']] == ['plan-linked']
+    assert [row['id'] for row in request['available_visuals']] == ['visual-linked']
+    assert request['section_contract']['goal'] == '阐明本章设计。'
+    assert request['thesis_core']['research_question'] == '如何实现系统？'
+    assert [row['section_id'] for row in request['paper_plan']] == ['section']
+    assert 'paper_draft_sections' not in request and request['rules'] == context['rules']
+    assert context == before and candidate['paragraphs'][1]['text'].startswith('未授权')
+
+
 def test_claim_bibliography_field_moves_losslessly_to_citation_intent():
     raw={'paragraphs':[{'text':'实际原句。','claim_spans':[{'local_id':'c1','text':'实际原句。',
          'reference_ids':['reference'],'knowledge_unit_ids':['unit']}]}]}
@@ -146,7 +249,6 @@ def test_watchdog_recognizes_real_phase_changes_at_the_same_rounded_percentage(m
             return self.steps >= 3
 
     stop = StopAfterTwoChecks()
-    clock = iter((100.0, 120.0, 120.0))
     audits = []
 
     def row(sql, params=()):
@@ -160,8 +262,10 @@ def test_watchdog_recognizes_real_phase_changes_at_the_same_rounded_percentage(m
         raise WorkerExit()
 
     monkeypatch.setattr(tasks, 'STOP', stop)
+    from app import task_scheduling
+    monkeypatch.setattr(task_scheduling, 'activity_marker', lambda task: (None, None))
     monkeypatch.setattr(tasks, '_STALL', {'task': None, 'marker': None, 'since': 0.0})
-    monkeypatch.setattr(tasks.time, 'time', lambda: next(clock))
+    monkeypatch.setattr(tasks.time, 'time', lambda: 100.0 if stop.steps <= 1 else 120.0)
     monkeypatch.setattr(db, 'setting', lambda *args: 10)
     monkeypatch.setattr(db, 'one', row)
     monkeypatch.setattr(db, 'execute', lambda *args: None)

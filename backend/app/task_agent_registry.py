@@ -41,15 +41,15 @@ _workflows = _catalog([
         'agent_capture agent_registered_check mcp_setup mcp_catalog '
         'advanced_index advanced_benchmark advanced_statistics advanced_screenshot advanced_execute '
         'advanced_model_download advanced_office advanced_http_test advanced_sandbox_install advanced_objects advanced_tables'),
-    ('rule_agent', 'materials_rules_autopilot autopilot_exception_repair rules_ai rule_document_rebuild'),
+    ('rule_agent', 'materials_rules_autopilot autopilot_exception_repair rules_ai rule_document_rebuild rule_skill_summary'),
     ('document_agent', 'material_summary literature_refresh ocr'),
     ('knowledge_agent', 'graph_wiki_build knowledge_refresh knowledge_synthesize knowledge_answer '
         'knowledge_query knowledge_maintenance knowledge_assess knowledge_semantic_check knowledge_compare '
         'knowledge_graphrag_build knowledge_graphrag_query'),
     ('writing_agent', 'write_paper agent_step agent_paper_review write_paper_review agent_joint_review '
         'writing_diagnostic writing_diagnostic_review writing_real_diagnostic_review writing_position_swap'),
-    ('visual_agent', 'paper_visual paper_image'),
-    ('research_agent', 'deep_research semantic_review support_check quality_case outline_ai'),
+    ('visual_agent', 'paper_visual paper_image visual'),
+    ('research_agent', 'deep_research semantic_review support_check quality_case outline_ai project_brief'),
     ('tool_agent', 'mcp_call mcp_free_operation'),
 ])
 _workflows.update(write=Workflow('writing_agent', 'editing'), studio=Workflow('research_agent', 'studio'))

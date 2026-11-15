@@ -33,6 +33,7 @@ import { KnowledgeBasePanel, KnowledgeDocumentDialog } from "./KnowledgeBase";
 import EvidenceKnowledgePanel from "./EvidenceKnowledge";
 import DocumentReadingPanel from "./DocumentReading";
 import LiteratureRefreshPanel from "./LiteratureRefreshPanel";
+import { ResearchMatrix } from '../research/CoreResearch';
 import GraphWikiWorkspace from "./GraphWikiWorkspace";
 import { MaterialSummary } from "../MaterialSummary";
 import WorkspaceDialog from "../workspace/WorkspaceDialog";
@@ -401,6 +402,7 @@ function ReferencesWorkspaceContent({
             id="references-panel-library"
             aria-labelledby="references-tab-library"
           >
+            <ResearchMatrix pid={pid} tick={tick} />
             <ReferenceLibrary
               references={references.data ?? []}
               files={files.data ?? []}

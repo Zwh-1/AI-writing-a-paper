@@ -36,7 +36,7 @@ def test_discourse_runs_without_source_claims_and_retains_full_candidate(writing
     def transport(system,user,images=None):
         payload=db.loads(user);seen.append(payload)
         assert payload['operation']=='review_candidate_discourse'
-        assert payload['rules']==context.get('rules',[])
+        assert payload['rule_applications']==context.get('rule_applications',[])
         assert [row['text'] for row in payload['candidate_paragraphs']]==[p['text'] for p in candidate()]
         return response({'coverage_complete':True,'findings':[],'summary':'给定连续候选。'})
     monkeypatch.setattr(provider,'generate',transport)

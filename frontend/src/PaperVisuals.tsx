@@ -15,6 +15,7 @@ import { apiUrl, api, send, ApiError } from "./client";
 import WorkspaceDialog from "./workspace/WorkspaceDialog";
 import ImageGenerationSettings from "./ImageGenerationSettings";
 import FigureStandardsPanel from "./FigureStandardsPanel";
+import PythonFigures from './assets/PythonFigures';
 import "./paperVisuals.css";
 
 type Row = Record<string, any>;
@@ -849,6 +850,7 @@ function Studio({
       }}
     >
       <div className="pv-studio">
+        <PythonFigures pid={pid} sectionId={sectionId || sid || undefined} onInsert={onInsert} onSaved={onSaved} />
         <p className="pv-intro">
           代码预览在本机生成；AI 生图和修改使用 gpt-image-2 与独立
           key。三线表导出为可编辑的 Word 表格。

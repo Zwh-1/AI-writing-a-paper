@@ -204,25 +204,25 @@ def import_archive(pid, data, filename, expected_sha256=None):
     return result
 
 
-async def upload_bytes(file):
+def upload_bytes(file):
     if not (file.filename or '').lower().endswith('.zip'):
         raise HTTPException(422, '请选择ZIP文献包')
-    data = await file.read(MAX_FILE + 1)
+    data = file.file.read(MAX_FILE + 1)
     if len(data) > MAX_FILE:
         raise HTTPException(422, '文献包超过120MB')
     return data
 
 
 @router.post('/archive-preview')
-async def archive_preview(pid: str, file: UploadFile = File(...)):
+def archive_preview(pid: str, file: UploadFile = File(...)):
     security.require_project(pid)
-    return inspect_archive(await upload_bytes(file), file.filename or '文献包.zip')
+    return inspect_archive(upload_bytes(file), file.filename or '文献包.zip')
 
 
 @router.post('/archive-import')
-async def archive_import(pid: str, file: UploadFile = File(...), expected_sha256: str = Form('')):
+def archive_import(pid: str, file: UploadFile = File(...), expected_sha256: str = Form('')):
     security.require_project(pid)
-    return import_archive(pid, await upload_bytes(file), file.filename or '文献包.zip', expected_sha256 or None)
+    return import_archive(pid, upload_bytes(file), file.filename or '文献包.zip', expected_sha256 or None)
 
 
 @router.get('/archives')

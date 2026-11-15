@@ -182,7 +182,8 @@ def _check_manifest(pid,manifest):
         from .common import digest
         if digest(db.loads(p['brief'],{}))!=manifest['project_brief_hash']:conflicts.append('研究简报')
     if current['core_version_id']!=manifest.get('core_version_id'):conflicts.append('论文核心')
-    if current['target_snapshot_id']!=manifest.get('target_snapshot_id'):conflicts.append('研究快照')
+    if (manifest.get('project_snapshot_used',True) and
+            current['target_snapshot_id']!=manifest.get('target_snapshot_id')):conflicts.append('研究快照')
     if p['rule_package_id']!=manifest.get('rule_package_id'):conflicts.append('论文规则')
     sid=manifest.get('section_id')
     if manifest.get('continuity_outline_hash') is not None:

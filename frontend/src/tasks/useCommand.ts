@@ -13,7 +13,7 @@ import {
 
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
-export function useCommand(onDone?: () => void | Promise<void>, scope?: string) {
+export function useCommand(onDone?: (value?: any) => void | Promise<void>, scope?: string) {
   const [busy, setBusy] = useState(false),
     [phase, setPhase] = useState(""),
     [error, setError] = useState(""),
@@ -35,7 +35,7 @@ export function useCommand(onDone?: () => void | Promise<void>, scope?: string) 
       } finally {
         remove();
       }
-      if (scope) forget(scope, id);
+      if (scope && mounted.current) forget(scope, id);
       if (task.status === "incomplete") {
         if (mounted.current)
           setError(task.error || "部分结果已保存，请在任务中心查看未完成项");
@@ -72,7 +72,7 @@ export function useCommand(onDone?: () => void | Promise<void>, scope?: string) 
         else if (value?.type === "completed") value = value.data;
         if (mounted.current) {
           setPhase("已完成");
-          await done.current?.();
+          await done.current?.(value);
         }
         return value;
       } catch (failure) {

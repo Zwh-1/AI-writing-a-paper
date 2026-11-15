@@ -3,10 +3,11 @@ from copy import deepcopy
 import pytest
 from fastapi import HTTPException
 from test_workbench import client, project, manual_package, section
-from app import db, provider, tasks, security, summary_billing as billing
+from app import db, provider, tasks, security, summary_billing as billing, writing_flow
 from app import knowledge_service
 from app.writing_request import pack
 from app.writing_request import FORMAT_REPAIR_INPUT_RESERVE
+from app.project_understanding import INPUT_RESERVE as PROJECT_UNDERSTANDING_INPUT_RESERVE, input_reserve
 from app.source_payload import token_upper_bound
 
 
@@ -78,6 +79,95 @@ def test_format_repair_headroom_defers_only_optional_evidence_and_keeps_real_cap
     assert len(suffix.encode('utf-8'))<=FORMAT_REPAIR_INPUT_RESERVE
     assert token_upper_bound('写作'+suffix,db.dumps(context))+report['reserved_output']<=actual_limit
     assert report['input_upper_bound']+report['reserved_output']+FORMAT_REPAIR_INPUT_RESERVE<=actual_limit
+
+
+def test_project_understanding_headroom_defers_optional_guidance_before_later_stage():
+    knowledge=readings('已选文献原文必须完整保留。',selected=True)
+    context=request(knowledge)
+    context['project_evidence']=[{'id':'project-evidence'}]
+    context['project_grounding']={'readings':[{'evidence_id':'project-evidence'}],
+        'questions':[],'required_evidence_ids':[],'coverage':{}}
+    context['writing_examples']=[{'file_id':'automatic-guide','text':'写作示例。'*1500}]
+    probe=deepcopy(context)
+    baseline=pack(probe,deepcopy(knowledge),'写作',{'context_limit':100000,'max_output_tokens':1000})
+    followup_reserve=FORMAT_REPAIR_INPUT_RESERVE+PROJECT_UNDERSTANDING_INPUT_RESERVE
+    limit=baseline['input_upper_bound']+baseline['reserved_output']+followup_reserve-1
+
+    report=pack(context,knowledge,'写作',{'context_limit':limit,'max_output_tokens':1000,
+        'reserved_followup_input':followup_reserve})
+
+    assert context['writing_examples']==[]
+    assert any(item['kind']=='automatic_guidance_deferred' for item in report['deferred_documents'])
+    assert context['knowledge_units'][0]['text']=='已选文献原文必须完整保留。'
+    assert report['reserved_followup_input']==followup_reserve
+    assert report['input_upper_bound']+report['reserved_output']+followup_reserve<=limit
+
+
+def test_automatic_project_inventory_survives_manifest_budget_refresh_for_revision(monkeypatch):
+    monkeypatch.setattr(writing_flow,'_stage_fits',lambda system,request,manifest:
+        sum(len(row.get('payload',{}).get('text','')) for row in request.get('project_evidence',[]))<1000)
+    knowledge=readings('选定原文必须完整保留。',selected=True)
+    context=request(knowledge)
+    context['project_evidence']=[
+        {'id':'pinned','payload':{'text':'固定观察。'},'origin_type':'code'},
+        {'id':'linked','payload':{'text':'候选引用的观察。'},'origin_type':'code'},
+        {'id':'unused','payload':{'text':'未引用的自动观察。'*200},'origin_type':'code'},
+    ]
+    context['automatic_project_evidence_ids']=['linked','unused']
+    budget=pack(context,knowledge,'写作',{'context_limit':100000,'max_output_tokens':1000})
+    assert 'automatic_project_evidence_ids' not in context
+
+    manifest={}
+    from app.writing_request import retain_manifest_budget
+    retain_manifest_budget(manifest,budget,{'input_upper_bound':5000,'reserved_output':1000})
+    assert manifest['context_budget']['automatic_project_evidence_ids']==['linked','unused']
+
+    candidate={'paragraphs':[{'text':'引用的观察。','evidence_ids':['linked']}]}
+    revised=writing_flow._revision_available_context(context,candidate,[],1,'system',manifest)
+    assert [row['id'] for row in revised['project_evidence']]==['pinned','linked']
+    assert revised['evidence_gaps'][-1]['evidence_id']=='unused'
+    assert [row['id'] for row in context['project_evidence']]==['pinned','linked','unused']
+
+
+def test_revision_stage_budget_reserves_agent_wire_overhead(monkeypatch):
+    from app import provider
+    from app.writing_flow import PROVIDER_WIRE_OVERHEAD_RESERVE, _stage_budget
+    monkeypatch.setattr(provider,'config',lambda:{'context_limit':512000,'max_output_tokens':8192})
+    monkeypatch.setattr('app.prompt_layout.prepare',lambda task,system,request,stage,index=0:(system,request,{}))
+    monkeypatch.setattr('app.token_measurement.input_estimate',lambda system,request:400000)
+
+    budget=_stage_budget('system',{'candidate_to_repair':{'paragraphs':[]}},
+                         {'writing_stage':'evidence_revision'})
+
+    assert budget['provider_wire_overhead_reserve']==48*1024
+    assert budget['input_upper_bound']==400000+PROVIDER_WIRE_OVERHEAD_RESERVE
+    assert budget['input_upper_bound']+budget['reserved_output']<=budget['context_limit']
+
+
+def test_explicit_writing_guidance_is_not_deferred_to_make_followup_room():
+    knowledge=readings('当前论文章节所选依据。',selected=True)
+    context=request(knowledge)
+    context['required_research_product_refs']=[{'type':'file','id':'selected-guide'}]
+    context['writing_examples']=[{'file_id':'selected-guide','text':'必须使用的规范示例。'*500}]
+    followup_reserve=FORMAT_REPAIR_INPUT_RESERVE+input_reserve(100000)
+    probe=deepcopy(context)
+    baseline=pack(probe,deepcopy(knowledge),'写作',{'context_limit':100000,'max_output_tokens':1000,
+        'reserved_followup_input':followup_reserve})
+    limit=baseline['input_upper_bound']+baseline['reserved_output']+followup_reserve
+
+    report=pack(context,knowledge,'写作',{'context_limit':limit,'max_output_tokens':1000,
+        'reserved_followup_input':followup_reserve})
+
+    assert [row['file_id'] for row in context['writing_examples']]==['selected-guide']
+    assert not any(item['kind']=='automatic_guidance_deferred' for item in report['deferred_documents'])
+    assert report['input_upper_bound']+report['reserved_output']+followup_reserve<=limit
+
+
+def test_project_understanding_reserve_scales_with_available_context():
+    assert input_reserve(32000)==1000
+    assert input_reserve(128000)==4000
+    assert input_reserve(512000)==PROJECT_UNDERSTANDING_INPUT_RESERVE==160*1024
+    assert input_reserve(512000)==PROJECT_UNDERSTANDING_INPUT_RESERVE
 
 
 def test_longer_format_retry_passes_the_real_stage_budget_check(client,monkeypatch):

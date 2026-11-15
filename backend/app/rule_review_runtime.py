@@ -17,6 +17,8 @@ def request_config(configuration,limit,primary=True):
         value.pop('reasoning_effort',None)
         # Keep the caller's bounded attempt setting for recoverable transport failures.
         value.setdefault('max_attempts',provider.DEFAULT['max_attempts'])
+    elif value.get('thinking_enabled') is False:
+        value.pop('reasoning_effort',None)
     return value
 
 

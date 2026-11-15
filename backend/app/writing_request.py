@@ -28,8 +28,9 @@ def compact_model_context(context):
 
     References mean equal text values, not common source identity or semantic
     support. Their offsets address an already supplied wire string, never an
-    inferred original-document interval. Full manuscript and rule fields are
-    never transformed, nor are the canonical top-level unit texts.
+    inferred original-document interval. Canonical manuscript, instruction and
+    rule strings stay literal; only their secondary views may point to them.
+    Canonical top-level unit texts also remain literal.
     """
     if WIRE_FIELD in context:
         # Do not overwrite caller data or compact an already encoded view twice.
@@ -37,10 +38,23 @@ def compact_model_context(context):
     view=deepcopy(context)
     references=[];json_values=[];texts=[]
     targets={'knowledge_context','knowledge_units','document_readings',
-             'writing_examples','project_evidence','research_products'}
+             'writing_examples','project_evidence','research_products',
+             'existing_blocks','candidate_revision_context','paper_revision',
+             'manuscript_state','available_visuals','rule_applications'}
     def register(path,text):
         if isinstance(text,str) and len(text.encode('utf-8'))>=256:
             texts.append((tuple(path),text))
+    # These complete canonical values are never walked/rewritten. A paragraph,
+    # navigation excerpt or repeated instruction may reference only its exact
+    # substring, preserving all record IDs, conditions and interpretation.
+    for key in ('rules','existing_text','instruction'):
+        register((key,),context.get(key))
+    investigation=context.get('investigation')
+    if isinstance(investigation,dict):
+        register(('investigation','topic'),investigation.get('topic'))
+    for key in ('paper_draft_sections','related_sections'):
+        for index,section in enumerate(context.get(key,[])):
+            if isinstance(section,dict):register((key,index,'text'),section.get('text'))
     # Prefer immutable, actually supplied originals over copies in directories.
     unit_text_paths=set()
     for index,unit in enumerate(context.get('knowledge_units',[])):
@@ -414,6 +428,7 @@ def pack(context, knowledge, system, cfg):
               'reserved_output': output, 'input_upper_bound': estimate(),
               'reserved_followup_input': followup_reserve, 'packing_context_limit': packing_limit,
               'component_bytes': sizes, 'deferred_documents': deferred,
+              'automatic_project_evidence_ids': sorted(automatic),
               'canonical_component_bytes':canonical_sizes,
               'wire_compaction':{'schema':WIRE_SCHEMA,
                   'text_references':len(wire.get(WIRE_FIELD,{}).get('text_references',[])),
@@ -436,3 +451,14 @@ def pack(context, knowledge, system, cfg):
         raise HTTPException(422, {'code': 'WRITING_CONTEXT_BUDGET_EXCEEDED',
                                   'message': message, 'context_budget': report})
     return report
+
+
+def retain_manifest_budget(manifest, request_budget, stage_budget=None, **metadata):
+    """Keep local-only preparation inventory available to later bounded revisions."""
+    previous=manifest.get('context_budget') or {}
+    automatic=request_budget.get('automatic_project_evidence_ids')
+    if automatic is None:automatic=previous.get('automatic_project_evidence_ids')
+    merged={**previous,**request_budget,**(stage_budget or {}),**metadata}
+    if automatic is not None:merged['automatic_project_evidence_ids']=sorted(set(automatic))
+    manifest['context_budget']=merged
+    return merged

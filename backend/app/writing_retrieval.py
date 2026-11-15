@@ -258,6 +258,8 @@ def _finish(pid, sid, query, groups, patch, gaps, trace, remote, operation):
               'coverage': {'resolved_items': sum(len(g) for g in groups.values()), 'characters': used,
                            'retrieval_complete': not gaps, 'semantic_support': 'not_checked'},
               'complete': not gaps, 'remote': remote, 'usage': {'recorded': False, 'source_ids': [], 'reference_ids': [], 'evidence_ids': [], 'resource_refs': []}}
+    from .research_cards import for_bundle
+    bundle['research_brief']=for_bundle(bundle)
     validate(pid, _seal(bundle), remote=remote)
     return bundle
 
@@ -540,6 +542,12 @@ def for_model(bundle):
     """Compact catalogue; actual text is supplied once in the context patch."""
     view = {key: deepcopy(bundle[key]) for key in ('schema', 'bundle_id', 'section_id', 'coverage', 'complete')}
     view['coverage']={key:value for key,value in view['coverage'].items() if key!='characters'}
+    if bundle.get('research_brief'):
+        brief=deepcopy(bundle['research_brief'])
+        # The original text is already delivered through the evidence lanes.
+        # Keep a bounded roadmap instead of duplicating every quotation.
+        brief['cards']=[{k:c[k] for k in ('id','kind','page','start_cp','end_cp','file_id','source_ref','semantic_support') if k in c} for c in brief['cards']]
+        view['research_brief']=brief
     fields={'id','title','source_ref','kind','conditions','reference_ids','read_scope','file_id','material_use'}
     # Every applicable rule points at the same immutable rule-package version.
     # Keep that provenance once; full rule statements already have their own
@@ -609,6 +617,13 @@ def restrict(bundle, context):
                               characters=sum(len(e['text']) for k in ('constraints', 'primary_evidence', 'guidance', 'derived_context') for e in result[k]),
                               retrieval_complete=not result['gaps'])
     result['complete'] = not result['gaps']
+    # Never retain cards from an original removed by request packing.
+    if result.get('research_brief'):
+        kept_keys=set(kept)
+        result['research_brief']['cards']=[c for c in result['research_brief']['cards'] if (c['source_ref']['type'],c['source_ref']['id']) in kept_keys]
+        present={c['kind'] for c in result['research_brief']['cards']}
+        for question in result['research_brief']['questions']:
+            question['status']='original_located_requires_review' if question['kind'] in present else 'needs_original_reading'
     return _seal(result)
 
 

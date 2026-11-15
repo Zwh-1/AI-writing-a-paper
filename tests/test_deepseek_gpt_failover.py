@@ -270,7 +270,10 @@ def test_current_partial_stream_is_kept_without_any_gpt_call(routed, monkeypatch
             content=('data: ' + json.dumps(data) + '\n\ndata: {"error":"interrupted"}\n\n').encode())
     mock(monkeypatch, handle)
     with pytest.raises(provider.ProviderError) as captured:request(current)
-    assert captured.value.unknown
+    assert not captured.value.unknown
+    assert captured.value.response_result['text'] == 'saved partial'
+    assert captured.value.response_result['stream_outcome']['terminal_status'] == 'error'
+    assert captured.value.response_result['stream_outcome']['result_known']
     assert len(sent) == 1 and sent[0].url.host == 'ds.example'
     assert db.one('SELECT 1 FROM stream_chunks s JOIN generation_runs g ON g.id=s.run_id WHERE g.task_id=?', (current['id'],))
 

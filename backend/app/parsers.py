@@ -59,7 +59,7 @@ def pptx_pages(data):
                         notes.extend(''.join(t.text or '' for t in p.findall('.//a:t',NS)) for p in shape.findall('.//a:p',NS))
             yield {'number':number,'title':parts[0].split('\n')[0][:150] if parts else f'第 {number} 页','text':'\n\n'.join(parts),'images':images,'notes':'\n'.join(notes),'visual':bool(images)}
 
-def parse_pages(data,ext):
+def parse_pages(data,ext,csv_options=None):
     if ext=='.doc':
         from .word_conversion import convert_doc
         yield from parse_pages(convert_doc(data),'.docx')
@@ -69,27 +69,8 @@ def parse_pages(data,ext):
             if sum(i.file_size for i in archive.infolist())>MAX_UNPACKED:raise ValueError('文档解压体积超过上限')
     if ext=='.pptx': yield from pptx_pages(data)
     elif ext=='.pdf':
-        from pypdf import PdfReader
-        reader=PdfReader(io.BytesIO(data))
-        if reader.is_encrypted and not reader.decrypt(''): raise ValueError('PDF需要打开密码，请解锁后导入；权限限制不等同于需要密码')
-        def has_images(resources,seen=None):
-            seen=set() if seen is None else seen
-            try:
-                resources=resources.get_object() if hasattr(resources,'get_object') else resources;objects=resources.get('/XObject',{}).get_object() if hasattr(resources.get('/XObject',{}),'get_object') else resources.get('/XObject',{})
-                for ref in objects.values():
-                    marker=(getattr(ref,'idnum',None),getattr(ref,'generation',None))
-                    if marker!=(None,None) and marker in seen:continue
-                    seen.add(marker);obj=ref.get_object()
-                    if obj.get('/Subtype')=='/Image':return True
-                    if obj.get('/Subtype')=='/Form' and has_images(obj.get('/Resources',{}),seen):return True
-            except (AttributeError,TypeError,ValueError):return True
-            return False
-        for n,p in enumerate(reader.pages,1):
-            native_error=None
-            try:text=p.extract_text() or ''
-            except Exception as error:text='';native_error='原生文字提取失败：'+str(error)[:250]
-            visual=has_images(p.get('/Resources',{})) or len(text.strip())<40 or text.count('\ufffd')>max(3,len(text)//50)
-            yield {'number':n,'title':f'第 {n} 页','text':text,'images':[],'notes':'','visual':visual,'native_error':native_error}
+        from .pdf_extraction import extract_pdf
+        yield from extract_pdf(data,store_images=True)
     elif ext=='.docx':
         from docx import Document
         from docx.text.paragraph import Paragraph
@@ -118,8 +99,12 @@ def parse_pages(data,ext):
             try: text=data.decode(enc);break
             except UnicodeError: pass
         if text is None: raise ValueError('无法识别文本编码')
-        if ext=='.csv': text='\n'.join(f'{i+1}: '+' | '.join(r) for i,r in enumerate(csv.reader(io.StringIO(text))))
+        if ext=='.csv':
+            from .csv_reading import rows
+            records,_=rows(data,csv_options)
+            text='\n'.join(f'{i+1}: '+' | '.join(r) for i,r in enumerate(records))
         for n,start in enumerate(range(0,max(len(text),1),12000),1): yield {'number':n,'title':f'文本片段 {n}','text':text[start:start+12000],'images':[],'notes':'','visual':False}
+@db.atomic
 def register_file(pid,name,data,role='research',egress='selected_content'):
     ext=Path(name).suffix.lower()
     if ext not in SUPPORTED: raise ValueError(f'不支持 {ext}，请先转换')
@@ -127,6 +112,15 @@ def register_file(pid,name,data,role='research',egress='selected_content'):
     if role not in ('rules','example','research','draft','data','supervisor') or egress not in ('local_only','selected_content','allowed'): raise ValueError('资料用途或权限无效')
     sha=put_blob(data);old=db.one('SELECT * FROM files WHERE project_id=? AND sha256=? AND role=?',(pid,sha,role))
     if old:
+        # A repeated upload may tighten access; widening requires an explicit edit.
+        rank={'local_only':0,'selected_content':1,'allowed':2}
+        if rank[egress]<rank[old['egress']]:
+            db.execute('UPDATE files SET egress=? WHERE id=?',(egress,old['id']))
+            from .reference_knowledge import sync_document
+            from .knowledge_lineage import access_changed
+            from .documents import fact_changed
+            sync_document(old['id']);access_changed(pid,old['id']);fact_changed(pid,old['id'])
+            old=db.one('SELECT * FROM files WHERE id=?',(old['id'],))
         from .reference_knowledge import register_document
         register_document(old['id'])
         return old,False
@@ -147,14 +141,22 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
     if record.get('sha256')!=f['sha256']:record={'sha256':f['sha256'],'page_states':{}}
     try:
         progress('提取原生文字、表格和备注',3)
-        parsed=list(parse_pages(safe_object(f['sha256']).read_bytes(),f['extension']))
+        data=safe_object(f['sha256']).read_bytes()
+        if f['extension']=='.csv':
+            from .csv_reading import decode_csv,registered_options,remember_options
+            _,selected=decode_csv(data,registered_options(f))
+            parsed=list(parse_pages(data,f['extension'],selected))
+            remember_options(f,selected)
+        else:parsed=list(parse_pages(data,f['extension']))
         if not parsed:raise ValueError('未提取到任何页面，文件内容需要检查')
         with db.transaction() as c:
+            superseded=db.setting('document_observation_supersessions',{})
             for p in parsed:
                 old=c.execute('SELECT * FROM pages WHERE file_id=? AND page_number=?',(fid,p['number'])).fetchone()
                 page_id=old['id'] if old else db.uid()
                 raw=p['text']+('\n[备注]\n'+p['notes'] if p['notes'] else '')
                 kind='example' if f['role']=='example' else 'rule_candidate' if f['role']=='rules' else 'commentary' if f['role'] in ('draft','supervisor') else 'evidence'
+                replaced=[]
                 if old:
                     # Append recovered native content; existing citations, OCR and manual transcripts survive.
                     old_native='\n'.join(r['text'] for r in c.execute("SELECT text FROM sources WHERE page_id=? AND method IN ('native','native_supplement')",(page_id,)).fetchall())
@@ -165,18 +167,43 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
                     state='unreviewed' if new_raw and old['review_state']=='reviewed' else old['review_state']
                     c.execute('UPDATE pages SET title=?,text=?,images=?,notes=?,has_visual=?,review_state=? WHERE id=?',(p['title'],displayed,db.dumps(p['images']),p['notes'],int(p['visual']),state,page_id))
                     source_method='native_supplement'
+                    if f['extension']=='.pdf' and old['review_state']!='unreviewed':
+                        new_raw=''
+                        c.execute('UPDATE pages SET text=?,review_state=? WHERE id=?',(old['text'],old['review_state'],page_id))
+                    if f['extension']=='.pdf' and old['review_state']=='unreviewed':
+                        candidates=[dict(row) for row in c.execute("SELECT * FROM sources WHERE page_id=? AND method IN ('native','native_supplement')",(page_id,)).fetchall() if row['id'] not in superseded]
+                        if candidates and not any(row['verified'] for row in candidates):
+                            ordered=sorted(candidates,key=lambda row:db.loads(row['locator'],{}).get('char_start',0))
+                            assembled=''
+                            for row in ordered:
+                                start=db.loads(row['locator'],{}).get('char_start',0)
+                                if start<=len(assembled):assembled+=row['text'][max(0,len(assembled)-start):]
+                            if assembled!=raw:
+                                replaced=candidates;new_raw=raw;source_method='native'
+                                # Preserve user annotations after the old machine text.
+                                if assembled and old['text'].startswith(assembled):displayed=raw+old['text'][len(assembled):]
+                                else:displayed=old['text']+'\n[按版面重新提取的正文]\n'+raw
+                                c.execute('UPDATE pages SET text=? WHERE id=?',(displayed,page_id))
                 else:
                     c.execute('INSERT INTO pages(id,file_id,page_number,title,text,images,notes,has_visual) VALUES(?,?,?,?,?,?,?,?)',(page_id,fid,p['number'],p['title'],p['text'],db.dumps(p['images']),p['notes'],int(p['visual'])))
                     new_raw=raw;source_method='native'
+                replacement_ids=[]
                 for start in range(0,len(new_raw),800):
                     fragment=new_raw[start:start+1000]
                     if not fragment.strip():continue
                     sid=db.uid();c.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,fid,page_id,db.dumps({'kind':f['extension'][1:],'page':p['number'],'char_start':start,'parser_version':material_quality.PARSER_VERSION}),fragment,fragment.strip(),kind,source_method,0))
                     c.execute('INSERT INTO source_fts VALUES(?,?)',(sid,tokens(fragment)))
+                    replacement_ids.append(sid)
+                if replaced:
+                    if not replacement_ids:
+                        sid=db.uid();c.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,fid,page_id,db.dumps({'kind':'pdf','page':p['number'],'projection_kind':'pdf_body'}),'','',kind,'native',0));replacement_ids.append(sid)
+                    for row in replaced:superseded[row['id']]={'replacement_source_id':replacement_ids[0],'reason':'pdf_layout_reparse'}
                 previous=record['page_states'].get(page_id,{})
-                previous.update({'native_chars':len(raw),'asset_count':len(p['images']),'ocr_state':previous.get('ocr_state','pending') if p['visual'] else 'not_needed','errors':[]})
+                previous.update({'native_chars':len(raw),'asset_count':len(p['images']),'ocr_state':previous.get('ocr_state','pending') if p['visual'] else 'not_needed','errors':[],
+                                 'warnings':p.get('warnings',[]),'native_issues':p.get('issues',[]),'excluded_marginalia':p.get('excluded_marginalia',[])})
                 record['page_states'][page_id]=previous
             c.execute('UPDATE files SET pages=? WHERE id=?',(len(parsed),fid))
+            db.set_setting('document_observation_supersessions',superseded)
         record['native_version']=material_quality.PARSER_VERSION
         material_quality.save(fid,record)
         structure_errors={}
@@ -208,11 +235,15 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
             else:
                 try:
                     result=page_ocr(page['id'])
+                    result['diagnostic']['warnings']=list(dict.fromkeys(record['page_states'][page['id']].get('warnings',[])+result['diagnostic'].get('warnings',[])))
                     record['page_states'][page['id']].update(result['diagnostic'])
                 except InterruptedError:raise
                 except Exception as error:
                     record['page_states'][page['id']].update({'ocr_state':'failed','errors':[str(error)[:400]]})
             material_quality.save(fid,record)
+        if f['extension']=='.pdf' and not native_only:
+            from .local_ocr import clean_pdf_ocr_margins
+            clean_pdf_ocr_margins(fid)
         for p in parsed:
             page=db.one('SELECT id FROM pages WHERE file_id=? AND page_number=?',(fid,p['number']))
             if page:

@@ -2,6 +2,10 @@
 from importlib import import_module
 
 DOMAIN_ROUTERS = (
+    "paper_frontmatter",
+    "visual_actions",
+    "project_brief",
+    "core_research",
     "deepagent_runtime.api",
     "investigations",
     "mcp_integration.api",

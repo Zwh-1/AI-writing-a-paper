@@ -24,7 +24,10 @@ def field(paragraph,code,result=None):
     if result is not None:paragraph.add_run(str(result))
     end=OxmlElement('w:fldChar');end.set(qn('w:fldCharType'),'end');paragraph.add_run()._r.append(end)
 def set_font(style,east,latin,size):
-    style.font.name=latin;style.font.size=Pt(size);style.element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'),east)
+    style.font.name=latin;style.font.size=Pt(size)
+    fonts=style.element.get_or_add_rPr().get_or_add_rFonts()
+    for name,value in (('eastAsia',east),('ascii',latin),('hAnsi',latin),('cs',latin)):fonts.set(qn('w:'+name),value)
+    for name in ('asciiTheme','hAnsiTheme','eastAsiaTheme','cstheme'):fonts.attrib.pop(qn('w:'+name),None)
 def renderer():
     candidates=[shutil.which('soffice'),r'C:\Program Files\LibreOffice\program\soffice.exe',r'C:\Program Files (x86)\LibreOffice\program\soffice.exe']
     found=next((str(p) for p in candidates if p and Path(p).is_file()),None)
@@ -93,7 +96,14 @@ def export_project(pid,options,tid=None,prepared=None):
         source_list=db.rows('SELECT id,kind,origin_type,origin_id,origin_version,locator_json,payload_hash,validity FROM evidence_items WHERE project_id=?',(pid,))
         (folder/'源码与资料版本清单.json').write_text(db.dumps({'selected_state':state_row,'evidence':source_list,'statement':'冻结基线，不代表活动工作目录同一瞬间的状态'}),encoding='utf-8')
     template=frozen['settings'].get('template:'+pid)
+    from .paper_frontmatter import resolve as resolve_frontmatter, selected as selected_frontmatter
+    frontmatter_policy=resolve_frontmatter(frozen['settings'].get('frontmatter:'+pid))
+    frontmatter_originals=selected_frontmatter(frontmatter_policy)
+    generated_cover=frontmatter_policy['cover_enabled'] and not frontmatter_policy.get('cover')
+    separate_generated_cover=generated_cover and bool(frontmatter_originals)
     preserve=bool(options.get('preserve_template'))
+    if preserve and (not frontmatter_policy['cover_enabled'] or frontmatter_originals):
+        raise ValueError('完整模板模式保留模板自带的封面与声明；使用独立文件或关闭封面时，请取消“保留模板”后导出')
     if preserve and not template:raise ValueError('请先上传带正文占位符的学校DOCX模板')
     doc=Document(str(safe_object(template))) if template and not preserve and safe_object(template).exists() else Document()
     if template and not preserve:
@@ -167,6 +177,9 @@ def export_project(pid,options,tid=None,prepared=None):
             if 'font_size' in values:font.size=Pt(values['font_size'])
             if 'bold' in values:font.bold=values['bold']
             if 'latin_font' in values:font.name=values['latin_font']
+            if 'font_color' in values:
+                from docx.shared import RGBColor
+                font.color.rgb=RGBColor.from_string(values['font_color'])
         if 'font' in values:
             elements=[paragraph.element] if style else [run._r for run in selected_runs]
             for element in elements:element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'),values['font'])
@@ -181,7 +194,7 @@ def export_project(pid,options,tid=None,prepared=None):
     toc_styles(doc,210-float(fmt['margin_left'])-float(fmt['margin_right']),fmt,component_styles)
     apply_component(doc.styles['TOC Heading'],'toc_title',style=True)
     if not template:apply_component(doc.styles['Title'],'title',style=True)
-    if not preserve:
+    if not preserve and generated_cover:
         title_paragraph=doc.add_heading(p['title'],0)
         for old in list(title_paragraph._p.get_or_add_pPr().findall(qn('w:pBdr'))):title_paragraph._p.get_or_add_pPr().remove(old)
         brief=db.loads(p['brief'],{})
@@ -190,6 +203,11 @@ def export_project(pid,options,tid=None,prepared=None):
         cover_note=options.get('cover_note')
         if cover_note is not None and (not isinstance(cover_note,str) or len(cover_note)>200 or re.search(r'[\x00-\x1f\x7f]',cover_note)):raise ValueError('封面说明须为不超过200字的单行纯文本')
         doc.add_paragraph(cover_note if cover_note is not None else '稿件用途：'+options.get('mode','draft')+'；未决事项请查看随附报告。')
+        if separate_generated_cover:
+            cover_bytes=io.BytesIO();doc.save(cover_bytes)
+            frontmatter_originals.insert(0,('generated_cover',cover_bytes.getvalue()))
+            for child in list(doc.element.body):
+                if child.tag!=qn('w:sectPr'):doc.element.body.remove(child)
     # An explicit revision profile can refine published rules without rewriting
     # their historical snapshots or claiming a temporary choice is a school rule.
     document_policy={**component_styles.get('document',{}),**(fmt.get('document_policy') or {})}
@@ -206,7 +224,7 @@ def export_project(pid,options,tid=None,prepared=None):
             style=doc.styles.add_style(chapter_style,WD_STYLE_TYPE.PARAGRAPH);style.base_style=doc.styles['Heading 1']
             outline=OxmlElement('w:outlineLvl');outline.set(qn('w:val'),'0');style.element.get_or_add_pPr().append(outline)
     separate_frontmatter=not preserve and bool(document_policy.get('frontmatter_numbering'))
-    if not preserve:
+    if not preserve and generated_cover and not separate_generated_cover:
         if separate_frontmatter:
             from docx.enum.section import WD_SECTION
             from .format_sections import numbering as set_numbering,new_numbered_section
@@ -303,13 +321,14 @@ def export_project(pid,options,tid=None,prepared=None):
             section_kind=next((s['kind'] for s in sections if s['id']==active_sid),None)
             key='abstract_keywords' if section_kind=='abstract' else 'abstract_en_keywords' if section_kind=='abstract_en' else None
             if key and component_styles.get(key) and paragraph.runs:
-                first=paragraph.runs[0];match=re.match(r'\s*(?:【?关键词】?|Keywords|Key words)[:：]?',first.text,re.I)
+                first=paragraph.runs[0];match=re.match(r'\s*【?(?:关键词|Keywords|Key words)】?[:：]?',first.text,re.I)
                 if match:
                     if match.end()<len(first.text):
                         from copy import deepcopy
                         from docx.text.run import Run
                         remainder=Run(deepcopy(first._r),paragraph);remainder.text=first.text[match.end():];first._r.addnext(remainder._r)
-                    first.text='【关键词】' if component_styles[key].get('label_brackets') else match[0]
+                    label='【Keywords】' if section_kind=='abstract_en' else '【关键词】'
+                    first.text=label if component_styles[key].get('label_brackets') else match[0]
                     apply_component(paragraph,key,runs=[first])
     def block(node,list_style=None,keep_next=False):
         nonlocal fig_count,table_count
@@ -334,21 +353,22 @@ def export_project(pid,options,tid=None,prepared=None):
                 apply_component(para,'heading_'+str(heading_level))
             else:inline(para,node)
             format_paragraph(para,typ=='heading')
+            if typ=='heading':apply_component(para,'heading_'+str(heading_level))
             if list_style:para.paragraph_format.keep_with_next=keep_next
         elif typ=='table':
             from .paper_tables import style_three_line,add_caption,unindent
+            from .paper_tables import table_column_weights
             table_count+=1
             figure_caption(node,'【表题待补】')
             rows=node.get('content',[]);cols=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1);table=doc.add_table(rows=len(rows),cols=cols);table.style='Table Grid'
             from docx.enum.table import WD_TABLE_ALIGNMENT,WD_CELL_VERTICAL_ALIGNMENT
             table.alignment=WD_TABLE_ALIGNMENT.CENTER;table.autofit=False
-            width=Mm(210-float(fmt['margin_left'])-float(fmt['margin_right']))
-            weights=attrs.get('columnWidths') or [1]*cols
-            if len(weights)!=cols or any(not isinstance(x,(int,float)) or x<=0 for x in weights):raise ValueError('表格列宽比例无效')
-            widths=[int(width*x/sum(weights)) for x in weights]
-            for col,col_width in zip(table.columns,widths):col.width=col_width
+            available_width_mm=210-float(fmt['margin_left'])-float(fmt['margin_right'])
+            weights=table_column_weights(rows,cols,attrs.get('columnWidths'))
+            widths_mm=[available_width_mm*x/sum(weights) for x in weights]
+            for col,col_width in zip(table.columns,widths_mm):col.width=Mm(col_width)
             for table_row in table.rows:
-                for cell,col_width in zip(table_row.cells,widths):cell.width=col_width
+                for cell,col_width in zip(table_row.cells,widths_mm):cell.width=Mm(col_width)
             occupied=set()
             for i,row in enumerate(rows):
                 j=0
@@ -369,17 +389,24 @@ def export_project(pid,options,tid=None,prepared=None):
                     j+=cs
                 if any(c['type']=='tableHeader' for c in row.get('content',[])):
                     header=OxmlElement('w:tblHeader');header.set(qn('w:val'),'true');table.rows[i]._tr.get_or_add_trPr().append(header)
-            if attrs.get('tableStyle')=='three-line':style_three_line(table)
+            table_format=component_styles.get('table_body',{})
+            if attrs.get('tableStyle')=='three-line':
+                style_three_line(table,table_format.get('outer_rule_points',1.5),table_format.get('header_rule_points',.75))
             for row_index,table_row in enumerate(table.rows):
                 for table_cell in table_row.cells:
                     for paragraph in table_cell.paragraphs:
+                        apply_component(paragraph,'table_body')
                         if attrs.get('fontSize'):
                             for run in paragraph_runs(paragraph):run.font.size=Pt(float(attrs['fontSize']))
                         if attrs.get('bodyAlignment') and row_index>0:paragraph.alignment={'left':0,'center':1,'right':2,'justify':3}[attrs['bodyAlignment']]
-            if attrs.get('pageBreakRows'):
-                from .table_continuation import split_word
+            from .table_continuation import continuation_breaks,split_word
+            breaks=continuation_breaks(rows,widths_mm,attrs.get('pageBreakRows'),
+                page_height_mm=297,top_margin_mm=float(fmt['margin_top']),bottom_margin_mm=float(fmt['margin_bottom']),
+                font_size=float(attrs.get('fontSize') or table_format.get('font_size') or fmt['font_size']),line_spacing=float(fmt['line_spacing']),
+                three_line=attrs.get('tableStyle')=='three-line')
+            if breaks:
                 entry=figure_lookup.get((active_sid,attrs.get('nodeId')))
-                table=split_word(doc,table,rows,attrs['pageBreakRows'],
+                table=split_word(doc,table,rows,breaks,
                     ((entry['label']+' ') if entry else '')+(attrs.get('caption') or '【表题待补】'))
             if attrs.get('note'):
                 from .paper_tables import keep_note_with_table
@@ -493,16 +520,38 @@ def export_project(pid,options,tid=None,prepared=None):
             unindent(footer);footer.paragraph_format.line_spacing=1
             if not re.search(r'\bPAGE\b',' '.join(e.text or '' for e in item._element.iter(qn('w:instrText')))):field(footer,' PAGE ')
     update=OxmlElement('w:updateFields');update.set(qn('w:val'),'true');doc.settings.element.append(update)
+    if fmt.get('font_color'):
+        color=fmt['font_color']
+        if not re.fullmatch(r'[0-9A-Fa-f]{6}',color):raise ValueError('正文字体颜色无效')
+        roots=[doc.element,doc.styles.element]
+        for part in doc.part.related_parts.values():
+            if part.content_type.endswith(('header+xml','footer+xml')):roots.append(part._element)
+        for root in roots:
+            for run in root.iter(qn('w:r')):
+                props=run.get_or_add_rPr()
+                item=props.find(qn('w:color'))
+                if item is None:item=OxmlElement('w:color');props.append(item)
+                item.attrib.clear();item.set(qn('w:val'),color)
+            for props in root.iter(qn('w:rPr')):
+                item=props.find(qn('w:color'))
+                if item is not None:item.attrib.clear();item.set(qn('w:val'),color)
+                fonts=props.find(qn('w:rFonts'))
+                if fonts is not None:
+                    for name in ('asciiTheme','hAnsiTheme','eastAsiaTheme','cstheme'):fonts.attrib.pop(qn('w:'+name),None)
     filename='论文.docx';doc.save(folder/filename);add_footnotes(folder/filename,footnotes)
     preservation=None
     if preserve:
         from .template_merge import graft
         output,preservation=graft(safe_object(template).read_bytes(),(folder/filename).read_bytes());(folder/filename).write_bytes(output)
+    from .frontmatter_merge import prepend
+    output,frontmatter_report=prepend((folder/filename).read_bytes(),frontmatter_originals)
+    if frontmatter_originals:(folder/filename).write_bytes(output)
     markdown='\n'.join(md)
     for rid,num in numbering.items(): markdown=markdown.replace('[cite:'+rid+']','（'+year_labels[rid]+'）' if citation_style=='author_year' else f'[{num}]')
     (folder/'论文.md').write_text(markdown,encoding='utf-8')
     report={'project_title':p['title'],'created_at':db.now(),'findings':findings,'visual_check':'not_run','template_preservation':preservation,'citation_style':citation_style,'footnotes':len(footnotes),'field_update':'请在目标Word软件更新目录、图表目录、交叉引用和页码','format_profile':fmt,'figure_checks':figure_report,'figure_numbering':figure_policy['numbering']}
     report['format_resolution']=format_resolution
+    report['frontmatter']={'policy':frontmatter_policy,'generated_cover':generated_cover and not preserve,**frontmatter_report}
     report['figure_delivery']=figure_delivery_results
     report['effective_component_styles']=component_styles;report['effective_document_policy']=document_policy
     pdf=False;tool=renderer()
@@ -512,7 +561,7 @@ def export_project(pid,options,tid=None,prepared=None):
         available=capabilities()
         if available.get('powershell') and {'Word.Application','KWPS.Application'}.intersection(available.get('registered_com',[])):
             tool='office-com'
-    if options.get('pdf') and (preserve or citation_style=='author_year' or footnotes or document_policy.get('frontmatter_numbering') or document_policy.get('chapter_headers') or any(n.get('attrs',{}).get('omml') for item in snapshots for n in documents.nodes(item['document']))) and not tool:
+    if options.get('pdf') and (frontmatter_originals or preserve or citation_style=='author_year' or footnotes or document_policy.get('frontmatter_numbering') or document_policy.get('chapter_headers') or any(n.get('attrs',{}).get('omml') for item in snapshots for n in documents.nodes(item['document']))) and not tool:
         report['pdf_status']='requires_office_renderer_for_advanced_content'
     elif options.get('pdf') and tool:
         try:
@@ -535,7 +584,8 @@ def export_project(pid,options,tid=None,prepared=None):
             render_pdf(folder/'论文.pdf',p,snapshots,refs,numbering,fmt,artifacts,figure_rows,bibliography_formatter=format_bibliography)
             pdf=True;report['pdf_status']='generated_independent_layout';report['pdf_renderer']='ReportLab；PDF独立排版，不代表Word分页已验收'
         except Exception as exc: report['pdf_status']='renderer_unavailable';report['pdf_error']=str(exc)[:300]
-    report['docx_property_checks']=check_docx(folder/filename,fmt,preservation.get('body_section_index') if preservation else None)
+    body_section_index=(preservation.get('body_section_index',0) if preservation else 0)+frontmatter_report['section_count']
+    report['docx_property_checks']=check_docx(folder/filename,fmt,body_section_index if preservation or frontmatter_originals else None)
     from .academic_standards import check_docx as check_academic_docx
     report['academic_standard_checks']=check_academic_docx(folder/filename,frozen['settings']['academic_standards:'+pid])
     report['snapshot_consistency']='read_transaction'
@@ -548,6 +598,7 @@ def export_project(pid,options,tid=None,prepared=None):
     (folder/'检查报告.json').write_text(db.dumps(report),encoding='utf-8');(folder/'检查报告.md').write_text('# 论文检查报告\n\n视觉检查：未人工验收。\n\n'+'\n'.join(f"- [{f['result']}] {f['message']}" for f in findings['findings']),encoding='utf-8')
     manifest={'project':p,'rule_package':package,'sections':[{'id':x['section']['id'],'revision_id':x['revision']['id']} for x in snapshots],'references':refs,'format':fmt,'template_sha256':template,'created_at':db.now(),'mode':options.get('mode','draft'),'visual_check':'not_run','pdf':pdf,'research_facts':frozen['facts'],'file_versions':frozen['file_versions'],'docx_property_checks':report['docx_property_checks'],'snapshot_at':frozen['created_at']}
     manifest['academic_standards']=frozen['settings']['academic_standards:'+pid]
+    manifest['frontmatter']=report['frontmatter']
     report['bibliography']=prepared['checks']['bibliography']
     (folder/'参考文献格式核对.json').write_text(db.dumps(report['bibliography']),encoding='utf-8')
     (folder/'版本清单.json').write_text(db.dumps(manifest),encoding='utf-8')

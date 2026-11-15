@@ -45,7 +45,7 @@ def make(pid,base_heads=None):
             if table in INDIRECT:
                 foreign,parent=INDIRECT[table];parents=tables[parent];ids=[r.get('id',r.get('rule_id')) for r in parents]
                 tables[table]=db.rows('SELECT * FROM '+table+' WHERE '+foreign+' IN ('+','.join('?' for _ in ids)+')',ids) if ids else []
-        settings={key+pid:db.setting(key+pid) for key in ('format:','template:') if db.setting(key+pid) is not None}
+        settings={key+pid:db.setting(key+pid) for key in ('format:','template:','frontmatter:') if db.setting(key+pid) is not None}
         heads={s['id']:s['current_revision_id'] for s in tables['sections']}
     hashes={r['sha256'] for r in tables['files']}|{r['sha256'] for r in tables['artifacts'] if r['sha256']}
     for page in tables['pages']:
@@ -54,6 +54,9 @@ def make(pid,base_heads=None):
     for profile in tables['project_formats']:
         if profile['template_sha256']:hashes.add(profile['template_sha256'])
     if settings.get('template:'+pid):hashes.add(settings['template:'+pid])
+    for kind in ('cover','declaration'):
+        original=(settings.get('frontmatter:'+pid) or {}).get(kind)
+        if original:hashes.add(original['sha256'])
     blobs={};total=0
     for sha in sorted(hashes):
         path=security.safe_object(sha)
@@ -140,8 +143,15 @@ def validate(packet):
     needed={r['sha256'] for r in tables.get('files',[])}|{r['sha256'] for r in tables.get('artifacts',[]) if r['sha256']}
     for p in tables.get('pages',[]):needed|={x['sha256'] for x in db.loads(p['images'],[]) if x.get('sha256')}
     for k,v in packet.get('settings',{}).items():
-        if k not in ('format:'+pid,'template:'+pid):raise ValueError('同步包不能携带全局设置或凭据')
+        if k not in ('format:'+pid,'template:'+pid,'frontmatter:'+pid):raise ValueError('同步包不能携带全局设置或凭据')
         if k.startswith('template:') and v:needed.add(v)
+        if k.startswith('frontmatter:'):
+            from .paper_frontmatter import resolve,validate_docx
+            for kind in ('cover','declaration'):
+                original=resolve(v).get(kind)
+                if original:
+                    identity=original['sha256'];needed.add(identity)
+                    if identity in raw:validate_docx(raw[identity])
     for profile in tables.get('project_formats',[]):
         if profile.get('template_sha256'):needed.add(profile['template_sha256'])
     if not needed<=set(raw):raise ValueError('同步包缺少原件或派生资源')

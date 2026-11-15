@@ -24,6 +24,91 @@ def classify(findings):
         buckets[key].append(finding)
     return buckets
 
+
+def merge_read_scopes(first,second):
+    """Union actual read observations, retaining separate receipts and gaps."""
+    if not isinstance(first,dict) or not isinstance(second,dict):
+        raise ValueError('阅读范围必须保留原始结构')
+    if not first.get('parse_id') or first.get('parse_id')!=second.get('parse_id'):
+        raise ValueError('原文解析版本不同')
+    allowed={'question_bound_reading_range','disjoint_read_observations'}
+    if first.get('scope') not in allowed or second.get('scope') not in allowed:
+        raise ValueError('不能推断未知类型的阅读覆盖')
+    variable={'scope','passage_ids','reading_ranges'}
+    if {k:v for k,v in first.items() if k not in variable}!={k:v for k,v in second.items() if k not in variable}:
+        raise ValueError('阅读范围的版本元数据不同')
+    for value in (first,second):
+        passages=value.get('passage_ids');ranges=value.get('reading_ranges')
+        if (not isinstance(passages,list) or not passages or
+                any(not isinstance(p,str) or not p for p in passages) or
+                not isinstance(ranges,list) or not ranges):
+            raise ValueError('缺少明确的已读范围')
+        for row in ranges:
+            if (not isinstance(row,dict) or set(row)-{'unit_id','char_start','char_end','reading_id'}
+                    or row.get('unit_id') not in passages
+                    or type(row.get('char_start')) is not int or type(row.get('char_end')) is not int
+                    or not 0<=row['char_start']<row['char_end']
+                    or row.get('reading_id') is not None and
+                       (not isinstance(row['reading_id'],str) or not row['reading_id'])):
+                raise ValueError('已读范围或阅读记录无效')
+    merged=deepcopy(first)
+    merged['passage_ids']=list(dict.fromkeys([*first['passage_ids'],*second['passage_ids']]))
+    merged['reading_ranges']=deepcopy(first['reading_ranges'])
+    for row in second['reading_ranges']:
+        if row not in merged['reading_ranges']:merged['reading_ranges'].append(deepcopy(row))
+    merged['scope']='disjoint_read_observations'
+    return merged
+
+
+def merge_candidate_provenance(previous,manifest):
+    """Reading sessions may differ; immutable content versions may not."""
+    merged=deepcopy(previous)
+    for field in ('knowledge_unit_versions','knowledge_read_scopes','document_reading_versions','fact_revisions','source_read_scopes'):
+        target=merged.setdefault(field,{})
+        for identity,value in manifest.get(field,{}).items():
+            if identity in target and target[identity]!=value:
+                if field!='knowledge_read_scopes':
+                    fail('INPUT_VERSION_CHANGED','全文候选使用了不同版本的依据',409)
+                try:value=merge_read_scopes(target[identity],value)
+                except ValueError as error:
+                    fail('INPUT_VERSION_CHANGED','全文候选的原文阅读范围不兼容：'+str(error),409)
+            target[identity]=deepcopy(value)
+    for field in ('source_ids','file_ids'):
+        merged[field]=list(dict.fromkeys([*merged.get(field,[]),*manifest.get(field,[])]))
+    return merged
+
+
+def review_rule_context(package,section,candidate=None):
+    """Use the same published scope/conditions as the source writing operation."""
+    from .. import rules as rule_service
+    candidate=candidate or {};meta=candidate.get('manifest') or {};spec=meta.get('task_spec') or {}
+    operation=spec.get('operation') or ('translate' if section['kind']=='abstract_en'
+        else 'revise' if meta.get('paper_revision_source') else 'generate')
+    keys=('id','statement','scope','operations','value','modality','conditions','applies_to')
+    return [{key:row[key] for key in keys if key in row}
+            for row in rule_service.applicable(package,section,operation)
+            if row['category']!='format' and row['modality'] in ('mandatory','recommended')]
+
+
+def review_blocks(document):
+    """Read native tables as complete tables, retaining every cell's text."""
+    def inline(node):
+        if node['type']=='text':return node.get('text','')
+        if node['type']=='citation':return '[原生文献引用:'+node.get('attrs',{}).get('citationId','')+']'
+        if node['type']=='crossReference':return '[原生图表引用:'+node.get('attrs',{}).get('targetId','')+']'
+        if not node.get('content'):return documents.plain(node)
+        return ''.join(inline(child) for child in node.get('content',[]))
+    def visit(node):
+        if node['type']=='table':
+            rows=[[documents.plain(cell) for cell in row.get('content',[])] for row in node.get('content',[])]
+            yield node,'原生表格 '+node.get('attrs',{}).get('caption','')+'\n'+db.dumps(rows),'table'
+            return
+        if node['type'] in ('paragraph','heading'):
+            yield node,inline(node),node['type']
+            return
+        for child in node.get('content',[]):yield from visit(child)
+    return list(visit(document))
+
 class RequestPassages(Strict):
     node_ids:list[str]=Field(min_length=1,max_length=12)
     question:str=Field(min_length=1,max_length=2000)
@@ -55,10 +140,11 @@ def review(task,body,candidate_sections=None,on_progress=None):
     candidate = {row['section_id']: row for row in (candidate_sections or [])
                  if isinstance(row, dict) and row.get('section_id')}
     selected=body.get('section_ids') or (list(candidate) if candidate else [s['section_id'] for s in scope['sections']]);versions={};by_node={};chapter_evidence={};chapter_nodes={};all_evidence={};chapter_contracts={};gaps=[];findings=[];summaries=[];chunk_records=[]
-    provenance={};tracked_evidence={};cross_records=[]
+    provenance={};tracked_evidence={};cross_records=[];chapter_rules={}
     for sid in selected:
         s=db.one('SELECT * FROM sections WHERE id=? AND project_id=?',(sid,pid))
         if not s:fail('NOT_FOUND','章节不属于本项目',404)
+        chapter_rules[sid]=review_rule_context(package,s,candidate.get(sid))
         from .contracts import require_remote_content
         contract_id=head['contracts'].get(sid);contract=db.loads(owned('contract',contract_id,pid)['content_json'],{}) if contract_id else {}
         require_remote_content(pid,contract);chapter_contracts[sid]={'version_id':contract_id,'content':contract}
@@ -77,13 +163,7 @@ def review(task,body,candidate_sections=None,on_progress=None):
             originals,restored=restore(pid,manifest)
             chapter_evidence[sid]=originals
             tracked_evidence.update({e['id']:e for e in restored['project_evidence']})
-            for field in ('knowledge_unit_versions','knowledge_read_scopes','document_reading_versions','fact_revisions','source_read_scopes'):
-                target=provenance.setdefault(field,{})
-                for identity,value in manifest.get(field,{}).items():
-                    if identity in target and target[identity]!=value:fail('INPUT_VERSION_CHANGED','全文候选使用了不同版本的依据',409)
-                    target[identity]=deepcopy(value)
-            for field in ('source_ids','file_ids'):
-                provenance[field]=list(dict.fromkeys([*provenance.get(field,[]),*manifest.get(field,[])]))
+            provenance=merge_candidate_provenance(provenance,manifest)
         else:
             r=documents.current(s)
             if not r:gaps.append({'section_id':sid,'reason':'no_text'});continue
@@ -91,10 +171,9 @@ def review(task,body,candidate_sections=None,on_progress=None):
             revision_permissions(pid,r['id'])
             ids={d['upstream_id'] for d in db.rows("SELECT upstream_id FROM object_dependencies WHERE project_id=? AND downstream_type='revision' AND downstream_id=? AND upstream_type='evidence'",(pid,r['id']))}
         versions[sid]=rid;chapter_nodes[sid]=[]
-        for node in sentences.paragraphs(document):
-            text=sentences.paragraph_text(node)
+        for node,text,unit_type in review_blocks(document):
             if not text.strip():continue
-            nid=node['attrs']['nodeId'];passage={'node_id':nid,'section_id':sid,'section_title':s['title'],'revision_id':rid,'text':text};by_node[nid]=passage;chapter_nodes[sid].append(passage)
+            nid=node['attrs']['nodeId'];passage={'node_id':nid,'section_id':sid,'section_title':s['title'],'revision_id':rid,'text':text,'unit_type':unit_type};by_node[nid]=passage;chapter_nodes[sid].append(passage)
         if sid not in candidate:
             chapter_evidence[sid]=[evidence.get(pid,eid,True) for eid in ids if eid]
             tracked_evidence.update({e['id']:e for e in chapter_evidence[sid]})
@@ -102,7 +181,9 @@ def review(task,body,candidate_sections=None,on_progress=None):
     core=db.loads(owned('core',head['core_version_id'],pid)['content_json'],{}) if head['core_version_id'] else {}
     from .contracts import require_remote_content
     require_remote_content(pid,core)
-    base={'thesis_core':core,'rules':[{key:r[key] for key in ('id','statement','scope','operations','value') if key in r} for r in rules]}
+    base={'thesis_core':core,'outline':[{'section_id':row['section_id'],'title':row['title']} for row in scope['sections']],
+        'document_scope':'outline是本论文真实目录；证据文献内的目录属于他人文献。table是完整表块，内联原生引用标记由导出排版，不是正文残缺。',
+        'rules':[{key:r[key] for key in ('id','statement','scope','operations','value','modality','conditions') if key in r} for r in rules]}
     # Candidate sections are not yet saved revisions, so their pseudo ids must
     # not enter `related_revisions` — `check_manifest` compares those against
     # the live sections and would reject an un-adopted candidate.  The report
@@ -130,7 +211,7 @@ def review(task,body,candidate_sections=None,on_progress=None):
                 'reviewed_sections':versions,'coverage_report':scope,'chunks':chunk_records,
                 'cross_passage_checks':cross_records,'unresolved_scopes':deepcopy(gaps),
                 'navigation_summaries_are_evidence':False,'paper_hash':body.get('paper_hash'),
-                'coherence_coverage':{'complete':bool(complete and by_node and not gaps),'paragraphs_read':len({n for r in chunk_records for n in r['node_ids']}),'paragraphs_total':len(by_node)},
+                'coherence_coverage':{'complete':bool(complete and by_node and not gaps),'paragraphs_read':len({n for r in chunk_records for n in r['node_ids']}),'paragraphs_total':len(by_node),'review_units':'body_blocks_including_complete_native_tables'},
                 'evidence_coverage':{'originals_provided':len(all_evidence),'versions_and_permissions_checked':True,
                     'full_review_certifies_all_claims':False,'claim_checks':{sid:{
                         'coverage_complete':bool((row.get('writing_quality') or {}).get('semantic',{}).get('coverage_complete')),
@@ -150,7 +231,7 @@ def review(task,body,candidate_sections=None,on_progress=None):
         if result.get('run_id'):review_run_ids.append(result['run_id'])
         return parsed
     def chunk(sid,passages):
-        return {**base,'scope':'连续原文单元；不能从摘要推断事实；按规则scope和operations核对对应范围','contract':chapter_contracts[sid],'passages':passages,'evidence':model_evidence(chapter_evidence[sid])}
+        return {**base,'rules':chapter_rules[sid],'scope':'连续原文单元；不能从摘要推断事实；仅按本章实际适用的规则及其局部对象/强弱核对，不扩大范围','contract':chapter_contracts[sid],'passages':passages,'evidence':model_evidence(chapter_evidence[sid])}
     def review_chunk(sid,passages):
         scope_id=digest([versions[sid],[x['node_id'] for x in passages]]);parsed=Verification.model_validate(call(prompts.COHERENCE,chunk(sid,passages),'paper_chunk',{'scope_id':scope_id})).model_dump()
         node_ids={x['node_id'] for x in passages}

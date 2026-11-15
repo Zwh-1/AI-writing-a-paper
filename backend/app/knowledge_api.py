@@ -354,9 +354,9 @@ def transfer_download_api(pid:str,identity:str):
     return FileResponse(path,filename='complete-knowledge-'+identity[:8]+'.zip')
 
 @router.post('/transfers/preview')
-async def transfer_preview_api(pid:str,file:UploadFile=File(...)):
+def transfer_preview_api(pid:str,file:UploadFile=File(...)):
     from .knowledge_transfer import preview,MAX_ZIP
-    security.require_project(pid);raw=await file.read(MAX_ZIP+1);result=preview(raw);blob=security.put_blob(raw)
+    security.require_project(pid);raw=file.file.read(MAX_ZIP+1);result=preview(raw);blob=security.put_blob(raw)
     db.set_setting('knowledge_transfer_preview:'+pid+':'+blob,{'sha256':result['sha256'],'created_at':db.now()})
     return {**result,'package_blob':blob}
 

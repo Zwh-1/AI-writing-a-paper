@@ -11,7 +11,7 @@ GRAPH = 'chapter.graph.v4'
 QUALITY = 'evidence.obligations.v1'
 WRITING_KINDS=frozenset({'write','write_paper','agent_step'})
 DEFAULTS = {'new_task_engine': 'langgraph_v1', 'new_task_quality': QUALITY,
-            'max_parallel_checks': 1, 'telemetry_enabled': True}
+            'max_parallel_checks': 3, 'telemetry_enabled': True}
 _INHERITED=ContextVar('ai_protocol_inheritance',default=None)
 
 

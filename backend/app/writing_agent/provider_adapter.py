@@ -6,9 +6,71 @@ from .common import digest,fail
 ALIAS_NOTE=' 本次E/B/P/S/I/C/R编号仅为给定证据、书目、段落、句子、问题、章节、正文版本的局部标识，请原样使用给定编号；不得猜测原始ID，也不要将内部编号写入正文。'
 JSON_REPAIR_NOTE=' 若request_parameters指定结构修复，仅根据同一批原始材料返回本阶段合法JSON，严格闭合键名、字符串和数组，不输出说明或Markdown；修复次数与上次错误只是诊断数据，不得改变事实与任务。'
 
+def _can_stream_text(user,cfg,images):
+    if not cfg.get('streaming') or cfg['protocol']!='openai' or images:return False
+    try:frame=json.loads(user)
+    except (TypeError,ValueError):return False
+    if not isinstance(frame,dict) or frame.get('tools') or 'items' in frame:return False
+    messages=frame.get('messages')
+    return (isinstance(messages,list) and bool(messages) and all(isinstance(row,dict)
+        and row.get('role')!='tool' and not row.get('tool_calls') for row in messages))
+
+
+def _text_stream_transport(system,user,cfg):
+    from .. import provider_stream,request_execution,security
+    lines=[];observed={};response=None
+    def received(value):
+        nonlocal response
+        response=value
+        observed.update(http_status=value.status_code,content_type=value.headers.get('content-type','')[:200],
+            provider_request_id=value.headers.get('x-request-id'),received_at=db.now())
+    def delta(text):
+        execution=request_execution._SCOPE.get()
+        if execution is None:return
+        rid=execution['run_id']
+        with db.transaction() as connection:
+            seq=connection.execute('SELECT COALESCE(MAX(seq),0)+1 FROM stream_chunks WHERE run_id=?',(rid,)).fetchone()[0]
+            connection.execute('INSERT INTO stream_chunks VALUES(?,?,?,?,?)',(rid,seq,text,'upstream_delta',db.now()))
+    def envelope(result):
+        text=result['text'];model=(result.get('response_evidence') or {}).get('reported_model')
+        for line in lines:
+            if not line.startswith('data:'):continue
+            try:value=json.loads(line[5:].strip())
+            except (TypeError,ValueError):continue
+            if isinstance(value,dict) and value.get('model'):model=value['model']
+        result={**result,'response_evidence':{**observed,**result.get('response_evidence',{}),'reported_model':model}}
+        result['text']=db.dumps({'agent_transport':True,'text':text,'tool_calls':[],
+            'message':{'role':'assistant','content':text},'items':[],
+            'finish':(result.get('stream_outcome') or {}).get('terminal_status'), 'reported_model':model})
+        return result
+    try:
+        result=provider_stream._generate(system,user,cfg,delta,on_response=received,on_line=lines.append)
+    except Exception as error:
+        if response is not None:
+            evidence={**observed,**getattr(error,'response_evidence',{})}
+            if lines:
+                evidence['sse_lines_blob']=security.put_blob(db.dumps(lines).encode('utf-8'))
+                evidence['stream_record_format']='decoded_sse_lines_v1'
+            try:raw=response.content
+            except httpx.ResponseNotRead:raw=None
+            if raw is not None:
+                evidence.update(raw_response_blob=security.put_blob(raw),response_bytes=len(raw),
+                    response_sha256=hashlib.sha256(raw).hexdigest())
+            error.response_evidence=evidence
+        if isinstance(error,provider.ProviderError) and error.response_result is not None:
+            error.response_result=envelope(error.response_result)
+        raise
+    return envelope(result)
+
+
 def transport(system,user,cfg,images=None):
     from ..official_api_policy import assert_allowed
     assert_allowed(cfg)
+    if _can_stream_text(user,cfg,images):
+        return _text_stream_transport(system,user,{**cfg,'agent_text_streaming':True})
+    # Native tools and Responses history keep their complete non-streaming
+    # envelope; the text SSE reader does not decode tool-call deltas.
+    cfg={**cfg,'streaming':False}
     from ..provider_request import prepare,prepared_scope
     prepared=prepare(system,user,{**cfg,'agent_transport':True},images,key=(provider._REQUEST.get() or {}).get('key'))
     protocol=cfg['protocol'];path=prepared.path;body=prepared.body
@@ -21,7 +83,14 @@ def transport(system,user,cfg,images=None):
         except httpx.RequestError as e:raise provider.ProviderError('模型请求已发出，远端状态未知：'+type(e).__name__,unknown=True) from e
     provider.response_error(r)
     try:data=r.json()
-    except ValueError as e:raise provider.ProviderError('远端没有返回JSON，执行结果未知',unknown=True) from e
+    except ValueError as e:
+        from .. import security
+        failure=provider.ProviderError('远端没有返回JSON，执行结果未知',unknown=True)
+        failure.response_evidence={**provider.response_evidence(r,{}),
+            'raw_response_blob':security.put_blob(r.content),
+            'content_type':r.headers.get('content-type','')[:200],
+            'response_bytes':len(r.content)}
+        raise failure from e
     if protocol=='responses':
         items=data.get('output',[]);text=''.join(p.get('text','') for x in items for p in x.get('content',[]) if p.get('type')=='output_text');calls=[{'id':x.get('call_id'),'name':x.get('name'),'arguments':x.get('arguments','{}')} for x in items if x.get('type')=='function_call'];finish=data.get('status');usage=data.get('usage',{});message=None
     else:
@@ -104,6 +173,7 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
         manifest={**manifest,**layout}
     frame={'messages':messages or [{'role':'user','content':db.dumps(model_payload)}],'tools':tools or []}
     if items is not None:frame['items']=items
+    cfg['agent_text_streaming']=_can_stream_text(db.dumps(frame),cfg,None)
     encoded=system+'\n'+db.dumps(frame)
     for secret_profile in ('','gpt-fallback','material-summary'):
         from .. import security
@@ -118,6 +188,11 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
         from .context import save_wire_context
         save_wire_context(manifest['writing_step_id'],frame,manifest,system,cfg)
     cached=db.rows('SELECT * FROM generation_runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC',(task['id'],))
+    from ..ai_runtime.receipts import acknowledged_run_ids
+    acknowledged=acknowledged_run_ids(task)
+    # Consent permits a new attempt, not reuse of the unknown output or fee
+    # settlement. Pending, sent and completed-invalid responses stay fenced.
+    cached=[old for old in cached if not(old['status']=='outcome_unknown' and old['id'] in acknowledged)]
     for old in cached:
         meta=db.loads(old['manifest'],{})
         same_stage=(meta.get('agent_stage_key')==manifest.get('agent_stage_key')

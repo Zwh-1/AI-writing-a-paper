@@ -16,7 +16,42 @@ def plain(doc):
     if doc.get('type')=='hardBreak':return '\n'
     if doc.get('type') in ('formula','inlineFormula'):return doc.get('attrs',{}).get('latex') or doc.get('attrs',{}).get('expression','')
     return ('\n' if doc.get('type') in ('doc','table','tableRow','tableCell','tableHeader','blockquote','bulletList','orderedList') else '').join(plain(c) for c in doc.get('content',[]))
+def _validate_structure(doc,depth=0,path='document'):
+    def invalid(field,message):
+        raise HTTPException(422,{'code':'INVALID_DOCUMENT','path':field,'message':message})
+    if depth>30:invalid(path,'正文嵌套过深')
+    if not isinstance(doc,dict):invalid(path,'正文节点须为对象')
+    kind=doc.get('type')
+    allowed={'doc','paragraph','heading','text','citation','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
+    if not isinstance(kind,str) or kind not in allowed:invalid(path+'.type','正文节点类型无效')
+    if depth==0 and kind!='doc':invalid(path+'.type','正文根节点须为doc')
+    attrs=doc.get('attrs',{})
+    if not isinstance(attrs,dict):invalid(path+'.attrs','节点属性须为对象')
+    if kind=='text' and not isinstance(doc.get('text'),str):invalid(path+'.text','文本须为字符串')
+    marks=doc.get('marks',[])
+    if not isinstance(marks,list):invalid(path+'.marks','文本标记须为数组')
+    for i,mark in enumerate(marks):
+        if not isinstance(mark,dict) or not isinstance(mark.get('type'),str):invalid(f'{path}.marks[{i}]','文本标记须含字符串类型')
+        if 'attrs' in mark and not isinstance(mark['attrs'],dict):invalid(f'{path}.marks[{i}].attrs','标记属性须为对象')
+    for key in ('nodeId','citationId','artifactId','assetVersionId','svgSha256','caption','expression','targetId','targetSectionId','omml','noteText','latex','tableStyle','note','diagramType','figurePurpose','explanationNodeId','describesFigureId','bodyAlignment'):
+        value=attrs.get(key)
+        if value is not None and not isinstance(value,str):invalid(path+'.attrs.'+key,'属性须为字符串或null')
+    for key,lower,upper in (('level',1,6),('start',1,1000000),('colspan',1,1000),('rowspan',1,1000)):
+        value=attrs.get(key)
+        if value is not None and (type(value) is not int or not lower<=value<=upper):invalid(path+'.attrs.'+key,f'须为{lower}至{upper}之间的整数')
+    widths=attrs.get('colwidth')
+    if widths is not None and (not isinstance(widths,list) or len(widths)>1000 or any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in widths)):
+        invalid(path+'.attrs.colwidth','单元格列宽须为非负有限数值数组或null')
+    content=doc.get('content',[])
+    if not isinstance(content,list):invalid(path+'.content','子节点须为数组')
+    for i,child in enumerate(content):
+        child_path=f'{path}.content[{i}]'
+        _validate_structure(child,depth+1,child_path)
+        if kind=='table' and child['type']!='tableRow':invalid(child_path+'.type','表格须包含表格行')
+        if kind=='tableRow' and child['type'] not in ('tableCell','tableHeader'):invalid(child_path+'.type','表格行须包含单元格')
+
 def normalize(doc,depth=0):
+    if depth==0:_validate_structure(doc)
     allowed={'doc','paragraph','heading','text','citation','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
     if depth>30 or doc.get('type') not in allowed: raise HTTPException(422,'正文结构不支持或嵌套过深')
     result={'type':doc['type']}
@@ -29,7 +64,7 @@ def normalize(doc,depth=0):
         # Tiptap extensions serialize absent optional attributes as null.
         # Preserve actual values, but do not mistake an unset UI default for an
         # invalid caption, identifier or table style.
-        for key in ('nodeId','citationId','artifactId','assetVersionId','svgSha256','caption','expression','targetId','targetSectionId','omml','noteText','latex','tableStyle','note','diagramType','figurePurpose','explanationNodeId','describesFigureId','columnWidths','fontSize','bodyAlignment'):
+        for key in ('nodeId','citationId','artifactId','assetVersionId','svgSha256','caption','expression','targetId','targetSectionId','omml','noteText','latex','tableStyle','note','diagramType','figurePurpose','explanationNodeId','describesFigureId','columnWidths','fontSize','bodyAlignment','level','start','colspan','rowspan','colwidth'):
             if attrs.get(key,'') is None:attrs.pop(key,None)
         if doc['type']=='table':
             if doc.get('attrs',{}).get('pageBreakRows') is not None:

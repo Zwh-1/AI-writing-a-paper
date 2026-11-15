@@ -13,7 +13,7 @@ def requires_original_comparison(source):
     loc = db.loads(source.get('locator'), {})
     if source.get('method') == 'assistant_visual_excerpt':
         return False
-    if source.get('method') == 'windows_ocr':
+    if source.get('method') in ('windows_ocr', 'advanced_layout'):
         return True
     if source.get('method') == 'visual_transcription':
         return loc.get('transcription_scope') not in ('complete_image_text', 'selected_complete_passages')
@@ -98,6 +98,8 @@ def model_context(rule, source):
     if result['raw_observations'] and requires_original_comparison(source):
         text = '\n\n'.join(o['text'] for o in result['raw_observations'])
     context = '\n\n'.join(p['text'] + ('\n[原页备注]\n' + p['notes'] if p.get('notes') else '') for p in result['native_context'])
+    if source.get('method') == 'advanced_layout':
+        context += '\n\n[采用的高级解析，尚需核对原件]\n' + source['text']
     if result['raw_observations'] and text == source['text']:
         context += '\n\n[完整保存OCR，尚未核对]\n' + '\n\n'.join(o['text'] for o in result['raw_observations'])
     if result['verified_passages']:

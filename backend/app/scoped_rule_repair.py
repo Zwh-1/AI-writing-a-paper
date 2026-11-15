@@ -44,9 +44,12 @@ def evidence(source):
         if not exact_quote(text, source['text']):
             raise ValueError('保存的原生来源不等于原件文字')
         return {'method': 'assistant_native_original_review', 'origin': origin, 'original_text': text}
-    if origin == 'pdfium_text_order':
+    if origin in ('pdfium_text_order','pdf_geometry_order'):
         path=security.safe_object(original['sha256']);stat=path.stat()
-        text=original_page(str(path),original['sha256'],original['extension'],source['page_number'],stat.st_mtime_ns,stat.st_size)
+        if origin=='pdf_geometry_order':
+            from .pdf_extraction import extract_pdf
+            text=next(page['text'] for page in extract_pdf(path.read_bytes()) if page['number']==source['page_number'])
+        else:text=original_page(str(path),original['sha256'],original['extension'],source['page_number'],stat.st_mtime_ns,stat.st_size)
         if not exact_quote(text,source['text']):raise ValueError('原生PDF来源不能在原件逐字定位')
         return {'method':'assistant_native_pdf_field_review','origin':origin,'original_text':text}
     if source.get('method') == 'assistant_visual_excerpt' and loc.get('verification_method') == 'assistant_visual_original_comparison':

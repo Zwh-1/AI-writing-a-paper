@@ -159,7 +159,7 @@ def selected_files(profile='full', root=None):
     if profile in ('browser', 'models','graphrag'):
         yield from (_browser_files(root) if profile == 'browser' else _model_files(root) if profile=='models' else _walk(root/'.runtime/graphrag-deps'))
         return
-    for name in ('backend', 'services/deepagents_worker', '.runtime/deepagents-deps', 'frontend/dist', 'prompts', 'skills', '.runtime/python', '.runtime/python-deps',
+    for name in ('backend', 'services/deepagents_worker', '.runtime/deepagents-deps', 'frontend/dist', 'prompts', 'skills', 'skill-templates', '.runtime/python', '.runtime/python-deps',
                  '.runtime/advanced-deps', '.runtime/browser', '.runtime/writing-agent/typescript'):
         overridden = _overridden_base_entries(root) if name == '.runtime/python-deps' else set()
         for path in _walk(root / name, allow_modules=name == '.runtime/browser',
@@ -185,7 +185,8 @@ def selected_files(profile='full', root=None):
             yield path
     for name in ('runner.py', '启动论文工作台.ps1', '停止论文工作台.ps1', '安装便携组件.ps1',
                  'scripts/yantai-data.mjs','scripts/yantai_data_offline.py','scripts/yantai_query_projection.py','deployment/execution.Dockerfile',
-                 '准备截图浏览器.ps1', '准备隔离执行环境.ps1', 'frontend/package.json',
+                 '准备截图浏览器.ps1', '准备隔离执行环境.ps1', '准备Surya解析.ps1', '启动Surya解析.ps1', '停止Surya解析.ps1',
+                 'services/surya_runtime.py', 'services/surya_service.py', 'services/pdf_layout.py', 'deployment/requirements.surya.txt', 'frontend/package.json',
                  'requirements.lock.txt', 'requirements-advanced.lock.txt','requirements-graphrag.lock.txt',
                  'requirements-ai.lock.txt','deployment/requirements-deepagents.lock.txt','deployment/requirements.deepagents.in','.runtime/deepagents-manifest.json','scripts/install_deepagents.py','scripts/audit_ai_runtime.py','docs/AI系统优化实施与验收_2026-11-07.md',
                  *SCRIPTS, *GUIDES, *RUNTIME_ASSETS):

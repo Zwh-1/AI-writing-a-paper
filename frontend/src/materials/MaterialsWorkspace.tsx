@@ -37,6 +37,7 @@ import {
   SourceWorkspaceData,
 } from "../workspace/SourceWorkspace";
 import MaterialUsagesDialog from "../references/MaterialUsagesDialog";
+import AdvancedParsing from './AdvancedParsing';
 
 type Props = {
   pid: string;
@@ -259,6 +260,7 @@ function Workspace({
               act={act}
               onRefresh={refresh}
             />
+            <AdvancedParsing pid={pid} tick={tick} onAdopted={refresh} />
           </section>
         )}
         {c.view === "advanced" && (

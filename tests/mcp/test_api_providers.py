@@ -1,5 +1,6 @@
 """Actual loopback HTTP; no vendor, subscription or paid account is contacted."""
 import base64
+import io
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -46,6 +47,30 @@ def configure(pid, identity, cfg):
 
 def arguments(identity):
     return {'questions': ['API plan']} if identity == 'M20' else {'image_brief_ref': {'prompt': 'A test diagram'}, 'provider': 'synthetic-images'}
+
+
+def test_provider_catalog_keeps_business_identity_after_save_and_reload(client):
+    pid = project(client)
+    root = f'/api/v1/projects/{pid}/integrations/mcp'
+    initial = client.get(root + '/providers').json()
+    assert next(row for row in initial if row['id'] == 'M01')['revision'] == 0
+    first = client.put(root + '/providers/M01', json={
+        'mode': 'free', 'config': {'approved_roots': {'资料': 'D:/synthetic'}}, 'expected_revision': 0,
+    })
+    assert first.status_code == 200
+    listed = client.get(root + '/providers').json()
+    assert {row['id'] for row in listed} == set(adapters.CONTRACTS)
+    selected = next(row for row in listed if row['id'] == 'M01')
+    assert selected['profile_id'] == first.json()['id']
+    assert selected['config'] == {'approved_roots': {'资料': 'D:/synthetic'}}
+    second = client.put(root + '/providers/M01', json={
+        'mode': 'free', 'config': {'approved_roots': {'资料': 'D:/updated'}}, 'expected_revision': selected['revision'],
+    })
+    assert second.status_code == 200
+    selected = next(row for row in client.get(root + '/providers').json() if row['id'] == 'M01')
+    assert selected['revision'] == 2
+    assert selected['profile_id'] == first.json()['id']
+    assert selected['config']['approved_roots']['资料'] == 'D:/updated'
 
 
 def test_free_json_api_maps_real_response_and_archives_upstream_with_once_only_replay(client):
@@ -107,7 +132,10 @@ def test_images_and_review_api_return_actual_attachments_and_findings(client, id
     with api_peer() as (origin, state):
         cfg = config(origin); cfg.pop('response_template')
         if identity == 'M30':
-            state['response'] = {'files': [{'name': 'diagram.svg', 'mime_type': 'image/svg+xml', 'content_base64': base64.b64encode(b'<svg xmlns="http://www.w3.org/2000/svg"/>').decode()}], 'request': {'prompt': 'test'}, 'model': 'synthetic-image-api', 'alignment': {'requires_review': True}}
+            from PIL import Image
+            image = io.BytesIO()
+            Image.new('RGB', (128, 128), 'white').save(image, 'PNG')
+            state['response'] = {'files': [{'name': 'diagram.png', 'mime_type': 'image/png', 'content_base64': base64.b64encode(image.getvalue()).decode()}], 'request': {'prompt': 'test'}, 'model': 'synthetic-image-api', 'alignment': {'requires_review': True}}
             args = arguments(identity)
         else:
             state['response'] = {'files': [], 'findings': [{'location': 'paragraph-1', 'kind': 'citation_review'}], 'service': 'synthetic-review-api', 'scope': {'paragraphs': 1}, 'checked_at': db.now()}

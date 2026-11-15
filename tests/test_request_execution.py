@@ -4,6 +4,7 @@ import httpx
 import pytest
 from test_workbench import client,project
 from test_deepseek_pool import pool_endpoint,configure_pool,ok
+from task_test_helpers import claimed_task
 from app import db,provider,security,tasks,request_receipts,task_transitions as transitions
 
 
@@ -31,7 +32,7 @@ def test_actual_pool_attempts_and_events_preserve_requested_and_actual_identity(
     pid,_=configured(client)
     sent=wire(monkeypatch,lambda r:httpx.Response(429,json={'error':'limit'}) if r.url.host=='a.example' else ok())
     task=tasks.enqueue(pid,'provider_probe',{})
-    result=tasks.model_call(task,'fixed system','fixed evidence',{'file_ids':[]})
+    with claimed_task(task) as owned:result=tasks.model_call(owned,'fixed system','fixed evidence',{'file_ids':[]})
     assert [r.url.host for r in sent]==['a.example','b.example']
     intent=db.one('SELECT * FROM request_intents WHERE generation_run_id=?',(result['run_id'],))
     attempts=db.rows('SELECT * FROM provider_attempts WHERE intent_id=? ORDER BY ordinal',(intent['id'],))
@@ -55,7 +56,8 @@ def test_pool_rechecks_actual_backup_before_any_second_http(client,monkeypatch,c
     db.set_setting('deepseek_pool',cfg)
     sent=wire(monkeypatch,lambda r:httpx.Response(429,json={'error':'limit'}))
     task=tasks.enqueue(pid,'provider_probe',{})
-    with pytest.raises(ValueError):tasks.model_call(task,'full evidence system','x'*300,{'file_ids':[]})
+    with claimed_task(task) as owned:
+        with pytest.raises(ValueError):tasks.model_call(owned,'full evidence system','x'*300,{'file_ids':[]})
     assert [r.url.host for r in sent]==['a.example']
     assert db.one('SELECT status FROM generation_runs')['status']=='failed_before_send'
     states=[r['state']for r in db.rows('SELECT state FROM provider_attempts ORDER BY ordinal')]
@@ -67,7 +69,8 @@ def test_remote_unknown_attempt_and_reservation_survive_without_another_send(cli
     def error(request):raise httpx.ReadTimeout('response unknown',request=request)
     sent=wire(monkeypatch,error)
     task=tasks.enqueue(pid,'provider_probe',{})
-    with pytest.raises(provider.ProviderError) as captured:tasks.model_call(task,'system','original',{})
+    with claimed_task(task) as owned:
+        with pytest.raises(provider.ProviderError) as captured:tasks.model_call(owned,'system','original',{})
     assert captured.value.unknown and len(sent)==1
     assert db.one('SELECT state FROM request_intents')['state']=='outcome_unknown'
     assert db.one('SELECT state FROM provider_attempts')['state']=='outcome_unknown'
@@ -123,7 +126,8 @@ def test_known_nonretryable_rejection_is_not_mislabeled_unknown_attempt(client,m
     db.set_setting('provider',{**provider.DEFAULT,'base_url':'https://known-rejection.example','model':'deepseek-test','max_attempts':1})
     seen=wire(monkeypatch,lambda r:httpx.Response(status,json={'error':'invalid request shape'}))
     task=tasks.enqueue(pid,'provider_probe',{})
-    with pytest.raises(provider.ProviderError):tasks.model_call(task,'original system','original input',{})
+    with claimed_task(task) as owned:
+        with pytest.raises(provider.ProviderError):tasks.model_call(owned,'original system','original input',{})
     assert len(seen)==1
     assert db.one('SELECT status FROM generation_runs')['status']=='rejected'
     assert db.one('SELECT state FROM provider_attempts')['state']=='known_rejected'
@@ -136,7 +140,8 @@ def test_unknown_error_has_priority_even_when_transport_hooks_are_unavailable(cl
     def lost(request):raise httpx.ReadTimeout('execution may have happened',request=request)
     mock(monkeypatch,lost)
     task=tasks.enqueue(pid,'provider_probe',{})
-    with pytest.raises(provider.ProviderError) as captured:tasks.model_call(task,'same system','same input',{})
+    with claimed_task(task) as owned:
+        with pytest.raises(provider.ProviderError) as captured:tasks.model_call(owned,'same system','same input',{})
     assert captured.value.unknown
     assert db.one('SELECT state FROM provider_attempts')['state']=='outcome_unknown'
     assert db.one('SELECT state FROM request_intents')['state']=='outcome_unknown'
@@ -175,7 +180,8 @@ def test_actual_pool_hook_covers_stream_and_both_protocols(client,monkeypatch,st
         return httpx.Response(200,json={'id':'actual-chat','choices':[{'message':{'content':'{"ok":true}'},'finish_reason':'stop'}],'usage':usage})
     sent=wire(monkeypatch,handle)
     task=tasks.enqueue(pid,'provider_probe',{})
-    result=tasks.model_call(task,'Complete fixed system.','Complete fixed evidence.',{'file_ids':[]})
+    with claimed_task(task) as owned:
+        result=tasks.model_call(owned,'Complete fixed system.','Complete fixed evidence.',{'file_ids':[]})
     assert result['text']=='{"ok":true}'
     assert [request.url.host for request in sent]==['first-attempt.example','second-attempt.example']
     intent=db.one('SELECT * FROM request_intents WHERE generation_run_id=?',(result['run_id'],))

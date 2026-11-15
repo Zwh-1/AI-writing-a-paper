@@ -26,9 +26,8 @@ def invoke(task, system, user, manifest, images, execute):
     def invoke_assigned(assigned):
         if config['engine'] == 'legacy':
             return execute(task, system, user, assigned, images)
-        from langsmith import tracing_context
-        # Environment variables must not silently upload private papers or code.
-        with tracing_context(enabled=False):
+        from .langsmith_tracing import trace_context
+        with trace_context():
             return _runnable().invoke({'execute': execute, 'arguments': {'task': task, 'system': system, 'user': user,
                                 'manifest': assigned, 'images': images}},
                                config={'max_concurrency': 1, 'callbacks': []})

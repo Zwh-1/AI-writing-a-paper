@@ -78,7 +78,7 @@ def input_stamp(original):
     cache=_INPUT_CACHE.get();key=(original['id'],original['sha256'])
     if cache is not None and key in cache:return cache[key]
     from .document_observations import VERSION
-    sources=db.rows("SELECT id,text,method,locator FROM sources WHERE file_id=? AND method!='document_rule_context' ORDER BY id", (original['id'],))
+    sources=db.rows("SELECT id,text,method,locator FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id", (original['id'],))
     mapping=db.setting('document_observation_supersessions',{})
     source_ids={s['id'] for s in sources}
     related={key:value for key,value in mapping.items() if key in source_ids}
@@ -204,9 +204,16 @@ def activate_parse(pid, identity):
         return {'parse_id': identity, 'unchanged': True}
     db.execute('INSERT INTO knowledge_heads VALUES(?,?) ON CONFLICT(file_id) DO UPDATE SET parse_id=excluded.parse_id', (parse['file_id'], identity))
     if prior:
-        changed(pid, [r['id'] for r in db.rows('SELECT id FROM knowledge_units WHERE parse_id=?', (prior['parse_id'],))], '文献解析或分段版本已切换，需复查引用范围')
+        note='文献解析或分段版本已切换，需复查引用范围'
+        prior_ids=[r['id'] for r in db.rows('SELECT id FROM knowledge_units WHERE parse_id=?', (prior['parse_id'],))]
         from .knowledge_lineage import changed as invalidate
-        invalidate(pid,'file',parse['file_id'],'当前解析版本已切换，相关派生内容需复查')
+        invalidate(pid,'file',parse['file_id'],note,related=[('unit',uid) for uid in prior_ids])
+        db.execute("UPDATE citations SET support='unknown' WHERE id IN (SELECT l.citation_id FROM citation_knowledge_links l JOIN knowledge_units u ON u.id=l.unit_id WHERE u.parse_id=?)",(prior['parse_id'],))
+        db.execute("UPDATE evidence_items SET validity='stale' WHERE project_id=? AND origin_type='knowledge_unit' AND origin_id IN (SELECT id FROM knowledge_units WHERE parse_id=?) AND validity='current'",(pid,prior['parse_id']))
+        # File propagation already includes every unit and reading for this
+        # file. Decode saved writing manifests once for this version change.
+        from .writing_agent.impact import changed as propagate
+        propagate(pid,'file',parse['file_id'],note)
     db.audit(pid, 'knowledge_parse_activated', {'parse_id': identity, 'previous': prior})
     return {'parse_id': identity, 'previous': prior}
 

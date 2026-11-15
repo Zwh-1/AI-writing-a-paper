@@ -3,7 +3,7 @@ import hashlib,json,os,runpy,sqlite3,sys,zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];runpy.run_path(str(ROOT/'runner.py'),run_name='runtime_setup')
 from app import db,security,config,knowledge_lineage as lineage,knowledge_units as units
-from app.knowledge_transfer import decode,SETTING_PREFIXES
+from app.knowledge_transfer import decode,SETTING_PREFIXES,import_map_contents,rebuild_map_index
 
 def remap(value,mapping):
     if not mapping:return value
@@ -120,6 +120,7 @@ def main():
         blobmap={}
         if mode=='fork':
             original_blobs={r['sha256'] for r in tables.get('files',[])}|{r['sha256'] for r in tables.get('artifacts',[]) if r.get('sha256')}
+            original_blobs.update(r['blob_sha256'] for r in tables.get('repository_snapshot_files',[]))
             original_blobs.update(r['raw_blob'] for r in tables.get('mcp_results',[]))
             original_blobs.update(r['raw_blob'] for r in tables.get('mcp_call_attempts',[]) if r.get('raw_blob'))
             for entry in manifest['files']:
@@ -138,9 +139,12 @@ def main():
             if old_pid in key:settings[key.replace(old_pid,pid)]=settings.pop(key)
         with db.transaction() as c:
             c.execute('PRAGMA defer_foreign_keys=ON')
+            content_mapping=import_map_contents(c,tables.get('project_map_contents',[]))
             for table,rows in tables.items():
+                if table=='project_map_contents':continue
                 for original in rows:
                     row=remap(original,combined)
+                    if table=='project_map_files':row['content_id']=content_mapping[original['content_id']]
                     if table in ('sources','pages','knowledge_units','knowledge_observations','wiki_blocks'):
                         for field in ('text','normalized','notes'):
                             if field in original:row[field]=original[field]
@@ -175,6 +179,7 @@ def main():
                         else:row['state']='stale';row['path']=str(resource)
                     columns=list(row);verb='INSERT OR REPLACE' if table=='project_change_clock' else 'INSERT'
                     c.execute(verb+' INTO "'+table+'"('+','.join('"'+key+'"' for key in columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[k] for k in columns))
+            rebuild_map_index(c,content_mapping.values())
             for key,value in settings.items():db.set_setting(key,value)
             db.set_setting('sharing:'+pid,False)
             if c.execute('PRAGMA foreign_key_check').fetchone():raise ValueError('知识包包含不完整或跨项目的来源引用')

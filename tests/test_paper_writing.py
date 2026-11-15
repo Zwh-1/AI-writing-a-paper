@@ -303,6 +303,36 @@ def test_rule_review_budget_pause_resumes_paid_draft_without_regenerating_it(man
     assert len([row for row in e['calls'] if row.get('section',{}).get('id')==first_section])==1
 
 
+def test_malformed_completed_review_does_not_break_candidate_recovery(manuscript,monkeypatch):
+    from app import writing_flow
+    e=manuscript;tid=tasks.enqueue(e['pid'],'write_paper',{})['id']
+    task=db.one('SELECT * FROM tasks WHERE id=?',(tid,));candidate={'paragraphs':[{'text':'保留的候选正文。'}]}
+    source_id='source-candidate-run';review_id='malformed-review-run';sid='chapter-1'
+    checkpoint={'section_id':sid,'stage':'candidate_quality_review','candidate':candidate,
+                'input_manifest':{},'source_run_ids':[source_id],'preparation_run_ids':[]}
+    checkpoint_blob=security.put_blob(db.dumps(checkpoint).encode('utf-8'))
+    result={'writing_flow_checkpoint':{'section_id':sid,'stage':'candidate_quality_review',
+             'candidate_blob':checkpoint_blob,'status':'incomplete','quality_verified':False}}
+    db.execute('UPDATE tasks SET status=?,result=? WHERE id=?',('failed',db.dumps(result),tid))
+    task=db.one('SELECT * FROM tasks WHERE id=?',(tid,))
+
+    for identity,stage,text in ((source_id,'candidate_draft','{}'),
+                                (review_id,'discourse_review','not valid json')):
+        output_blob=security.put_blob(text.encode('utf-8'))
+        manifest={'section_id':sid,'writing_stage':stage,'output_blob':output_blob,
+                  'live_input_versions':{},'input_manifest':{}}
+        db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,usage,cost,reserved,remote_id,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                   (identity,tid,e['pid'],'completed','fixture','openai',db.dumps(manifest),'{}',0,0,'fixture',None,db.now()))
+
+    monkeypatch.setattr(tasks,'_validate_model_presend',lambda *args,**kwargs:None)
+    monkeypatch.setattr(tasks,'candidate_from_text',lambda text:(candidate,None,None))
+    monkeypatch.setattr(writing_flow,'_cached_input_manifest',lambda manifest:{})
+    monkeypatch.setattr(provider,'parse_json',lambda text:(_ for _ in ()).throw(provider.ProviderError('malformed JSON')))
+
+    assert writing_flow.checkpointed_candidate_run_ids(task)=={source_id}
+    assert paper.uncheckpointed_runs(task)==[{'id':review_id,'status':'completed'}]
+
+
 def test_root_task_budget_applies_to_all_calls_before_any_send(manuscript):
     tid = launch(manuscript, budget_limit=0.00000001).json()['id']
     assert tasks.run_one()

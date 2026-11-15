@@ -13,6 +13,7 @@ _CLIENT_REQUEST_ID=contextvars.ContextVar('provider_client_request_id',default=N
 _CONNECTION_POOL=contextvars.ContextVar('provider_connection_pool',default=None)
 _ATTEMPT_BUDGET=contextvars.ContextVar('provider_attempt_budget',default=None)
 _ATTEMPT_ACTIVE=contextvars.ContextVar('provider_attempt_active',default=False)
+_REQUEST_TIMEOUT_CAP=contextvars.ContextVar('provider_request_timeout_cap',default=None)
 _LOCKS={};_LOCK_GUARD=threading.Lock()
 
 
@@ -103,6 +104,11 @@ def with_attempt_budget(function):
 @contextmanager
 def _model_attempt(endpoint_id=None):
     """Count an endpoint invocation once, including mocked endpoint transports."""
+    request_deadline=_REQUEST_TIMEOUT_CAP.get()
+    if request_deadline is not None and time.monotonic()>=request_deadline:
+        error=ProviderError('写作前准备时限已到，未发送新的模型请求。')
+        error.failure_phase='policy_before_http'
+        raise error
     if _ATTEMPT_ACTIVE.get():
         yield
         return
@@ -154,6 +160,16 @@ def settings_atomic(function):
         with settings_lock():return function(*args,**kwargs)
     return wrapped
 
+@contextmanager
+def timeout_cap(seconds):
+    duration=float(seconds)
+    if duration<=0:raise ValueError('请求超时上限必须为正数')
+    deadline=time.monotonic()+duration
+    previous=_REQUEST_TIMEOUT_CAP.get()
+    token=_REQUEST_TIMEOUT_CAP.set(min(previous,deadline) if previous is not None else deadline)
+    try:yield
+    finally:_REQUEST_TIMEOUT_CAP.reset(token)
+
 def frozen_request(function):
     @functools.wraps(function)
     def wrapped(*args,**kwargs):
@@ -204,10 +220,17 @@ def apply_request_options(configuration,options=None):
 
 def config():
     snapshot=_REQUEST.get()
-    if snapshot is not None:return dict(snapshot['config'])
-    from . import deepseek_profiles
-    active=deepseek_profiles.selected() if deepseek_profiles.enabled() else None
-    return deepseek_profiles.pool._endpoint_to_provider(active) if active else {**DEFAULT,**db.setting('provider',{})}
+    if snapshot is not None:
+        configuration=dict(snapshot['config'])
+    else:
+        from . import deepseek_profiles
+        active=deepseek_profiles.selected() if deepseek_profiles.enabled() else None
+        configuration=deepseek_profiles.pool._endpoint_to_provider(active) if active else {**DEFAULT,**db.setting('provider',{})}
+    cap=_REQUEST_TIMEOUT_CAP.get()
+    if cap is not None:
+        remaining=max(0.001,cap-time.monotonic())
+        configuration['timeout_seconds']=min(float(configuration.get('timeout_seconds',600)),remaining)
+    return configuration
 def redact(message):
     result=security_redact(message);snapshot=_REQUEST.get();key=snapshot.get('key') if snapshot else None
     return result.replace(key,'[已隐藏密钥]') if key else result
@@ -268,7 +291,7 @@ def _official_request_policy(request):
     from .official_api_policy import assert_allowed
     assert_allowed({'base_url':str(request.url)})
 def cloudflare_error(operation='模型请求'):
-    return operation+'被Cloudflare网页访问防护拦截（HTTP 403），未收到API JSON，尚不能判断密钥是否有效。请检查代理软件是否已连接、系统代理是否已启用，再到“接口与设置”检测模型；仍被拦截时，请向服务方确认API专用地址或放行API请求。已保存密钥不受影响，本地候选仍可核对'
+    return operation+'被Cloudflare网页访问防护拦截（HTTP 403），未收到API JSON，尚不能判断密钥是否有效。请检查代理软件是否已连接、系统代理是否已启用，再到“模型接口”检测模型；仍被拦截时，请向服务方确认API专用地址或放行API请求。已保存密钥不受影响，本地候选仍可核对'
 
 def readable_error(message):
     """Present legacy task errors without rewriting their persisted history."""
@@ -489,6 +512,21 @@ def read_generation(r,c,path,body):
     if finish in ('length','MAX_TOKENS','incomplete'):raise ProviderError('模型输出被截断，请减少单次篇幅或调整输出上限',response_result=result)
     if not text:raise ProviderError('模型返回内容为空',response_result=result)
     return result
+
+def usage_anomalies(configuration,usage):
+    """Describe observed endpoint deviations without rewriting reported usage."""
+    anomalies=[];raw=usage.get('raw') or {}
+    if not isinstance(raw,dict):raw={}
+    details=raw.get('completion_tokens_details') or raw.get('output_tokens_details') or {}
+    if not isinstance(details,dict):details={}
+    reasoning=details.get('reasoning_tokens',raw.get('completion_thinking_tokens'))
+    if configuration.get('thinking_enabled') is False and type(reasoning) is int and reasoning>0:
+        anomalies.append(f'请求关闭思考，但服务商报告了{reasoning}个推理Token；该部分可能增加耗时与费用')
+    output=usage.get('output_tokens');limit=configuration.get('max_output_tokens')
+    if type(output) is int and type(limit) is int and output>limit:
+        anomalies.append(f'服务商报告输出{output}个Token，超过请求上限{limit}；按原始用量保留估算，需核对服务商口径')
+    return anomalies
+
 
 def response_evidence(response,data):
     """Keep a reproducible response fingerprint without raw headers or secrets."""

@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI,Request,HTTPException,UploadFile,File,Form
 from fastapi.responses import FileResponse,JSONResponse,StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from .http_io import run as run_http_io
 from . import db,security,parsers,rules,documents,provider,tasks,reviews,exports,material_quality
 from .config import ROOT,DATA,PORT,APP_VERSION,MAX_FILE
 from . import material_summary
@@ -74,21 +75,22 @@ def file_record(fid):
 def projects(include_archived:bool=False): return db.rows('SELECT * FROM projects'+('' if include_archived else ' WHERE archived=0')+' ORDER BY archived,updated_at DESC')
 @app.post('/api/v1/projects')
 def create_project(body:dict):
-    title=str(body.get('title','')).strip()
-    if not title or len(title)>300: raise HTTPException(422,'请输入1–300字的论文题目或项目名称')
-    pid=db.uid();stamp=db.now();db.execute('INSERT INTO projects(id,title,paper_type,brief,target_words,budget,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(pid,title,body.get('paper_type','software_system'),db.dumps(body.get('brief',{})),max(500,min(int(body.get('target_words',15000)),300000)),max(0,float(body.get('budget',20))),stamp,stamp));return body_project(pid)
+    from .input_validation import project_fields
+    values=project_fields(body,create=True)
+    pid=db.uid();stamp=db.now();db.execute('INSERT INTO projects(id,title,paper_type,brief,target_words,budget,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(pid,values['title'],values['paper_type'],db.dumps(values['brief']),values['target_words'],values['budget'],stamp,stamp));return body_project(pid)
 @app.get('/api/v1/projects/{pid}')
 def project(pid):
     p=body_project(pid);p['brief']=db.loads(p['brief'],{});p['stats']={name:db.one(f'SELECT COUNT(*) AS n FROM {table} WHERE project_id=?',(pid,))['n'] for name,table in [('files','files'),('rules','rules'),('sections','sections'),('facts','facts'),('references','bibliography')]};p['word_count']=sum(documents.counts(r['text'])['total'] for r in db.rows('SELECT r.text FROM sections s JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=?',(pid,)));p['findings']=db.rows('SELECT * FROM findings WHERE project_id=? ORDER BY created_at DESC LIMIT 12',(pid,));p['cost']=db.one('SELECT COALESCE(SUM(cost),0) AS known_cost,SUM(CASE WHEN cost IS NULL AND status=\'completed\' THEN 1 ELSE 0 END) AS unknown_calls FROM generation_runs WHERE project_id=?',(pid,));return p
 @app.patch('/api/v1/projects/{pid}')
+@db.atomic
 def patch_project(pid,body:dict):
+    from .input_validation import project_fields
+    values=project_fields(body)
     old=body_project(pid)
     db.execute('INSERT INTO project_revisions VALUES(?,?,?,?,?)',(db.uid(),pid,'project',db.dumps(old),db.now()))
-    for key in ('title','paper_type','target_words','budget','stage','archived','brief'):
-        if key in body:
-            val=db.dumps(body[key]) if key=='brief' else body[key]
-            if key in ('budget','target_words') and float(val)<0: raise HTTPException(422,'预算和篇幅不能为负数')
-            db.execute(f'UPDATE projects SET {key}=?,updated_at=? WHERE id=?',(val,db.now(),pid))
+    for key,value in values.items():
+        val=db.dumps(value) if key=='brief' else value
+        db.execute(f'UPDATE projects SET {key}=?,updated_at=? WHERE id=?',(val,db.now(),pid))
     if 'brief' in body: documents.fact_changed(pid,'brief')
     return project(pid)
 @app.get('/api/v1/projects/{pid}/budget')
@@ -183,9 +185,13 @@ def reparse_file(fid):
 def parse_report(fid):
     f=file_record(fid);return material_quality.summary(f,include_pages=True)
 @app.post('/api/v1/projects/{pid}/files')
-async def upload(pid:str,file:UploadFile=File(...),role:str=Form('research'),egress:str=Form('selected_content')):
-    body_project(pid);data=await file.read(MAX_FILE+1);f,new=parsers.register_file(pid,file.filename or 'file.txt',data,role,egress)
-    task=tasks.enqueue(pid,'parse',{'file_id':f['id']}) if new or f['status']!='ready' or material_quality.summary(f)['repair_needed'] else None
+def upload(pid:str,file:UploadFile=File(...),role:str=Form('research'),egress:str=Form('selected_content'),advanced_parsing:bool=Form(False)):
+    body_project(pid)
+    if advanced_parsing:
+        from .parsing_service import validate_original
+        validate_original({'extension':Path(file.filename or '').suffix.lower()})
+    data=file.file.read(MAX_FILE+1);f,new=parsers.register_file(pid,file.filename or 'file.txt',data,role,egress)
+    task=tasks.enqueue(pid,'parse',{'file_id':f['id'],**({'advanced_parsing':True} if advanced_parsing else {})}) if advanced_parsing or new or f['status']!='ready' or material_quality.summary(f)['repair_needed'] else None
     return {'file':f,'task':task}
 @app.post('/api/v1/projects/{pid}/imports/local')
 def import_local(pid,body:dict):
@@ -394,13 +400,16 @@ def publish_rules(pid): body_project(pid);return rules.publish(pid)
 def sections(pid):
     body_project(pid);return db.rows("SELECT s.*,r.text AS current_text,r.document AS current_document FROM sections s LEFT JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=? AND s.state!='archived' ORDER BY s.position",(pid,))
 @app.post('/api/v1/projects/{pid}/sections')
+@db.atomic
 def add_section(pid,body:dict):
+    from .input_validation import section_fields
+    body=section_fields(body)
     body_project(pid)
     from .completion import active_sections,validate_outline
     sid=db.uid();position=db.one('SELECT COALESCE(MAX(position),0)+1 AS n FROM sections WHERE project_id=?',(pid,))['n']
     new={'id':sid,'parent_id':body.get('parent_id'),'dependencies':body.get('dependencies',[])}
     validate_outline(active_sections(pid)+[new])
-    title=str(body.get('title','新章节')).strip();words=int(body.get('target_words',1500))
+    title=body.get('title','新章节');words=body.get('target_words',1500)
     if not title or len(title)>300 or not 0<=words<=300000:raise HTTPException(422,'章节标题或目标篇幅无效')
     with db.transaction() as c:
         c.execute('INSERT INTO sections(id,project_id,parent_id,title,kind,position,target_words,goal,dependencies) VALUES(?,?,?,?,?,?,?,?,?)',(sid,pid,new['parent_id'],title,body.get('kind','body'),body.get('position',position),words,body.get('goal',''),db.dumps(new['dependencies'])))
@@ -420,7 +429,10 @@ def outline_template(pid):
         if s['kind']=='abstract_en': db.execute('UPDATE sections SET dependencies=? WHERE id=?',(db.dumps([x['id'] for x in items if x['kind']=='abstract']),s['id']))
     return sections(pid)
 @app.patch('/api/v1/sections/{sid}')
+@db.atomic
 def patch_section(sid,body:dict):
+    from .input_validation import section_fields
+    body=section_fields(body)
     s=security.require_section(sid)
     from .completion import active_sections,validate_outline
     validate_outline([{**n,**body} if n['id']==sid else n for n in active_sections(s['project_id'])])
@@ -440,7 +452,7 @@ def patch_section(sid,body:dict):
 def content(sid):
     s=security.require_section(sid);r=documents.current(s);return {'section':s,'revision':r,'document':db.loads(r['document']) if r else documents.text_document(''),'locks':[r['node_id'] for r in db.rows('SELECT node_id FROM locks WHERE section_id=?',(sid,))]}
 @app.put('/api/v1/sections/{sid}/content')
-def save_content(sid,body:dict): return documents.save(security.require_section(sid),body['document'],body.get('base_revision_id'))
+def save_content(sid,body:dict): return documents.save(security.require_section(sid),body.get('document'),body.get('base_revision_id'))
 @app.get('/api/v1/sections/{sid}/revisions')
 def revisions(sid): security.require_section(sid);return db.rows('SELECT * FROM revisions WHERE section_id=? ORDER BY created_at DESC LIMIT 100',(sid,))
 @app.post('/api/v1/sections/{sid}/restore')
@@ -555,8 +567,8 @@ def delete_term(pid,tid):
 @app.get('/api/v1/projects/{pid}/artifacts')
 def artifacts(pid): body_project(pid);return db.rows('SELECT * FROM artifacts WHERE project_id=? ORDER BY created_at DESC',(pid,))
 @app.post('/api/v1/projects/{pid}/artifacts')
-async def add_artifact(pid:str,file:UploadFile=File(...),kind:str=Form('figure'),metadata:str=Form('{}'),egress:str=Form('selected_content')):
-    body_project(pid);data=await file.read(MAX_FILE+1)
+def add_artifact(pid:str,file:UploadFile=File(...),kind:str=Form('figure'),metadata:str=Form('{}'),egress:str=Form('selected_content')):
+    body_project(pid);data=file.file.read(MAX_FILE+1)
     if len(data)>MAX_FILE: raise HTTPException(422,'资源过大')
     if egress not in ('local_only','selected_content','allowed'):raise HTTPException(422,'研究产物外发策略无效')
     sha=security.put_blob(data);aid=db.uid();db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,file.filename or '研究资源',kind,sha,db.dumps({**db.loads(metadata,{}),'egress':egress}),db.now()));return {'id':aid,'sha256':sha}
@@ -594,8 +606,8 @@ def save_format(pid,body:dict):
     if effective['margin_left']+effective['margin_right']>=195 or effective['margin_top']+effective['margin_bottom']>=280:raise HTTPException(422,'页边距没有为正文保留足够空间')
     db.set_setting('format:'+pid,cfg);return format_profile(pid)
 @app.post('/api/v1/projects/{pid}/template')
-async def upload_template(pid:str,file:UploadFile=File(...)):
-    body_project(pid);data=await file.read(MAX_FILE+1)
+def upload_template(pid:str,file:UploadFile=File(...)):
+    body_project(pid);data=file.file.read(MAX_FILE+1)
     if len(data)>MAX_FILE or not (file.filename or '').lower().endswith('.docx'): raise HTTPException(422,'请上传DOCX模板')
     from docx import Document
     Document(io.BytesIO(data));sha=security.put_blob(data);db.set_setting('template:'+pid,sha);return {'sha256':sha,'verified':False,'message':'已保存；需导出样本并在目标软件验收'}
@@ -621,7 +633,7 @@ def download_backup(bid):
     if not b: raise HTTPException(404,'备份不存在')
     return FileResponse(DATA/'backups'/b['filename'],filename='论文工作台备份.zip')
 @app.post('/api/v1/backups/restore')
-async def restore_backup(file:UploadFile=File(...)): return exports.restore_backup(await file.read(2_000_000_001))
+def restore_backup(file:UploadFile=File(...)): return exports.restore_backup(file.file.read(2_000_000_001))
 @app.get('/api/v1/tasks')
 def task_list(project_id:str|None=None,summary:bool=False,active_only:bool=False):
     fields='id,project_id,kind,status,phase,progress,error,cancel_requested,attempt,created_at,updated_at,json_extract(payload,\'$.acknowledged_at\') AS acknowledged_at,json_extract(payload,\'$.acknowledged_note\') AS acknowledged_note' if summary else '*'
@@ -687,7 +699,7 @@ def retry(tid,body:dict):
         if body.get('retry_invalid'):payload['retry_invalid']=bool(body.get('acknowledge_possible_duplicate_charge'))
     if 'provider_profile' in body:
         if body['provider_profile'] not in ('primary','gpt'):raise HTTPException(422,'重试接口选择无效')
-        if t['kind'] not in ('write','rules_ai','outline_ai','semantic_review','support_check','ocr','material_summary','provider_probe','provider_image_probe'):raise HTTPException(422,'此任务不使用模型接口')
+        if t['kind'] not in ('project_brief','write','rules_ai','outline_ai','semantic_review','support_check','ocr','material_summary','provider_probe','provider_image_probe'):raise HTTPException(422,'此任务不使用模型接口')
         if body['provider_profile']=='gpt':model_routing.snapshot()
         payload['provider_profile']=body['provider_profile']
     return tasks.enqueue(t['project_id'],t['kind'],payload)
@@ -710,14 +722,17 @@ def acknowledge_task(tid,body:dict|None=None):
     return task(tid)
 @app.get('/api/v1/tasks/{tid}/events')
 async def task_events(tid:str,after:int=0):
-    task(tid)
+    await run_http_io(task,tid,lane='status')
+    def poll(seq):
+        events=db.rows('SELECT * FROM task_events WHERE task_id=? AND id>? ORDER BY id',(tid,seq))
+        state=db.one('SELECT status FROM tasks WHERE id=?',(tid,))
+        return events,state['status'] if state else 'cancelled'
     async def stream():
         seq=after
         for _ in range(300):
-            events=db.rows('SELECT * FROM task_events WHERE task_id=? AND id>? ORDER BY id',(tid,seq))
+            events,state=await run_http_io(poll,seq,lane='status')
             for e in events:
                 seq=e['id'];yield f"id: {seq}\nevent: progress\ndata: {e['payload']}\n\n"
-            state=db.one('SELECT status FROM tasks WHERE id=?',(tid,))['status']
             if state not in ('queued','running'): yield 'event: done\ndata: '+db.dumps({'status':state})+'\n\n';break
             if not events: yield ': heartbeat\n\n'
             await asyncio.sleep(1)
@@ -815,3 +830,5 @@ if frontend.exists():
         return FileResponse(frontend/'index.html')
 
 install_api_v2(app)
+from .http_io import install as install_http_io
+install_http_io(app)

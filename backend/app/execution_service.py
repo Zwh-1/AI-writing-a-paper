@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+import httpx
 from fastapi import HTTPException
 from . import db,security,tasks,controlled_execution as controlled
 from . import research_records as store
@@ -25,25 +26,44 @@ def settings(pid,body=None):
     cfg=db.setting(key,{'provider':'local-container','url':''})
     return {**cfg,'key_configured':bool(store.read_secret('execution:'+pid)),'plot_image_ready':bool(db.setting('studio_execution_image'))}
 
+def local_health():
+    engine=controlled.capabilities();image=db.setting('studio_execution_image');image_ready=False
+    if engine['docker_engine'] and image and image.startswith('sha256:'):
+        try:
+            inspected=subprocess.run([controlled.docker_cli(),'image','inspect',image,'--format','{{.Id}}'],capture_output=True,timeout=5,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+            image_ready=inspected.returncode==0 and inspected.stdout.decode().strip()==image
+        except (OSError,subprocess.TimeoutExpired):pass
+    message=('Python 绘图环境已就绪。' if image_ready else 'Docker 已就绪，请准备隔离绘图镜像。') if engine['docker_engine'] else ('Docker 引擎未启动，请打开 Docker Desktop 并等待 Linux 引擎就绪；若提示权限不足，请以管理员身份启动 Docker 服务。' if engine['docker_cli'] else '尚未安装 Docker，请安装并启动 Docker Desktop 的 Linux 容器引擎，或选择远端执行服务。')
+    return {**engine,'provider':'local-container','image_ready':image_ready,'ready':image_ready,'message':message}
+
+
 def health(pid):
     cfg=settings(pid)
-    if cfg['provider']=='local-container':return {**controlled.capabilities(),'provider':cfg['provider'],'image_ready':cfg['plot_image_ready']}
+    if cfg['provider']=='local-container':return local_health()
+    if not cfg['url']:return {'provider':'remote-http','ready':False,'message':'请先填写并保存远端执行服务地址。'}
     key=store.read_secret('execution:'+pid)
-    with http_client(cfg['url'],timeout=15) as client:
-        response=client.get(cfg['url']+'/health',headers={'Authorization':'Bearer '+key} if key else {});response.raise_for_status();value=response.json()
-    if not isinstance(value,dict):raise ValueError('执行服务没有返回有效状态')
-    return {**value,'provider':'remote-http'}
+    try:
+        with http_client(cfg['url'],timeout=15) as client:
+            response=client.get(cfg['url']+'/health',headers={'Authorization':'Bearer '+key} if key else {});response.raise_for_status();value=response.json()
+        if not isinstance(value,dict):raise ValueError('执行服务没有返回有效状态')
+        ready=value.get('ready') is True and value.get('image_ready') is not False
+        return {**value,'provider':'remote-http','ready':ready,'message':'远端 Python 绘图环境已就绪。' if ready else '远端引擎或绘图镜像尚未就绪，请在远端准备环境后重试。'}
+    except httpx.HTTPStatusError as error:
+        message='访问凭证无效，请核对并保存凭证。' if error.response.status_code in (401,403) else '远端执行服务健康检查失败，请核对服务地址与服务日志。'
+    except (httpx.RequestError,ValueError):message='无法连接远端执行服务，请核对地址并启动服务。'
+    return {'provider':'remote-http','ready':False,'message':message}
 
 def install(task):
     from .config import ROOT
     cli=controlled.docker_cli()
-    if not cli or not controlled.capabilities()['docker_engine']:raise ValueError('请先启动 Docker 引擎')
+    if settings(task['project_id'])['provider']!='local-container':raise ValueError('远端服务的绘图镜像需在远端准备；请使用“检查运行引擎”验证远端状态。')
+    if not cli or not controlled.capabilities()['docker_engine']:raise ValueError('请先打开 Docker Desktop 并等待 Linux 引擎就绪，再准备隔离绘图镜像。')
     tasks.event(task['id'],'构建带绘图库的隔离运行镜像',10)
     result=subprocess.run([cli,'build','-f',str(ROOT/'deployment/execution.Dockerfile'),'-t','yantai-execution:local',str(ROOT/'deployment')],capture_output=True,timeout=1200,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
     if result.returncode:raise ValueError('绘图镜像构建失败：'+result.stderr.decode(errors='replace')[-1000:])
     inspected=subprocess.run([cli,'image','inspect','yantai-execution:local','--format','{{.Id}}'],capture_output=True,timeout=20)
     image=inspected.stdout.decode().strip()
-    if not image.startswith('sha256:'):raise ValueError('未取得执行镜像的固定 ID')
+    if inspected.returncode or not image.startswith('sha256:'):raise ValueError('未取得执行镜像的固定 ID')
     db.set_setting('studio_execution_image',image)
     return {'installed':True,'image':image}
 
@@ -64,6 +84,8 @@ def collect(pid,raw_images,metadata):
 
 def execute(task,body):
     pid=task['project_id'];cfg=settings(pid);code=body.get('code','');timeout=body.get('timeout_seconds',30)
+    section_id=body.get('section_id')
+    if section_id and security.require_section(section_id)['project_id']!=pid:raise HTTPException(404,'目标章节不属于当前项目')
     if not isinstance(code,str) or not 1<=len(code)<=64000 or type(timeout) is not int or not 1<=timeout<=90:raise ValueError('代码长度或执行时限无效')
     from .product_execution import prepare
     from .resource_refs import validate,source_files
@@ -72,7 +94,8 @@ def execute(task,body):
     metadata={'task_id':task['id'],'code_sha256':hashlib.sha256(code.encode()).hexdigest(),'input_hashes':[item['sha256'] for item in inputs],
         'source_file_ids':source_files(pid,source_refs),'source_refs':source_refs,
         'input_manifest':[{key:item[key] for key in ('name','sha256','source_ref') if key in item} for item in inputs],
-        'code_blob_sha256':security.put_blob(code.encode()),'execution_provider':cfg['provider'],'editor_type':'python'}
+        'code_blob_sha256':security.put_blob(code.encode()),'execution_provider':cfg['provider'],'editor_type':'python',
+        **({'related_section_ids':[section_id],'target_section_id':section_id} if section_id else {})}
     tasks.event(task['id'],'在隔离引擎执行 Python',10)
     if cfg['provider']=='remote-http':
         key=store.read_secret('execution:'+pid);headers={'Authorization':'Bearer '+key} if key else {}
@@ -96,7 +119,7 @@ def execute(task,body):
     return {**value,'source_refs':source_refs,'input_manifest':metadata['input_manifest']}
 
 def local(task,code,timeout,inputs,metadata):
-    cli=controlled.docker_cli();image=db.setting('studio_execution_image') or db.setting('sandbox_image')
+    cli=controlled.docker_cli();image=db.setting('studio_execution_image')
     if not cli or not controlled.capabilities()['docker_engine']:raise ValueError('Docker 引擎不可用；可在运行设置中选择远端执行服务')
     if not image or not image.startswith('sha256:'):raise ValueError('请先在运行设置中准备隔离绘图镜像')
     from .config import DATA

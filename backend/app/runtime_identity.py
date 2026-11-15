@@ -20,6 +20,7 @@ SCHEMA = 'runtime.build.v1'
 _LOADED = {}
 _GUARD = threading.RLock()
 CAPABILITIES = {
+    'core_research_v1':'backend/app/core_research.py',
     'deepagents_research_v1':'backend/app/deepagent_runtime/runner.py',
     'mcp_host_v1':'backend/app/mcp_integration/client.py',
     'mcp_self_hosted_readonly_v1':'backend/app/mcp_integration/server.py',
@@ -63,7 +64,8 @@ def _digest(value):
 def _source_files(root):
     patterns = ('backend/**/*.py', 'backend/**/*.sql', 'frontend/src/**/*.ts', 'frontend/src/**/*.tsx',
                 'frontend/src/**/*.css', 'frontend/src/**/*.html', 'prompts/**/*.txt','skills/**/*.md','skills/**/*.json','skills/**/*.txt',
-                'services/deepagents_worker/*.py', 'deployment/*.in', 'scripts/*.py', 'scripts/*.mjs', 'scripts/*.ps1',
+                'skill-templates/**/*.md',
+                'services/**/*.py', 'deployment/*.in', 'scripts/*.py', 'scripts/*.mjs', 'scripts/*.ps1',
                 '.github/workflows/*.yml', 'deployment/**/*.py', 'deployment/**/*.spec',
                 'deployment/**/*.nsi', 'deployment/*.Dockerfile', 'deployment/*.txt')
     paths = {path for pattern in patterns for path in root.glob(pattern) if path.is_file()}

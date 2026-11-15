@@ -1,0 +1,339 @@
+.inline-visual {
+  min-width: 0;
+  margin: 10px 0;
+  color: var(--ink, #233b35);
+  font-size: 13px;
+}
+.iv-launch {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.iv-launch > span {
+  font-size: 11px;
+  color: #78857c;
+}
+.iv-panel {
+  margin-top: 12px;
+  border: 1px solid #dbe5dc;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+}
+.iv-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #f2f7f1;
+  padding: 13px 17px;
+  border-bottom: 1px solid #dfe8de;
+}
+.iv-columns {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.8fr) minmax(0, 1.2fr);
+  gap: 20px;
+  padding: 18px;
+}
+.iv-inputs,
+.iv-output {
+  min-width: 0;
+}
+.iv-panel label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  margin: 0 0 13px;
+}
+.iv-panel input:not([type="checkbox"]),
+.iv-panel select,
+.iv-panel textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid #d9e3da;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  line-height: 1.6;
+}
+.iv-panel textarea {
+  resize: vertical;
+}
+.iv-panel input:focus-visible,
+.iv-panel button:focus-visible,
+.iv-panel select:focus-visible,
+.iv-panel textarea:focus-visible,
+.iv-details summary:focus-visible {
+  outline: 2px solid #79ac8c;
+  outline-offset: 2px;
+}
+.iv-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.iv-context {
+  font-size: 11px;
+  line-height: 1.9;
+  background: #f6f8f3;
+  border-radius: 6px;
+  padding: 11px;
+  color: #768271;
+  margin: 0 0 14px;
+  overflow-wrap: anywhere;
+}
+.iv-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.iv-brief {
+  background: #edf5ed;
+  border: 1px solid #d9e7d8;
+  border-radius: 7px;
+  padding: 12px;
+  margin-top: 13px;
+  font-size: 11px;
+  line-height: 1.8;
+  color: #5a775d;
+}
+.iv-brief p {
+  margin: 6px 0 0;
+}
+.iv-output-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.iv-output-head span {
+  font-size: 10px;
+  color: #758674;
+}
+.iv-image {
+  display: block;
+  width: 100%;
+  max-height: 460px;
+  object-fit: contain;
+  background: #fafbf8;
+  border: 1px solid #e5ebe0;
+  border-radius: 6px;
+  padding: 10px;
+}
+.iv-empty {
+  min-height: 140px;
+  display: grid;
+  place-items: center;
+  background: #f7f9f5;
+  border: 1px dashed #d9e4d7;
+  border-radius: 7px;
+  padding: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: #82917b;
+  line-height: 1.9;
+}
+.iv-details {
+  margin: 15px 0;
+  font-size: 11px;
+  color: #687c63;
+}
+.iv-details summary {
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.iv-details label {
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: center;
+}
+.iv-table-scroll {
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid #dce5d8;
+  border-radius: 5px;
+  margin: 12px 0;
+}
+.iv-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 12px;
+}
+.iv-table th,
+.iv-table td {
+  padding: 5px;
+  border: 1px solid #e4e9df;
+  min-width: 110px;
+}
+.iv-table thead {
+  border-top: 2px solid #4a6350;
+  border-bottom: 1px solid #4a6350;
+}
+.iv-table tbody {
+  border-bottom: 2px solid #4a6350;
+}
+.iv-table input {
+  min-width: 90px !important;
+}
+.iv-panel .iv-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.7;
+}
+.iv-check input {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin-top: 3px;
+  accent-color: #237965;
+}
+.iv-adopt {
+  margin-top: 16px;
+  padding-top: 15px;
+  border-top: 1px solid #e2e8de;
+}
+.iv-warning {
+  background: #fbf4e6;
+  border: 1px solid #eadbbd;
+  border-radius: 6px;
+  padding: 10px;
+  color: #8a682f;
+  font-size: 11px;
+  line-height: 1.8;
+  margin: 10px 0;
+}
+.iv-warning ul {
+  padding-left: 17px;
+  margin: 6px 0;
+}
+.iv-notice {
+  color: #356d4d;
+  font-size: 12px;
+  line-height: 1.8;
+  margin: 8px 0;
+}
+.iv-image-edit {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  border: 1px solid #d5e3d4;
+  background: #f1f7ef;
+  color: #3f7251;
+  border-radius: 6px;
+  padding: 5px 10px;
+  margin: 8px 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.inline-visual .btn {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+}
+.inline-visual button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+@media (max-width: 1050px) {
+  .iv-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .iv-columns {
+    padding: 12px;
+    gap: 13px;
+  }
+  .iv-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .iv-launch > span {
+    display: none;
+  }
+  .iv-actions .btn,
+  .iv-adopt > .btn {
+    width: 100%;
+  }
+  .iv-output-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .iv-image {
+    max-height: 320px;
+  }
+  .iv-details label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.iv-brief pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow: auto;
+  font: 11px/1.8 inherit;
+}
+.iv-image {
+  box-sizing: border-box;
+}
+.iv-original,
+.iv-changes {
+  border: 1px solid #dce5d8;
+  border-radius: 7px;
+  padding: 12px;
+  margin-bottom: 14px;
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.iv-original summary,
+.iv-changes summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.iv-original .iv-image {
+  margin-top: 10px;
+  max-height: 260px;
+}
+.iv-original p {
+  margin: 6px 0 0;
+}
+.iv-changes {
+  background: #f4f8f1;
+}
+.iv-changes ul {
+  margin: 7px 0 0;
+  padding-left: 20px;
+  max-height: 200px;
+  overflow: auto;
+}
+.iv-table-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.iv-table-tools span {
+  margin-right: auto;
+  font-size: 11px;
+}
+.iv-table .iv-table-operation {
+  min-width: 70px;
+  text-align: center;
+}
+.iv-remove {
+  display: block;
+  margin: 5px auto 0;
+  font-size: 11px;
+}
+.iv-reset {
+  margin: 6px 0 12px;
+}

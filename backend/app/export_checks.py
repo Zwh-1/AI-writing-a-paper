@@ -25,7 +25,7 @@ def freeze(pid):
             'execution_runs':[{'id':r['id'],'input':{key:value for key,value in db.loads(r['payload'],{}).items() if key in ('product_refs','file_ids','message_id')},'result':db.loads(r['result'],{})} for r in c.execute("SELECT id,payload,result FROM tasks WHERE project_id=? AND kind='studio' AND status='succeeded' AND json_extract(payload,'$.action')='execute'",(pid,))],
             'interpretation':'个人随记与模型输出保留派生身份，不等于证据已核验'}
         package=c.execute('SELECT * FROM rule_packages WHERE id=?',(project['rule_package_id'],)).fetchone() if project['rule_package_id'] else None
-        settings={x['key']:db.loads(x['value']) for x in c.execute('SELECT * FROM settings WHERE key IN (?,?,?,?)',('format:'+pid,'template:'+pid,'figure_policy:'+pid,'academic_standards:'+pid))}
+        settings={x['key']:db.loads(x['value']) for x in c.execute('SELECT * FROM settings WHERE key IN (?,?,?,?,?)',('format:'+pid,'template:'+pid,'figure_policy:'+pid,'academic_standards:'+pid,'frontmatter:'+pid))}
         from .academic_standards import resolve as resolve_standards
         settings['academic_standards:'+pid]=resolve_standards(settings.get('academic_standards:'+pid))
         findings=[dict(x) for x in c.execute("SELECT * FROM findings WHERE project_id=? AND status!='superseded'",(pid,))];facts=[dict(x) for x in c.execute('SELECT * FROM facts WHERE project_id=?',(pid,))];files=[dict(x) for x in c.execute('SELECT id,sha256,name,active,egress,role FROM files WHERE project_id=?',(pid,))]
@@ -106,6 +106,7 @@ def check_docx(path,fmt,section_index=None):
 def markdown_document(doc,figure_rows=None,section_id=None):
     from .figure_standards import resolve_reference
     figure_rows=figure_rows or []
+    footnotes=[]
     def inline(node):
         kind=node['type'];attrs=node.get('attrs',{})
         if kind=='text':
@@ -117,6 +118,11 @@ def markdown_document(doc,figure_rows=None,section_id=None):
             return text
         if kind=='citation':return '[cite:'+attrs.get('citationId','')+']'
         if kind=='inlineFormula':return '$'+(attrs.get('latex') or attrs.get('expression',''))+'$'
+        if kind=='footnote':
+            key='fn-'+str(section_id or 'document')+'-'+str(len(footnotes)+1)
+            text=attrs.get('noteText','').replace('\r\n','\n').replace('\r','\n')
+            footnotes.append('[^'+key+']: '+text.replace('\n','\n    '))
+            return '[^'+key+']'
         if kind=='hardBreak':return '  \n'
         if kind=='crossReference':
             target=resolve_reference(figure_rows,attrs,section_id)
@@ -145,4 +151,5 @@ def markdown_document(doc,figure_rows=None,section_id=None):
         if kind in ('bulletList','orderedList'):
             return '\n'.join(('  '*depth+(str(i+1)+'. ' if kind=='orderedList' else '- ')+block(x,depth+1).strip()) for i,x in enumerate(n.get('content',[])))
         return '\n\n'.join(block(x,depth) for x in n.get('content',[]))
-    return block(doc)
+    result=block(doc)
+    return result+('\n\n'+'\n\n'.join(footnotes) if footnotes else '')

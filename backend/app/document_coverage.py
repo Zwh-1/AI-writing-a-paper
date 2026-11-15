@@ -12,33 +12,39 @@ def source_asset(source):
     return loc.get('evidence_asset_sha256') or loc.get('asset_sha256')
 
 
+@db.read_session()
 def file_report(pid,fid):
     original=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
     if not original:raise HTTPException(404,'当前项目原件不存在')
     pages=db.rows('SELECT id,page_number,images,title FROM pages WHERE file_id=? ORDER BY page_number',(fid,))
     sources=db.rows('SELECT * FROM sources WHERE file_id=?',(fid,));by_page=defaultdict(list)
+    source_locations={source['id']:db.loads(source.get('locator'),{}) for source in sources}
     current=db.setting('document_observation_supersessions',{})
     for source in sources:by_page[source['page_id']].append(source)
     units=db.rows('SELECT u.id,u.locator,u.origin,length(u.text) AS characters FROM knowledge_units u JOIN knowledge_heads h ON h.parse_id=u.parse_id WHERE h.file_id=?',(fid,))
+    units_by_asset=defaultdict(list)
+    for unit in units:
+        loc=db.loads(unit['locator'],{});nested=loc.get('observation_locator',{})
+        sha=loc.get('asset_sha256') or loc.get('evidence_asset_sha256') or nested.get('asset_sha256') or nested.get('evidence_asset_sha256')
+        if sha:
+            units_by_asset[(loc.get('page'),sha)].append({k:unit[k] for k in ('id','origin','characters')})
     assets=[]
     for page in pages:
         listed={im['sha256']:{'sha256':im['sha256'],'kind':'embedded_image','name':im.get('name'),'inherited':im.get('inherited',False)} for im in db.loads(page['images'],[]) if im.get('sha256')}
+        sources_by_asset=defaultdict(list)
         for source in by_page[page['id']]:
-            sha=source_asset(source);loc=db.loads(source['locator'],{})
+            loc=source_locations[source['id']];sha=loc.get('evidence_asset_sha256') or loc.get('asset_sha256')
+            if sha:sources_by_asset[sha].append(source)
             if sha and (loc.get('rendered_evidence') or (loc.get('origin') or {}).get('kind') in ('office_slide','pdf_page')):
                 listed.setdefault(sha,{'sha256':sha,'kind':'rendered_page','name':'原件整页渲染'})
         for sha,image in listed.items():
-            matching=[s for s in by_page[page['id']] if source_asset(s)==sha]
+            matching=sources_by_asset[sha]
             raw=[s for s in matching if s['method']=='windows_ocr']
             reviewed=[s for s in matching if s['id'] not in current and s['method'] in ('assistant_visual_excerpt','visual_transcription')]
-            source_issues=sorted({issue for s in matching for issue in db.loads(s['locator'],{}).get('source_issues',[])})
-            full=[s for s in reviewed if db.loads(s['locator'],{}).get('transcription_scope')=='complete_image_text'] if 'cropped_original' not in source_issues else []
+            source_issues=sorted({issue for s in matching for issue in source_locations[s['id']].get('source_issues',[])})
+            full=[s for s in reviewed if source_locations[s['id']].get('transcription_scope')=='complete_image_text'] if 'cropped_original' not in source_issues else []
             state='full_transcript_compared' if full else 'partial_transcript_compared' if reviewed else 'ocr_unreviewed' if raw else 'image_unread'
-            related=[]
-            for unit in units:
-                loc=db.loads(unit['locator'],{});nested=loc.get('observation_locator',{})
-                if loc.get('page')==page['page_number'] and (loc.get('asset_sha256') or loc.get('evidence_asset_sha256') or nested.get('asset_sha256') or nested.get('evidence_asset_sha256'))==sha:
-                    related.append({'id':unit['id'],'origin':unit['origin'],'characters':unit['characters']})
+            related=units_by_asset[(page['page_number'],sha)]
             raw_observations=observations(raw)
             assets.append({**image,'file_id':fid,'page_id':page['id'],'page':page['page_number'],'title':page['title'],'state':state,
                 'entire_image_compared':bool(full),'source_issues':source_issues,'raw_characters':sum(len(o['text']) for o in raw_observations),
@@ -52,6 +58,7 @@ def file_report(pid,fid):
         'interpretation':'coverage_of_original_image_occurrences_not_rule_classification','all_image_text_compared':all(a['entire_image_compared'] for a in assets)}
 
 
+@db.read_session()
 def project_report(pid,include_assets=False):
     security.require_project(pid)
     files=db.rows("SELECT id FROM files WHERE project_id=? AND active=1 AND role='rules' ORDER BY id",(pid,))

@@ -1,21 +1,22 @@
 """Frozen new-task layouts and reversible controls on isolated workbench data."""
 import pytest
-from test_workbench import client, project
+from test_workbench import client, project, section
 from app import ai_cache_policy as policy, db, prompt_layout, tasks
 
 
 def test_new_writers_freeze_layout_and_old_payloads_remain_legacy(client):
     pid=project(client)
-    first=tasks.enqueue(pid,'write',{'section_id':'example'})
+    sid=section(client,pid)
+    first=tasks.enqueue(pid,'write',{'section_id':sid})
     frozen=db.loads(first['payload'])
     assert frozen['prompt_layout_version']=='cache_v2'
     assert frozen['model_view_version']=='writing-model-view.v2'
-    old={**first,'payload':db.dumps({'section_id':'example'})}
+    old={**first,'payload':db.dumps({'section_id':sid})}
     assert prompt_layout.version(old)=='legacy'
     response=client.put('/api/v1/ai-cache-policy',json={'new_task_prompt_layout':'legacy'})
     assert response.status_code==200
     assert prompt_layout.version(db.one('SELECT * FROM tasks WHERE id=?',(first['id'],)))=='cache_v2'
-    second=tasks.enqueue(pid,'write',{'section_id':'example'})
+    second=tasks.enqueue(pid,'write',{'section_id':sid})
     assert prompt_layout.version(second)=='legacy'
     assert prompt_layout.version(old)=='legacy'
 

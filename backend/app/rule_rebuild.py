@@ -60,16 +60,25 @@ def start(pid:str,body:dict):
     available=summary_billing.budget(pid)['available'];limit=body.get('budget_limit',available)
     if type(limit) not in (int,float) or not math.isfinite(limit) or not .01<=limit<=available:raise HTTPException(422,'重建预算须在当前项目可用额度内')
     resume=body.get('resume_task_id')
+    request_protocol=body.get('request_protocol')
+    request_unit_limit=body.get('request_unit_limit')
+    if request_protocol not in (None,'openai','responses'):raise HTTPException(422,'重建请求协议无效')
+    if request_unit_limit is not None and (type(request_unit_limit) is not int or not 1<=request_unit_limit<=8):raise HTTPException(422,'单次请求原文单元上限须为1至8')
     if resume:
         prior=db.one("SELECT * FROM tasks WHERE id=? AND project_id=? AND kind='rule_document_rebuild'",(resume,pid))
         if not prior:raise HTTPException(404,'重建续接任务不存在')
-        resume=db.loads(prior['payload'],{}).get('resume_task_id') or prior['id']
-    return tasks.enqueue(pid,'rule_document_rebuild',{'budget_limit':limit,'resume_task_id':resume,'auto_publish':body.get('auto_publish',True),'provider_profile':'primary','requested_at':db.now()})
+        previous=db.loads(prior['payload'],{})
+        if request_protocol is None:request_protocol=previous.get('request_protocol')
+        if request_unit_limit is None:request_unit_limit=previous.get('request_unit_limit')
+        resume=previous.get('resume_task_id') or prior['id']
+    return tasks.enqueue(pid,'rule_document_rebuild',{'budget_limit':limit,'resume_task_id':resume,'auto_publish':body.get('auto_publish',True),'provider_profile':'primary','requested_at':db.now(),'request_protocol':request_protocol,'request_unit_limit':request_unit_limit})
 
 
+@db.read_session()
 def document_units(pid,file):
     directory=__import__('app.document_reading',fromlist=['outline']).outline(pid,file['id'],'guidance',ensure=True)
-    rows=[units.get(pid,row['unit_id'],remote=True,intent='guidance') for row in directory['units'] if row['review_state']!='excluded']
+    with units.cache_inputs():
+        rows=[units.get(pid,row['unit_id'],remote=True,intent='guidance') for row in directory['units'] if row['review_state']!='excluded']
     # Native pages carry headings and examples; alternative transcriptions stay explicitly paired.
     return [{ 'id':r['id'],'text':r['text'],'ordinal':r['ordinal'],'locator':source_payload.compact_locator(r['locator']),
         'origin':r['origin'],'hash':r['content_hash'],'parse_id':r['parse_id'],'teaching_markers':r['content_roles']['markers'],
@@ -87,7 +96,7 @@ def plan(pid,cfg):
         represented={u['locator'].get('page') for u in values}
         missing=[p['page_number'] for p in db.rows("SELECT page_number FROM pages WHERE file_id=? AND review_state!='not_applicable'",(file['id'],)) if p['page_number'] not in represented]
         if missing:raise ValueError('原页尚无可读取文字或已排除，不能冒充完成：'+file['name']+'，页码'+str(missing))
-        directory=[{'id':u['id'],'page':u['locator'].get('page'),'title':next((p.strip()[:28] for p in u['text'].splitlines() if p.strip()),'') if u['origin'] in ('pptx_slide','pdfium_text_order','ooxml_structure','native_extraction') else '转录候选'} for u in values]
+        directory=[{'id':u['id'],'page':u['locator'].get('page'),'title':next((p.strip()[:28] for p in u['text'].splitlines() if p.strip()),'') if u['origin'] in ('pptx_slide','pdfium_text_order','pdf_geometry_order','ooxml_structure','native_extraction') else '转录候选'} for u in values]
         # Tagged grade rows preserve cross-page cells and headers before any model sees them.
         if policy.source_kind(file)=='grading_criteria' and file['extension']=='.pdf':
             from .pdf_rule_contexts import extract
@@ -164,6 +173,44 @@ def request_batch(task,job,batch,document,cfg,receipt_id):
     if saved.get('complete'):return saved
     if saved.get('unknown'):raise provider.ProviderError('该批次远端结果未核实，未重复发送',unknown=True)
     batch={**batch};lookup={u['id']:u for u in document}
+    # A source explicitly registered as grading criteria already has a known
+    # reference purpose. Keep complete native rows without paying to restate
+    # them, and never infer a grade or promote a cell into a writing norm.
+    if batch.get('source_kind')=='grading_criteria' and all(lookup[i]['origin'] in ('tagged_table','pdf_tagged_table','pdfium_text_order','pdf_geometry_order') for i in batch['target_unit_ids']):
+        current_task=db.one('SELECT cancel_requested FROM tasks WHERE id=?',(task['id'],))
+        if current_task and current_task['cancel_requested']:raise InterruptedError('规则重建已取消，保留已完成批次')
+        saved={'complete':True,'file_id':batch['file_id'],'target_unit_ids':batch['target_unit_ids'],'units':batch['units'],
+            'items':[{'unit_id':i,'quote':lookup[i]['text'].strip(),'purpose':'conditional','scope':'global','conditions':[],
+                'reason':'来源已明确标为评分资料；完整原生页或等级表行按条件参考保存，不据此给当前论文评级，也不转为无条件写作要求。',
+                'confidence':0,'_run_id':None,'decision_method':'registered_grading_reference'} for i in batch['target_unit_ids']],
+            'run_id':None,'fingerprint':fingerprint,'locally_retained_grading_units':batch['target_unit_ids']}
+        db.set_setting(key(job,'batch:'+fingerprint),saved);return saved
+    request_options={'streaming':False,'thinking_enabled':False}
+    request_protocol=db.loads(task.get('payload'),{}).get('request_protocol')
+    if request_protocol is not None:
+        if request_protocol not in ('openai','responses'):raise ValueError('重建请求协议无效')
+        request_options['protocol']=request_protocol
+    # A text model cannot verify an unexamined image by reclassifying its OCR.
+    # validate() always defers these origins; retain their full observations
+    # locally and charge only for sources whose semantic review can be used.
+    deferred=[identity for identity in batch['target_unit_ids'] if lookup[identity]['origin'] in ('windows_ocr','unverified_image_transcript')]
+    if deferred:
+        current_task=db.one('SELECT cancel_requested FROM tasks WHERE id=?',(task['id'],))
+        if current_task and current_task['cancel_requested']:raise InterruptedError('规则重建已取消，保留已完成批次')
+        remaining=[identity for identity in batch['target_unit_ids'] if identity not in set(deferred)]
+        reviewed=None
+        if remaining:
+            child={**batch,'target_unit_ids':remaining,'units':[u for u in batch['units'] if u['id'] not in set(deferred)]}
+            reviewed=request_batch(task,job,child,document,cfg,receipt_id)
+        observations=[{'unit_id':identity,'quote':lookup[identity]['text'].strip(),'purpose':'uncertain','scope':'global','conditions':[],
+            'reason':'完整OCR或未核对图像转录仅保留为原文观察；尚未逐字对照原图，未请求文本模型、未作语义审核。',
+            'confidence':0,'_run_id':None,'decision_method':'unverified_observation_preserved'} for identity in deferred]
+        combined_units={u['id']:u for u in [*batch['units'],*(reviewed or {}).get('units',[])]}
+        saved={'complete':True,'semantic_unresolved':True,'file_id':batch['file_id'],
+            'items':[*((reviewed or {}).get('items',[])),*observations],'units':list(combined_units.values()),
+            'target_unit_ids':batch['target_unit_ids'],'run_id':None,'fingerprint':fingerprint,
+            'locally_deferred_unit_ids':deferred,'scope_note':'未核对图像观察完整保留为待核候选；没有模型审核或人工确认。'}
+        db.set_setting(key(job,'batch:'+fingerprint),saved);return saved
     def uncertain_reading(reason,run_id=None):
         observed={'complete':True,'semantic_unresolved':True,'file_id':batch['file_id'],
             'items':[{'unit_id':identity,'quote':lookup[identity]['text'].strip(),'purpose':'uncertain','scope':'global','conditions':[],
@@ -182,6 +229,10 @@ def request_batch(task,job,batch,document,cfg,receipt_id):
         combined={'complete':True,'file_id':batch['file_id'],'items':[item for child in children for item in child['items']],
             'units':list(merged.values()),'target_unit_ids':targets,'run_id':None,'fingerprint':fingerprint,'split_complete_original_units':True}
         db.set_setting(key(job,'batch:'+fingerprint),combined);return combined
+    unit_limit=db.loads(task.get('payload'),{}).get('request_unit_limit')
+    if unit_limit is not None:
+        if type(unit_limit) is not int or not 1<=unit_limit<=8:raise ValueError('单次请求原文单元上限无效')
+        if len(batch['target_unit_ids'])>unit_limit:return split_complete_units()
     for attempt in range(3):
         current_task=db.one('SELECT cancel_requested FROM tasks WHERE id=?',(task['id'],))
         if current_task and current_task['cancel_requested']:raise InterruptedError('规则重建已取消，保留已完成批次')
@@ -198,10 +249,13 @@ def request_batch(task,job,batch,document,cfg,receipt_id):
             else:
                 with provider.request_scope(cfg,provider.get_key()):
                     response=tasks.model_call(task,SYSTEM,wire,{'purpose':'document_rule_rebuild','rule_job_id':receipt_id,'document_rule_request':token,'file_ids':[batch['file_id']],
-                        'document_rule_version':VERSION,'parse_ids':sorted({u['parse_id'] for u in batch['units']}),'unit_hashes':{u['id']:u['hash'] for u in batch['units']},'streaming_text':True})
+                        'document_rule_version':VERSION,'parse_ids':sorted({u['parse_id'] for u in batch['units']}),'unit_hashes':{u['id']:u['hash'] for u in batch['units']},
+                        'request_options':request_options})
             output,needed=validate(provider.parse_json(response['text']),batch)
             if needed:
                 if any(i not in lookup for i in needed):raise ValueError('模型请求补读当前文件之外的单元')
+                if any(lookup[i]['origin'] in ('windows_ocr','unverified_image_transcript') for i in needed):
+                    return uncertain_reading('判断依赖尚未核对的原图文字，完整目标原页保留待核；未继续付费重读OCR',response.get('run_id'))
                 existing={u['id'] for u in batch['units']}
                 if not set(needed)-existing:return uncertain_reading('模型已收到这些完整原文，仍未能判定含义，保留完整原页待核对',response.get('run_id'))
                 if attempt==2:return uncertain_reading('已分步读取相关原文，仍有跨页条件无法可靠判定，保留目标原页待核对',response.get('run_id'))
@@ -236,7 +290,7 @@ def adopt(pid,job,results,payload):
                 seen.add(identity);cache=(file['id'],unit['id'])
                 if cache not in source_cache:
                     page=db.one('SELECT id FROM pages WHERE file_id=? AND page_number=?',(file['id'],unit['locator'].get('page',1)))
-                    native=unit['origin'] in ('pptx_slide','pdfium_text_order','ooxml_structure','native_extraction','tagged_table')
+                    native=unit['origin'] in ('pptx_slide','pdfium_text_order','pdf_geometry_order','ooxml_structure','native_extraction','tagged_table')
                     sid=db.uid();locator={**unit['locator'],'kind':'document_rule_context','unit_id':unit['id'],'parse_id':unit['parse_id'],'unit_hash':unit['hash'],'generation_id':job,'read_scope':'complete_original_unit' if native else 'complete_saved_observation','extraction_origin':unit['origin'],'semantic_support':'model_candidate_only'}
                     db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,file['id'],page['id'] if page else None,db.dumps(locator),unit['text'],unit['text'],'rule_candidate','document_rule_context',0))
                     db.execute('INSERT INTO source_fts VALUES(?,?)',(sid,tokens(unit['text'])));source_cache[cache]=sid
@@ -253,8 +307,18 @@ def adopt(pid,job,results,payload):
                 db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,scope,category,decision_note,created_at) VALUES(?,?,?,?,?,?,?,?,?)',(rid,pid,source_cache[cache],item['quote'],modality,item.get('scope','global'),category,note,db.now()))
                 rule=db.one('SELECT * FROM rules WHERE id=?',(rid,));source=__import__('app.ai_autopilot',fromlist=['rule_source']).rule_source(rule)
                 # Ambiguous/transcribed observations remain explicit candidates or references.
-                if unit['origin'] not in ('pptx_slide','pdfium_text_order','ooxml_structure','native_extraction','tagged_table') and purpose in ('requirement','recommendation'):purpose='conditional'
+                if unit['origin'] not in ('pptx_slide','pdfium_text_order','pdf_geometry_order','ooxml_structure','native_extraction','tagged_table') and purpose in ('requirement','recommendation'):purpose='conditional'
                 choice={**item,'purpose':purpose,'quote':item['quote']}
+                if item.get('decision_method')=='registered_grading_reference':
+                    if policy.source_kind(file)!='grading_criteria' or unit['origin'] not in ('tagged_table','pdf_tagged_table','pdfium_text_order','pdf_geometry_order') or item['quote']!=unit['text'].strip():raise ValueError('本地评分参考来源或完整原文不符')
+                    db.execute("UPDATE rules SET state='reference_only',modality='pending' WHERE id=?",(rid,))
+                    current=db.one('SELECT * FROM rules WHERE id=?',(rid,))
+                    rule_governance.record(pid,rule,current,source,'conditional_reference',['已登记评分来源的完整原生文字，本地保留条件参考；没有模型调用或人工确认','原文依据：'+item['quote']])
+                    from .ai_autopilot import save_receipt,rule_fingerprint
+                    save_receipt(pid,'rule',rid,{'fingerprint':rule_fingerprint(current,source),'completed':True,'ai_covered':False,'state':'completed',
+                        'purpose':'conditional','decision_method':'registered_grading_reference','reason':item['reason'],'confidence':None,
+                        'task_id':job,'run_id':None,'model':None,'human_approval':False,'before':rule,'after':current})
+                    new.append(rid);continue
                 try:apply_rule(pid,rule,source,choice,unit['text'],job,item.get('_run_id') or batch.get('run_id'),provider.config()['model'])
                 except ValueError as error:
                     db.execute('UPDATE rules SET decision_note=? WHERE id=?',(note+'；待核对：'+str(error),rid))
@@ -275,7 +339,7 @@ def adopt(pid,job,results,payload):
         db.set_setting(key(job,'summary'),summary)
         from .rule_generations import visible
         from .rule_duplicates import detect,merge
-        for group in detect(visible(pid,db.rows("SELECT * FROM rules WHERE project_id=? AND state IN ('confirmed','machine_verified')",(pid,)))):
+        for group in detect([r for r in rule_workspace.entries(pid) if r['state'] in ('confirmed','machine_verified')]):
             canonical=group['canonical_id'];others=[r['id'] for r in group['rules'] if r['id']!=canonical]
             if others:merge(pid,canonical,others)
         diagnostics=rule_workspace.diagnostics(pid)
@@ -296,10 +360,14 @@ def process(task,payload):
     def snapshot():
         done_by_file={fid:sum(r['file_id']==fid for r in results) for fid in documents}
         result={'complete':False,'version':VERSION,'processed_batches':len(results),'total_batches':len(plans),'processed_files':sum(done_by_file[fid]==sum(b['file_id']==fid for b in plans) for fid in documents),
-            'total_files':len(documents),'unresolved_batches':failures,'budget_used':summary_billing.job_charge(receipt_id)}
+            'total_files':len(documents),'unresolved_batches':failures,'budget_used':summary_billing.job_charge(receipt_id),
+            'locally_deferred_units':sum(len(r.get('locally_deferred_unit_ids',[])) for r in results),
+            'locally_retained_grading_units':sum(len(r.get('locally_retained_grading_units',[])) for r in results),
+            'semantic_unresolved_batches':sum(bool(r.get('semantic_unresolved')) for r in results)}
         db.execute('UPDATE tasks SET result=? WHERE id=?',(db.dumps(result),task['id']));return result
     snapshot()
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    from .expense_evidence import policy as expense_policy
+    with ThreadPoolExecutor(max_workers=1 if expense_policy(pid)['block_on_unresolved'] else 3) as pool:
         pending={pool.submit(request_batch,task,job,batch,documents[batch['file_id']],cfg,receipt_id):batch for batch in plans}
         for future in as_completed(pending):
             batch=pending[future]
@@ -316,4 +384,7 @@ def process(task,payload):
         if not head or not units.parse_current(head,file) or any(u['parse_id']!=head['id'] for u in batch['units']):raise ValueError('原文结构版本已变化，未采用旧范围结果')
     tasks.event(task['id'],'全部原文处理结束，切换新规则代次并检查发布',95)
     adopted=adopt(pid,job,results,payload)
-    return {'complete':True,**adopted,'processed_batches':len(results),'total_batches':len(plans),'total_files':len(documents),'budget_used':summary_billing.job_charge(receipt_id)}
+    return {'complete':True,**adopted,'processed_batches':len(results),'total_batches':len(plans),'total_files':len(documents),'budget_used':summary_billing.job_charge(receipt_id),
+        'locally_deferred_units':sum(len(r.get('locally_deferred_unit_ids',[])) for r in results),
+        'locally_retained_grading_units':sum(len(r.get('locally_retained_grading_units',[])) for r in results),
+        'semantic_unresolved_batches':sum(bool(r.get('semantic_unresolved')) for r in results)}

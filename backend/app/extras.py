@@ -27,10 +27,10 @@ def parse_bibliography(text,extension):
     return records
 
 @router.post('/projects/{pid}/references/import')
-async def import_bibliography(pid:str,file:UploadFile=File(...)):
+def import_bibliography(pid:str,file:UploadFile=File(...)):
     security.require_project(pid);ext='.'+(file.filename or '').rsplit('.',1)[-1].lower()
     if ext not in ('.bib','.ris'):raise HTTPException(422,'请上传BibTeX或RIS')
-    raw=await file.read(10_000_001)
+    raw=file.file.read(10_000_001)
     if len(raw)>10_000_000:raise HTTPException(422,'书目文件超过10MB')
     try:text=raw.decode('utf-8-sig')
     except UnicodeError:text=raw.decode('gb18030')

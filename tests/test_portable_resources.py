@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from filelock import FileLock
 import httpx
 
@@ -42,9 +43,10 @@ def test_existing_model_files_are_hashed_before_being_reused(tmp_path, monkeypat
     folder.mkdir(parents=True)
     (folder / 'model.onnx').write_bytes(b'corrupted')
     (folder / 'verified-model.json').write_text(json.dumps({'files': {'model.onnx': hashlib.sha256(b'good').hexdigest()}}))
-    assert model_install.status(resources.DEFAULT_MODELS[0])['ready']
+    assert not model_install.status(resources.DEFAULT_MODELS[0])['ready']
     assert not resources._model_verified(resources.DEFAULT_MODELS[0])
     (folder / 'model.onnx').write_bytes(b'good')
+    assert model_install.status(resources.DEFAULT_MODELS[0])['ready']
     assert resources._model_verified(resources.DEFAULT_MODELS[0])
 
 
@@ -85,7 +87,8 @@ def test_invalid_complete_partial_is_removed_and_successful_transfer_is_verified
     filename = model_install.SPECS[model][1]
     content = b'verified model'
     digest = hashlib.sha256(content).hexdigest()
-    folder = model_install.directory(model)
+    revision = 'pinnedrevision'
+    folder = model_install._staging_directory(model, revision)
     folder.mkdir(parents=True)
     partial = (folder / filename).with_suffix('.onnx.part')
     partial.write_bytes(b'x' * len(content))
@@ -94,7 +97,7 @@ def test_invalid_complete_partial_is_removed_and_successful_transfer_is_verified
     def handler(request):
         requests.append(request)
         if '/api/models/' in str(request.url):
-            return httpx.Response(200, json={'sha': 'pinned-revision', 'siblings': [
+            return httpx.Response(200, json={'sha': revision, 'siblings': [
                 {'rfilename': filename, 'size': len(content), 'lfs': {'sha256': digest}}]})
         return httpx.Response(200, stream=httpx.ByteStream(content))
 
@@ -102,7 +105,8 @@ def test_invalid_complete_partial_is_removed_and_successful_transfer_is_verified
     monkeypatch.setattr(model_install.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler)))
     result = model_install.download(model)
     assert result['files'][filename] == digest
-    assert (folder / filename).read_bytes() == content
+    active = Path(model_install.status(model)['path'])
+    assert (active / filename).read_bytes() == content
     assert not partial.exists()
     assert resources._model_verified(model)
     assert len(requests) == 2
@@ -113,7 +117,8 @@ def test_interrupted_model_download_resumes_from_the_existing_partial(tmp_path, 
     model = resources.DEFAULT_MODELS[0]
     filename = model_install.SPECS[model][1]
     content = b'verified model download'
-    folder = model_install.directory(model)
+    revision = 'revision'
+    folder = model_install._staging_directory(model, revision)
     folder.mkdir(parents=True)
     partial = (folder / filename).with_suffix('.onnx.part')
     partial.write_bytes(content[:8])
@@ -121,7 +126,7 @@ def test_interrupted_model_download_resumes_from_the_existing_partial(tmp_path, 
 
     def handler(request):
         if '/api/models/' in str(request.url):
-            return httpx.Response(200, json={'sha': 'revision', 'siblings': [
+            return httpx.Response(200, json={'sha': revision, 'siblings': [
                 {'rfilename': filename, 'size': len(content), 'lfs': {'sha256': hashlib.sha256(content).hexdigest()}}]})
         ranges.append(request.headers['range'])
         return httpx.Response(206, headers={'content-range': f'bytes 8-{len(content)-1}/{len(content)}'},
@@ -131,4 +136,55 @@ def test_interrupted_model_download_resumes_from_the_existing_partial(tmp_path, 
     monkeypatch.setattr(model_install.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler)))
     model_install.download(model)
     assert ranges == [f'bytes=8-{len(content)-1}']
-    assert (folder / filename).read_bytes() == content
+    assert (Path(model_install.status(model)['path']) / filename).read_bytes() == content
+
+
+def test_range_ignored_with_full_response_restarts_partial_without_corrupting_install(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_install, 'ROOT', tmp_path)
+    model = resources.DEFAULT_MODELS[0]
+    filename = model_install.SPECS[model][1]
+    revision = 'fullresponse'
+    content = b'complete model payload'
+    folder = model_install._staging_directory(model, revision)
+    folder.mkdir(parents=True)
+    (folder / filename).with_suffix('.onnx.part').write_bytes(b'badprefix')
+    requests = []
+
+    def handler(request):
+        if '/api/models/' in str(request.url):
+            return httpx.Response(200, json={'sha': revision, 'siblings': [
+                {'rfilename': filename, 'size': len(content), 'lfs': {'sha256': hashlib.sha256(content).hexdigest()}}]})
+        requests.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(content))
+
+    original = httpx.Client
+    monkeypatch.setattr(model_install.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler)))
+    model_install.download(model)
+    assert requests[0].headers['range'].startswith('bytes=9-')
+    assert (Path(model_install.status(model)['path']) / filename).read_bytes() == content
+
+
+def test_failed_new_revision_keeps_previous_model_active(tmp_path, monkeypatch):
+    monkeypatch.setattr(model_install, 'ROOT', tmp_path)
+    model = resources.DEFAULT_MODELS[0]
+    filename = model_install.SPECS[model][1]
+    revisions = {'sha': 'firstrevision', 'declared': b'old model', 'served': b'old model'}
+
+    def handler(request):
+        if '/api/models/' in str(request.url):
+            return httpx.Response(200, json={'sha': revisions['sha'], 'siblings': [
+                {'rfilename': filename, 'size': len(revisions['declared']),
+                 'lfs': {'sha256': hashlib.sha256(revisions['declared']).hexdigest()}}]})
+        return httpx.Response(200, stream=httpx.ByteStream(revisions['served']))
+
+    original = httpx.Client
+    monkeypatch.setattr(model_install.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler)))
+    model_install.download(model)
+    old_folder = Path(model_install.status(model)['path'])
+    assert (old_folder / filename).read_bytes() == b'old model'
+
+    revisions.update(sha='secondrevision', declared=b'new model', served=b'bad model')
+    with pytest.raises(ValueError, match='SHA256|sha256|校验'):
+        model_install.download(model)
+    assert Path(model_install.status(model)['path']) == old_folder
+    assert (old_folder / filename).read_bytes() == b'old model'

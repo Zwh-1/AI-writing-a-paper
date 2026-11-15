@@ -27,7 +27,7 @@ def three_way(base,local,remote):
     # Concurrent order changes are never silently resolved.
     old_order=[k for k in bo if k in lm and k in rm]
     if [k for k in lo if k in old_order]!=old_order or [k for k in ro if k in old_order]!=old_order:return None
-    merged={**bm,**lm}
+    merged=dict(lm)
     for k in right:
         if k in rm:merged[k]=rm[k]
         else:merged.pop(k,None)

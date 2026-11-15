@@ -18,7 +18,7 @@ def frames(lines):
     if data:yield event,'\n'.join(data)
 
 
-def _generate(system,user,c,on_delta):
+def _generate(system,user,c,on_delta,on_response=lambda response:None,on_line=lambda line:None):
     from .official_api_policy import assert_allowed
     from .provider_request import prepare,prepared_scope
     from .request_execution import activity,terminal
@@ -30,11 +30,16 @@ def _generate(system,user,c,on_delta):
         try:
             with connection.stream('POST',provider.endpoint(c['base_url'],path),headers=provider.headers(protocol),json=body) as response:
                 response_received=True
+                on_response(response)
                 if response.status_code>=400:response.read();provider.response_error(response,'流式接口')
                 if 'text/event-stream' not in response.headers.get('content-type',''):
                     response.read();result=provider.read_generation(response,c,path,body);result['streamed']=False
                     return result
-                for event,raw in frames(response.iter_lines()):
+                def observed_lines():
+                    for line in response.iter_lines():
+                        on_line(line)
+                        yield line
+                for event,raw in frames(observed_lines()):
                     if raw=='[DONE]':continue
                     try:data=json.loads(raw)
                     except ValueError as e:

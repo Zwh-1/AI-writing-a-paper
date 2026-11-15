@@ -792,3 +792,61 @@
     justify-content: space-between;
   }
 }
+
+.rule-guide-preview {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.rule-guide-preview > summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #427560;
+}
+
+.rule-guide-chunk {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.rule-guide-chunk h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.rule-guide-entry {
+  padding: 8px 0;
+}
+
+.rule-guide-entry p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rule-guide-entry small {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.rule-guide-citations {
+  margin-top: 6px;
+}
+
+.rule-guide-citations > summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: #567b6d;
+}
+
+.rule-guide-citation {
+  padding: 8px 0 4px 12px;
+  border-left: 2px solid var(--line);
+}
+
+.rule-guide-citation p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

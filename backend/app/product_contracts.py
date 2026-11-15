@@ -34,6 +34,7 @@ class ExecutionCommand(BaseModel):
     file_ids:list[str]=Field(default_factory=list,max_length=10)
     product_refs:list[ProductRef]=Field(default_factory=list,max_length=20)
     message_id:str|None=None
+    section_id:str|None=None
 
 
 def reuse_command(body):

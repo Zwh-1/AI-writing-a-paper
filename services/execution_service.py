@@ -18,10 +18,12 @@ async def lifespan(app):
     elif not db.setting('studio_execution_image'):
         import subprocess
         cli=execution.controlled.docker_cli()
-        if cli:
-            result=subprocess.run([cli,'image','inspect','yantai-execution:local','--format','{{.Id}}'],capture_output=True,timeout=20)
-            image=result.stdout.decode().strip()
-            if result.returncode==0 and image.startswith('sha256:'):db.set_setting('studio_execution_image',image)
+        if cli and execution.controlled.capabilities()['docker_engine']:
+            try:
+                result=subprocess.run([cli,'image','inspect','yantai-execution:local','--format','{{.Id}}'],capture_output=True,timeout=5,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+                image=result.stdout.decode().strip()
+                if result.returncode==0 and image.startswith('sha256:'):db.set_setting('studio_execution_image',image)
+            except (OSError,subprocess.TimeoutExpired):pass
     yield
 
 app=FastAPI(title='Yantai isolated execution broker',lifespan=lifespan);gate=threading.BoundedSemaphore(2)
@@ -33,7 +35,7 @@ def authorize(value):
 
 @app.get('/health')
 def health(authorization:str=Header(default='')):
-    authorize(authorization);return {'ready':execution.controlled.capabilities()['docker_engine'],'image_ready':bool(db.setting('studio_execution_image'))}
+    authorize(authorization);return execution.local_health()
 
 @app.post('/execute')
 def run(body:dict,authorization:str=Header(default='')):

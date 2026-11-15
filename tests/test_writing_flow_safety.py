@@ -31,6 +31,20 @@ def _basis(e):
     return context,manifest
 
 
+def test_full_paper_preserves_failed_chapter_as_pending_candidate(writing_project):
+    e=writing_project;task=_running(e);task['kind']='write_paper'
+    section=security.require_section(e['sid']);context,manifest=_basis(e)
+    candidate={'paragraphs':[{'text':'已经生成但尚未完成核验的候选段落。'}]}
+    writing_flow._preserve_stage_candidate(task,section,candidate,context,manifest,'semantic_review',
+                                           {'input_upper_bound':10,'context_limit':100})
+    saved=db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'])
+    pending=saved['pending_chapter_candidate']
+    assert pending['section_id']==section['id'] and pending['status']=='pending_review'
+    assert pending['text']==candidate['paragraphs'][0]['text']
+    assert saved.get('paper_sections',[])==[]
+    assert saved['writing_flow_checkpoint']['quality_verified'] is False
+
+
 def _unit_setup(e):
     writing_flow.save_settings(e['pid'],{'unit_threshold_words':1200,'unit_target_words':1000,'originality_check':False})
     section={**security.require_section(e['sid']),'target_words':3000}

@@ -46,6 +46,54 @@ def test_wire_view_is_fully_reversible_and_canonical_input_types_stay_intact():
     assert wire[WIRE_FIELD]['text_references'] and wire[WIRE_FIELD]['json_strings']
 
 
+def test_revision_secondary_views_reference_literal_manuscript_and_keep_rule_conditions():
+    paragraph='学生仅能按授权范围披露信息，缺少运行记录时不能宣称验证通过。😀'*50
+    instruction='保留原文依据、范围和未核查状态。'*60
+    rule='正文和图表说明必须解释适用条件，不把静态设计当成实测结果。'*50
+    context={'existing_text':paragraph+'\n下一段原文。', 'instruction':instruction,
+        'rules':'[rule] '+rule, 'investigation':{'topic':'修订要求：'+instruction},
+        'paper_draft_sections':[{'section_id':'prior','text':paragraph,'status':'unverified'}],
+        'existing_blocks':[{'node_id':'block','text':paragraph,'protected':False}],
+        'candidate_revision_context':{'text':paragraph+'\n下一段原文。','status':'unverified'},
+        'paper_revision':{'instruction':instruction},
+        'manuscript_state':{'sections':[{'navigation_sentences':[paragraph]}]},
+        'available_visuals':[{'id':'asset','explanation':paragraph}],
+        'rule_applications':[{'id':'rule','statement':rule,'modality':'mandatory',
+            'conditions':{'scope_note':'仅限正文，不包括他人范例'},'applies_to':['body']}]}
+    before=deepcopy(context);wire=compact_model_context(context)
+    assert expand_model_context(wire)==before and context==before
+    for key in ('existing_text','instruction','rules','investigation','paper_draft_sections'):
+        assert wire[key]==before[key]
+    assert len(db.dumps(wire).encode())<len(db.dumps(context).encode())*.6
+    assert wire['existing_blocks'][0]['text']['_writing_text_ref']['path']=='/existing_text'
+    rule_view=wire['rule_applications'][0]
+    assert rule_view['statement']['_writing_text_ref']['path']=='/rules'
+    assert rule_view['conditions']==before['rule_applications'][0]['conditions']
+    assert rule_view['modality']=='mandatory' and rule_view['applies_to']==['body']
+
+
+def test_lossless_revision_views_fit_without_reducing_followup_reserve():
+    text='当前章节完整原文；不能增加证据强度，也不能删除任何否定或适用条件。'*2200
+    context={'rules':'保留全文和明确选择的依据。','references':[], 'sources':[],
+        'knowledge_units':[], 'document_readings':[], 'evidence_gaps':[],
+        'paper_context':{'complete':True},
+        'existing_text':text,'existing_blocks':[{'node_id':'n','text':text}],
+        'candidate_revision_context':{'text':text,'status':'unverified'},
+        'paper_draft_sections':[{'section_id':'prior','text':'其他章节也必须保留。'}]}
+    knowledge={'knowledge_units':[],'sources':[],'document_readings':[],
+               'selected_unit_ids':[],'knowledge_refs':[],'gaps':[]}
+    before=deepcopy(context);reserve=165888;output=16384
+    limit=len(db.dumps(compact_model_context(context)).encode())+reserve+output+4096
+    assert len(db.dumps(context).encode())+reserve+output>limit
+    report=pack(context,knowledge,'系统约束',{'context_limit':limit,
+        'max_output_tokens':output,'reserved_followup_input':reserve})
+    assert report['reserved_followup_input']==reserve
+    assert report['input_upper_bound']+output+reserve<=limit
+    assert report['manuscript_complete'] and not report['deferred_documents']
+    for key in ('rules','existing_text','existing_blocks','candidate_revision_context','paper_draft_sections'):
+        assert context[key]==before[key]
+
+
 def test_disjoint_ranges_are_not_joined_or_replaced_by_an_unread_interval():
     context=context_fixture();observations=context['knowledge_units'][0]['read_observations']
     invented=observations[0]['text']+observations[1]['text']

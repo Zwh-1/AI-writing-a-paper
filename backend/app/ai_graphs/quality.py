@@ -16,26 +16,29 @@ def action(task,section,name,inputs,operation):
 def initial(task,section,paragraphs,context,manifest):
     from copy import deepcopy
     from .. import writing_flow as flow
+    from ..ai_runtime.parallel import run as parallel
     if frozen(task).get('graph_version') not in ('chapter.graph.v2','chapter.graph.v3','chapter.graph.v4'):
         local=flow._local_quality(task,paragraphs,context,manifest)
-        from ..ai_runtime.parallel import run as parallel
         checks=parallel(task,{'semantic':lambda:flow._semantic(task,section,paragraphs,deepcopy(context),deepcopy(manifest),local),
-                              'discourse':lambda:flow._discourse(task,section,paragraphs,deepcopy(context),deepcopy(manifest))})
+                              'discourse':lambda:flow._discourse(task,section,paragraphs,deepcopy(context),deepcopy(manifest))},coordinators=True)
         return {'local':local,**checks,'originality':flow._originality(task['project_id'],section,paragraphs,context,task)}
     def validate(state):
         from ..tasks import _validate_model_source_inputs,_validate_model_presend
         _validate_model_source_inputs(task['project_id'],manifest);_validate_model_presend(task,manifest)
-    review_enabled=flow.task_settings(task['project_id'],task)['semantic_review']
-    def local(state):
-        value={**state,'local':flow._local_quality(task,paragraphs,context,manifest)}
-        if not review_enabled:value['semantic']=flow._semantic(task,section,paragraphs,context,manifest,value['local'])
-        return value
+    inputs={'paragraphs':paragraphs,'context':context,'manifest':manifest}
+    # Independent graphs retain individual receipts without carrying a sibling's
+    # growing state. All nested batches share the same bounded HTTP slots.
+    def stage(name,operation,initial):
+        return run(task,section,initial,[(name,operation)],validate,
+                   namespace='quality:independent:v2:'+name)
+    result=stage('source_and_numeric_checks',
+        lambda state:{**state,'local':flow._local_quality(task,paragraphs,context,manifest)},inputs)
     def semantic(state):return {**state,'semantic':flow._semantic(task,section,paragraphs,deepcopy(context),deepcopy(manifest),state['local'])}
     def discourse(state):return {**state,'discourse':flow._discourse(task,section,paragraphs,deepcopy(context),deepcopy(manifest))}
     def originality(state):return {**state,'originality':flow._originality(task['project_id'],section,paragraphs,context,task)}
-    result=run(task,section,{'paragraphs':paragraphs,'context':context,'manifest':manifest},
-               [('source_and_numeric_checks',local),('claim_support_review',semantic),('discourse_review',discourse),('originality_review',originality)],
-               validate,namespace='quality:initial',routes={'source_and_numeric_checks':
-                   (lambda state:'semantic' if review_enabled else 'discourse',
-                    {'semantic':'claim_support_review','discourse':'discourse_review'})})
+    checks=parallel(task,{
+        'semantic':lambda:stage('claim_support_review',semantic,result)['semantic'],
+        'discourse':lambda:stage('discourse_review',discourse,inputs)['discourse']},coordinators=True)
+    result={**result,**checks}
+    result=stage('originality_review',originality,result)
     return {key:result[key] for key in ('local','semantic','discourse','originality')}

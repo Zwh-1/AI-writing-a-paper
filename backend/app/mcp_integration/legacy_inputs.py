@@ -2,6 +2,7 @@
 import anyio
 from .. import db, security
 from .contracts import canonical, fail
+from .io import run as run_io
 
 
 def pending(pid, call_id):
@@ -15,28 +16,36 @@ def callback(task, call_id):
         from .executor import assert_owner
         request = params.model_dump(mode='json', by_alias=True, exclude_none=True)
         # Reuse form and sensitive-field validation before displaying a request.
-        schema = request.get('requestedSchema', {})
         from .inputs import check_form
         check_form(request)
         identity = db.uid()
-        with db.transaction():
-            assert_owner(task)
-            db.execute('INSERT INTO mcp_legacy_inputs VALUES(?,?,?,?,?,?,?,?,?)', (identity, task['project_id'], call_id, canonical(request), None, 'pending', task.get('attempt', 0), db.now(), db.now()))
-            db.execute("UPDATE mcp_calls SET state='awaiting_input',updated_at=? WHERE id=?", (db.now(), call_id))
-        try:
-            while True:
-                row = db.one('SELECT * FROM mcp_legacy_inputs WHERE id=?', (identity,))
+        def admit():
+            with db.transaction():
                 assert_owner(task)
-                if row and row['state'] == 'answered':
-                    answer = db.loads(security.safe_object(row['response_blob']).read_text(encoding='utf-8'))
-                    with db.transaction():
-                        assert_owner(task)
-                        db.execute("UPDATE mcp_calls SET state='sending',updated_at=? WHERE id=?", (db.now(), call_id))
-                        db.execute("UPDATE mcp_legacy_inputs SET state='consumed',updated_at=? WHERE id=?", (db.now(), identity))
+                db.execute('INSERT INTO mcp_legacy_inputs VALUES(?,?,?,?,?,?,?,?,?)', (identity, task['project_id'], call_id, canonical(request), None, 'pending', task.get('attempt', 0), db.now(), db.now()))
+                db.execute("UPDATE mcp_calls SET state='awaiting_input',updated_at=? WHERE id=?", (db.now(), call_id))
+        def poll():
+            row = db.one('SELECT * FROM mcp_legacy_inputs WHERE id=?', (identity,))
+            assert_owner(task)
+            if row and row['state'] == 'answered':
+                answer = db.loads(security.safe_object(row['response_blob']).read_text(encoding='utf-8'))
+                with db.transaction():
+                    assert_owner(task)
+                    db.execute("UPDATE mcp_calls SET state='sending',updated_at=? WHERE id=?", (db.now(), call_id))
+                    db.execute("UPDATE mcp_legacy_inputs SET state='consumed',updated_at=? WHERE id=?", (db.now(), identity))
+                return answer
+        def finish():
+            db.execute("UPDATE mcp_legacy_inputs SET state='session_closed',updated_at=? WHERE id=? AND state='pending'", (db.now(), identity))
+        try:
+            await run_io(admit)
+            while True:
+                answer = await run_io(poll)
+                if answer is not None:
                     return ElicitResult.model_validate(answer)
                 await anyio.sleep(.1)
         finally:
-            db.execute("UPDATE mcp_legacy_inputs SET state='session_closed',updated_at=? WHERE id=? AND state='pending'", (db.now(), identity))
+            with anyio.CancelScope(shield=True):
+                await run_io(finish)
     return elicit
 
 

@@ -23,7 +23,11 @@ def _prepare(file,body):
             if sheet not in book.sheet_names:raise HTTPException(422,'工作表不存在')
             frame=pd.read_excel(book,sheet_name=sheet)
         finally:book.close()
-    else:frame=pd.read_csv(path);sheet=None
+    else:
+        from .csv_reading import read_registered_frame
+        try:frame,csv_options=read_registered_frame(file,body.get('csv_options'))
+        except ValueError as error:raise HTTPException(422,str(error)) from error
+        sheet=None
     if len(frame)>500000:raise HTTPException(422,'数据量超过本地绘图上限')
     kind=body.get('kind','histogram');column=body.get('column');x=body.get('x_column') or None;group=body.get('group_column') or None
     lower=body.get('lower_column') or None;upper=body.get('upper_column') or None
@@ -59,6 +63,7 @@ def _prepare(file,body):
         pairs=[(r['group'],r['x']) for r in rows]
         if len(set(pairs))!=len(pairs):raise HTTPException(422,'同一分组和类别有多条观测，请先明确聚合方法并提供聚合后的真实数据')
     return {'schema':'chart.recipe.v1','source_hash':file['sha256'],'source_file_id':file['id'],
+        'csv_options':csv_options if file['extension']=='.csv' else None,
         'sheet_name':sheet,'row_start':start,'row_end':end,'input_rows':len(frame),
         'column':column,'x_column':x,'group_column':group,'kind':kind,'title':title,
         'lower_column':lower,'upper_column':upper,'interval_description':body.get('interval_description') or '用户数据中的上下界，未推断置信水平',

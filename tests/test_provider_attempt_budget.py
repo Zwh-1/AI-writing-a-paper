@@ -81,6 +81,27 @@ def test_explicit_one_attempt_is_not_expanded_by_pool_configuration(client,monke
     assert len(calls)==1 and captured.value.attempt_limit==1
 
 
+def test_expired_nested_attempt_never_reaches_transport(monkeypatch):
+    clock=[100.0]
+    monkeypatch.setattr(provider.time,'monotonic',lambda:clock[0])
+    timeout_token=provider._REQUEST_TIMEOUT_CAP.set(101.0)
+    reached=[]
+    try:
+        with provider.attempt_budget(5):
+            with provider._model_attempt():
+                clock[0]=101.0
+                with pytest.raises(provider.ProviderError) as captured:
+                    with provider._model_attempt():
+                        reached.append('transport')
+                assert captured.value.failure_phase=='policy_before_http'
+                assert not captured.value.unknown
+                assert provider.attempts_used()==1
+            assert not reached
+        assert provider.attempts_used()==0
+    finally:
+        provider._REQUEST_TIMEOUT_CAP.reset(timeout_token)
+
+
 def test_nested_scopes_never_refill_an_existing_allowance():
     with provider.attempt_budget(5):
         with provider._model_attempt():pass

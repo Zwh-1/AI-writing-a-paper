@@ -1,0 +1,14 @@
+.brief-ai-panel{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--accent-light);margin-bottom:18px}
+.brief-ai-heading,.brief-ai-status{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brief-ai-panel p,.brief-generation-notes p{line-height:1.65;overflow-wrap:anywhere}
+.brief-ai-panel small,.brief-generation-notes small{color:var(--muted)}
+.brief-ai-panel summary,.brief-generation-notes summary{cursor:pointer;padding:8px 0}
+.brief-source-list{max-height:240px;overflow:auto;padding:6px 0}
+.brief-source-list label,.brief-choice{display:flex;align-items:flex-start;gap:8px;margin:10px 0}
+.brief-source-list input,.brief-choice input{width:auto;flex:none;margin-top:4px}
+.brief-source-list span{min-width:0;overflow-wrap:anywhere}
+.brief-source-list small{display:block}
+.brief-generation-notes{margin-bottom:18px}
+.brief-generation-notes blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid var(--line)}
+.research-brief-editor input,.research-brief-editor textarea{min-width:0;max-width:100%}
+@media(max-width:600px){.brief-ai-heading .btn{width:100%}.research-brief-editor .form-grid{grid-template-columns:1fr}}

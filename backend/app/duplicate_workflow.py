@@ -41,7 +41,7 @@ def source_snapshot(rule,file_cache):
         uloc=db.loads(unit['locator'],{});parent=db.one('SELECT * FROM sources WHERE id=?',(uloc.get('source_id'),))
     origin=(unit or {}).get('origin') or source['method'];parent_loc=db.loads((parent or {}).get('locator'),{})
     coverage=loc.get('transcription_scope') or parent_loc.get('transcription_scope')
-    full_scope=origin in ('pptx_slide','pdfium_text_order','ooxml_structure','native_extraction','native','native_supplement','embedded_native','tagged_table','pdf_tagged_table') or loc.get('kind')=='tagged_grade_context' or coverage=='complete_image_text'
+    full_scope=origin in ('pptx_slide','pdfium_text_order','pdf_geometry_order','ooxml_structure','native_extraction','native','native_supplement','embedded_native','tagged_table','pdf_tagged_table') or loc.get('kind')=='tagged_grade_context' or coverage=='complete_image_text'
     if not full_scope:issues.append('底层转录缺少完整校验范围')
     if coverage=='selected_complete_passages':issues.append('只核对了局部摘录')
     superseded=db.setting('document_observation_supersessions',{}).get(source['id'])

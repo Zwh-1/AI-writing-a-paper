@@ -152,3 +152,51 @@ def test_valid_returned_candidate_reused_only_when_its_sources_are_still_loaded(
         assert found['unverified_candidate_resume']
     assert not db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'])['paper_sections']
     assert not db.rows('SELECT * FROM revisions')
+
+
+@pytest.mark.parametrize('changed',['none','model_view_version','generation_intent_revision','verification_scope_version','source_ids'])
+def test_candidate_recovery_uses_frozen_protocol_before_comparing_input_scope(manuscript,monkeypatch,changed):
+    task,run,_=returned_invalid_draft(manuscript,monkeypatch)
+    meta=db.loads(run['manifest']);section=security.require_section(meta['section_id'])
+    raw=db.dumps({'paragraphs':[{'text':'原响应只作为待核验候选复用。'}]})
+    saved={**meta,'writing_stage':'candidate_format_repair','candidate_format_attempt':2,
+           'output_blob':security.put_blob(raw.encode('utf-8'))}
+    db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,created_at) VALUES(?,?,?,?,?,?,?,?)',
+        ('protocol-repair',task['id'],task['project_id'],'completed','fixture','openai',db.dumps(saved),db.now()))
+    rebuilt={k:v for k,v in meta.items() if k not in ('model_view_version','generation_intent_revision','verification_scope_version','revision_protocol_version')}
+    if changed=='source_ids':rebuilt['source_ids']=['a-source-not-in-the-original-request']
+    elif changed!='none':
+        payload=db.loads(task['payload'],{})
+        payload[changed]=1 if changed=='generation_intent_revision' else 'different-protocol-version'
+        task={**task,'payload':db.dumps(payload)}
+    result=writing_flow.completed_candidate_response(task,section,{},rebuilt,tasks.candidate_from_text)
+    if changed=='none':
+        assert result and result['run_id']=='protocol-repair' and result['unverified_candidate_resume']
+        assert rebuilt['model_view_version']==db.loads(task['payload']).get('model_view_version','legacy')
+    else:assert result is None
+
+
+@pytest.mark.parametrize('change',['none','source_scope','tamper','unknown','degraded'])
+def test_returned_unsupplied_reference_enters_repair_only_with_exact_inputs(manuscript,monkeypatch,change):
+    task,run,_=returned_invalid_draft(manuscript,monkeypatch)
+    meta=db.loads(run['manifest']);section=security.require_section(meta['section_id'])
+    raw=db.dumps({'paragraphs':[{'text':'这项文献判断尚待修复。','reference_ids':['unprovided']}]})
+    sha=security.put_blob(raw.encode('utf-8'))
+    meta['output_blob']=sha
+    db.execute('UPDATE generation_runs SET manifest=? WHERE id=?',(db.dumps(meta),run['id']))
+    current=deepcopy(meta)
+    if change=='source_scope':current['source_ids']=['changed']
+    elif change=='tamper':security.safe_object(sha).write_text(raw+' ',encoding='utf-8')
+    elif change=='unknown':db.execute("UPDATE generation_runs SET status='outcome_unknown' WHERE id=?",(run['id'],))
+    elif change=='degraded':
+        saved=db.loads(task['result']);saved['invalid_output']['degraded']=True
+        db.execute('UPDATE tasks SET result=? WHERE id=?',(db.dumps(saved),task['id']))
+    context={'references':[]}
+    result=writing_flow.completed_candidate_response(task,section,context,current,
+        lambda text:tasks.candidate_for_context(text,context))
+    if change=='none':
+        assert result['text']==raw and result['run_id']==run['id']
+        assert result['candidate_contract_repair_resume']
+        assert tasks.candidate_for_context(result['text'],context)[0] is None
+    else:assert result is None
+    assert not db.rows('SELECT * FROM revisions')

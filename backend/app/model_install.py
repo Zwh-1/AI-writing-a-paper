@@ -1,5 +1,5 @@
 """Download data-only ONNX models, verifying Git/LFS content hashes before activation."""
-import concurrent.futures,hashlib,json,os,urllib.parse,time,threading,uuid
+import concurrent.futures,hashlib,json,os,re,urllib.parse,time,threading,uuid
 from pathlib import Path
 import httpx
 from .config import ROOT
@@ -20,6 +20,25 @@ def directory(model):
         if not isinstance(active,str) or not active.isalnum():raise ValueError('Invalid model version')
         return base/'versions'/active
     except (OSError,ValueError,KeyError):return base
+
+def _staging_directory(model,revision):
+    if not isinstance(revision,str) or not revision.isascii() or not revision.isalnum():
+        raise ValueError('模型仓库修订号无效')
+    return base_directory(model)/'staging'/revision
+
+def _repository_info(repo,endpoint):
+    cached=ROOT/'.runtime/neural-model-info-mirror.json'
+    saved=json.loads(cached.read_text(encoding='utf-8')) if cached.exists() else {}
+    if saved.get('id')==repo and saved.get('sha'):return saved
+    from .network import proxy_for
+    with httpx.Client(timeout=httpx.Timeout(60,connect=20),proxy=proxy_for(endpoint),trust_env=False,follow_redirects=True) as client:
+        response=client.get(endpoint+'/api/models/'+repo+'?blobs=true')
+        response.raise_for_status()
+        info=response.json()
+    if not isinstance(info,dict) or info.get('id') not in (None,repo):
+        raise ValueError('模型仓库信息无效')
+    return info
+
 def status(model,force=False,cancel=None,_folder=None):
     folder=_folder or directory(model);p=folder/'verified-model.json'
     try:manifest=json.loads(p.read_text(encoding='utf-8')) if p.is_file() else None
@@ -69,27 +88,46 @@ def status(model,force=False,cancel=None,_folder=None):
         'loaded_instances':_LOADED.get(model,[])}
 def download(model,endpoint='https://hf-mirror.com'):
     from filelock import FileLock
+    if model not in SPECS:raise ValueError('当前下载器仅支持已登记的模型')
     base=base_directory(model);base.mkdir(parents=True,exist_ok=True)
     with FileLock(base/'download.lock',timeout=1800):
-        version=uuid.uuid4().hex;folder=base/'versions'/version
-        manifest=_download(model,endpoint,folder)
-        if not status(model,force=True,_folder=folder)['ready']:raise ValueError('新模型版本磁盘校验失败，未激活')
-        temporary=base/'active.json.tmp';temporary.write_text(json.dumps({'version':version}),encoding='utf-8')
+        repo=SPECS[model][0];info=_repository_info(repo,endpoint);revision=info.get('sha')
+        stage=_staging_directory(model,revision)
+        versions=base/'versions';versions.mkdir(parents=True,exist_ok=True)
+        # A crash after staging is promoted but before active.json is replaced is
+        # recoverable without another network transfer.
+        for installed in sorted(versions.iterdir()):
+            if not installed.is_dir():continue
+            try:existing=json.loads((installed/'verified-model.json').read_text(encoding='utf-8'))
+            except (OSError,ValueError):continue
+            if existing.get('repository_revision')!=revision or not status(model,force=True,_folder=installed)['ready']:continue
+            version=installed.name
+            manifest=existing
+            break
+        else:
+            if not status(model,force=True,_folder=stage)['ready']:
+                _download(model,endpoint,stage,info=info)
+            checked=status(model,force=True,_folder=stage)
+            if not checked['ready']:raise ValueError('新模型版本磁盘校验失败，未激活')
+            manifest=checked['manifest']
+            target=versions/revision
+            if target.exists():
+                suffix=hashlib.sha256(json.dumps(manifest['files'],sort_keys=True).encode()).hexdigest()[:12]
+                target=versions/(revision+suffix)
+            if target.exists():raise ValueError('模型版本目录已存在，未覆盖现有文件')
+            os.replace(stage,target)
+            version=target.name
+        temporary=base/('active-'+uuid.uuid4().hex+'.tmp')
+        temporary.write_text(json.dumps({'version':version}),encoding='utf-8')
         os.replace(temporary,base/'active.json')
         status(model,force=True)
         return manifest
 
-def _download(model,endpoint,target_folder=None):
+def _download(model,endpoint,target_folder=None,*,info=None):
     if model not in SPECS:raise ValueError('当前下载器仅支持已登记的模型')
     if endpoint not in ('https://hf-mirror.com','https://huggingface.co'):raise ValueError('模型下载地址未登记')
     spec=SPECS[model];repo,model_file=spec[:2];local_file=spec[2] if len(spec)>2 else model_file;folder=target_folder or directory(model);folder.mkdir(parents=True,exist_ok=True)
-    cached=ROOT/'.runtime/neural-model-info-mirror.json'
-    saved=json.loads(cached.read_text(encoding='utf-8')) if cached.exists() else {}
-    if saved.get('id')==repo and saved.get('sha'):info=saved
-    else:
-        from .network import proxy_for
-        with httpx.Client(timeout=httpx.Timeout(60,connect=20),proxy=proxy_for(endpoint),trust_env=False,follow_redirects=True) as c:
-            response=c.get(endpoint+'/api/models/'+repo+'?blobs=true');response.raise_for_status();info=response.json()
+    info=info or _repository_info(repo,endpoint)
     required={'README.md','LICENSE','LICENSE.txt','config.json','tokenizer.json','tokenizer_config.json','special_tokens_map.json',model_file,'vocab.txt'}
     entries=[item for item in info.get('siblings',[]) if item['rfilename'] in required]
     if model_file not in {item['rfilename'] for item in entries}:raise ValueError('模型仓库缺少已登记的ONNX文件')

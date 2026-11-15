@@ -42,7 +42,7 @@ def effective(run):
             'actual_known':present and all(actual[name] is not None for name in ('base_url','model','protocol','credential_hash'))}
 
 
-def config_for(run):
+def config_for(run, *, copy=True):
     """Return only configuration whose identity is justified by this run."""
     row=dict(run);meta=_object(row.get('manifest'));identity=effective(row)
     if identity['source']=='actual':
@@ -50,7 +50,9 @@ def config_for(run):
         if not configuration:configuration=_object(meta.get('provider_snapshot'))
     elif identity['source']=='legacy_requested':configuration=_object(meta.get('provider'))
     else:configuration={}
-    return {**deepcopy(configuration),**identity['effective']}
+    # Read-only projections can borrow nested pricing evidence. Callers that
+    # edit a configuration retain the independent copy used historically.
+    return {**(deepcopy(configuration) if copy else configuration),**identity['effective']}
 
 
 def project(run):

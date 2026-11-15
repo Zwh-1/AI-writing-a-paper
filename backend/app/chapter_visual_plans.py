@@ -11,8 +11,10 @@ def target_groups(section):
     mapping={'database':r'数据库|数据模型|表结构|字段','frontend':r'前端|页面|界面|交互',
              'api':r'接口|路由','testing':r'测试|实验|验证','execution':r'结果|执行|实测|测量','requirements':r'需求|场景|角色'}
     selected={key for key,pattern in mapping.items() if re.search(pattern,text)}
-    defaults={'requirements':{'requirements'},'system_design':{'database','frontend','api'},
+    defaults={'requirements':{'requirements','frontend','api'},'system_design':{'database','frontend','api'},
               'implementation':{'frontend','api'},'results':{'testing','execution'}}
+    if kind=='requirements' and 'requirements' in selected:
+        selected.update({'frontend','api'})
     return selected & defaults.get(kind,set()) if selected or not generic else defaults.get(kind,set())
 
 
@@ -49,7 +51,7 @@ def build(section,materials):
         plans.append({'id':'visualplan-'+digest([materials['snapshot_id'],kind,group,spec])[:24],
                       'group':group,'spec':spec,'material_ids':[row['id'] for row in rows],
                       'evidence_ids':ids,'paragraph_task':task,'terms':list(dict.fromkeys(terms)),
-                      'policy':'本项是候选，按本节问题选用；解释具体关系和设计理由，不逐格复读。来源和阅读范围保留在记录中，不复制进图题。'})
+                      'policy':'完整章节生成时，逐项使用本章相关且已有依据的计划；解释具体字段、节点、路由、用例或记录及其关系和设计理由，不逐格复读。来源和阅读范围保留在记录中，不复制进图题。'})
     tables=materials['database_tables'];pages=materials['frontend_pages'];routes=materials['api_routes'];tests=materials['test_cases']
     if kind=='system_design':
         for table in tables:
@@ -119,7 +121,7 @@ def build(section,materials):
             if edges:
                 add('database',{'kind':'er','title':'核心数据表的外键关系','entities':entities,'edges':edges},selected,
                     '解释外键两端的字段对应和可空/唯一条件；父记录可以没有子记录，唯一外键也不保证每个父记录恰有一个子记录。图为物理引用关系，不能当作完整概念模型。',
-                    [row['name'] for row in selected])
+                    [row['name'] for row in selected]+[column for _,_,foreign in relations for column in foreign['columns']])
     if pages and kind in {'requirements','system_design'}:
         # Source-backed UI text describes an interface; a path alone is not a requirement.
         meaningful=[page for page in pages if page.get('labels')]
@@ -136,6 +138,17 @@ def build(section,materials):
                 task='解释页面如何组织用户输入与操作，围绕实际界面要素分析设计，不列函数调用清单。'
             add(group,{'kind':'three_line_table','title':title,'headers':headers,'rows':rows,'note':''},meaningful,task,
                 [label for page in meaningful for label in page['labels'][:5]])
+    if pages and kind=='requirements':
+        for page in pages[:2]:
+            if not page.get('components'):continue
+            component=page['components'][0]
+            label=page.get('labels',[page['route']])[0] if page.get('labels') else page['route']
+            add('frontend',{'kind':'structure','title':label+'入口与实现模块关系',
+                            'nodes':[{'id':'page','label':label,'shape':'process'},
+                                     {'id':'component','label':component['name'],'shape':'process'}],
+                            'edges':[{'source':'page','target':'component','label':'页面实现'}]},[page],
+                '结合入口和实际导入的实现模块说明功能落点；这是静态依赖关系，不据此推断角色权限、运行顺序或操作结果。',
+                [page['route'],label,component['name']])
     if pages and kind=='implementation':
         # One bounded graph per feature keeps unrelated roles and long symbols apart.
         for page in pages[:2]:
@@ -151,11 +164,12 @@ def build(section,materials):
             add('frontend',{'kind':'structure','title':(label+'功能调用关系') if page.get('labels') else component['name']+'的调用关系','nodes':nodes,'edges':edges},[page],
                 '解释该功能的实现模块与具体调用职责；这是静态依赖关系，运行先后、校验及异常处理须另据处理函数。',
                 [page['route'],component['name'],*[call['symbol'] for call in page['api_calls']]])
-    if routes and kind=='implementation':
-        add('api',{'kind':'three_line_table','title':'核心接口与请求方式','headers':['请求方式','路由片段'],
+    if routes and kind in {'requirements','implementation'}:
+        title='已声明服务端路由与请求方式' if kind=='requirements' else '核心接口与请求方式'
+        add('api',{'kind':'three_line_table','title':title,'headers':['请求方式','路由片段'],
                    'rows':[[row['method'],row['route']] for row in routes],
                    'note':'路由片段以服务端声明为准，完整地址还包含挂载前缀。'},routes,
-            '解释这些接口分别服务什么业务动作及边界，处理逻辑没有给出时不能补造校验、事务或返回结果。',[row['route'] for row in routes])
+            '解释已声明路由与页面操作的对应关系；处理逻辑没有给出时不能补造角色权限、校验、事务或返回结果。',[row['route'] for row in routes])
     if tests and kind=='results':
         mode={'normal':'未提供执行记录','skip':'已跳过（skip）','todo':'待实现（todo）','only':'仅选定执行（only）；未提供执行记录'}
         add('testing',{'kind':'three_line_table','title':'测试设计与执行状态','headers':['用例定义','断言方式','执行状态'],
@@ -233,16 +247,32 @@ def proposals(candidate,context,paragraph_node_ids=None):
     return result
 
 
+def _has_visual_anchor(text,terms):
+    generic={'api','case','data','id','key','name','result','state','status','table','test','title','type','value'}
+    value=text.casefold()
+    for term in terms:
+        if not isinstance(term,str):continue
+        term=term.strip()
+        if re.search(r'[\u3400-\u9fff]',term):
+            if len(term)>=2 and term in text:return True
+        elif len(term)>=3 and term.casefold() not in generic and term.casefold() in value:
+            return True
+    return False
+
+
 def findings(section,candidate,context):
     materials=context.get('chapter_materials')
     if not materials or context.get('operation')!='generate' or context.get('scope')=='selected_paragraphs':return []
-    plans={row['id']:row for row in materials['visual_plans']};used=set()
-    for paragraph in candidate.get('paragraphs',[]):used.update(paragraph.get('visual_plan_ids',[]))
+    plans={row['id']:row for row in materials['visual_plans']};used=set();explanations={}
+    for paragraph in candidate.get('paragraphs',[]):
+        for pid in paragraph.get('visual_plan_ids',[]):
+            used.add(pid);explanations[pid]=paragraph.get('text','')
     # Equivalent direct proposals are accepted; the supplied source-bound
     # structure remains the comparison, not a generic illustration template.
     for proposal in candidate.get('visuals',[]):
         for pid,plan in plans.items():
-            if proposal.get('spec')==plan['spec'] and set(plan['evidence_ids'])<=set(proposal.get('evidence_ids',[])):used.add(pid)
+            if proposal.get('spec')==plan['spec'] and set(plan['evidence_ids'])<=set(proposal.get('evidence_ids',[])):
+                used.add(pid);explanations[pid]=proposal.get('explanation','')
     if re.search(r'纯文字|仅(?:输出|生成)文字|不(?:插入|生成|使用)图表',context.get('instruction','')):return []
     request_text=' '.join(str(value or '') for value in (context.get('instruction'),section.get('goal'),section.get('title')))
     requested={kind for kind,pattern in {'er':r'(?i:ER)\s*图|实体关系图','use_case':r'用例图',
@@ -255,19 +285,27 @@ def findings(section,candidate,context):
                  'message':'本节明确要求的图种尚未提供：'+kind+'；需按实际依据生成，材料不足则补读并说明缺口。',
                  'repair_query':'根据本节明确图种要求补充真实元素及关系，不用其他图表替代。',
                  'method':'explicit_visual_requirement','semantic_support':'not_granted'} for kind in sorted(missing)]
-    if used & set(plans):return []
-    if any(row.get('project_material_ids') or any(term and term in row.get('text','') for plan in plans.values() for term in plan['terms']) for row in candidate.get('paragraphs',[])):return []
-    required=target_groups(section) & {plan['group'] for plan in plans.values()}
-    covered={plans[pid]['group'] for pid in used if pid in plans}
     result=[]
-    for group in sorted(required-covered):
-        plan=next(plan for plan in plans.values() if plan['group']==group)
+    for pid in sorted(used & set(plans)):
+        plan=plans[pid];text=explanations.get(pid,'').casefold()
+        if _has_visual_anchor(text,plan.get('terms',[])):continue
+        index=next((i for i,row in enumerate(candidate.get('paragraphs',[]))
+                    if pid in row.get('visual_plan_ids',[])),0)
+        result.append({'kind':'chapter_material_visual_explanation','severity':'warning','paragraph_index':index,
+                       'message':'图表说明段没有点明图表中的具体字段、模块、路由、用例或记录。',
+                       'repair_query':plan['paragraph_task']+'说明段至少点出一个图表中的具体元素，并解释它与本节问题的关系。',
+                       'visual_plan_id':pid,'method':'visual_plan_explanation_grounding',
+                       'semantic_support':'not_granted'})
+    targets=target_groups(section)
+    for plan in plans.values():
+        if plan['group'] not in targets or plan['id'] in used:continue
         points={point for card in context.get('argument_plan',{}).get('paragraph_cards',[])
                 if plan['id'] in card.get('visual_plan_ids',[]) for point in card.get('point_ids',[])}
         at=next((index for index,row in enumerate(candidate.get('paragraphs',[]))
                  if not row.get('preserve_node_id') and points & set(row.get('brief_points',[]))),0)
         result.append({'kind':'chapter_material_unused','severity':'warning','paragraph_index':at,
-                       'message':'本节尚未结合具体项目材料展开说明，请补充与本节问题有关的字段、操作或测试条件；可选用候选图表：'+plan['spec']['title'],
+                       'message':'本节缺少一项与已读取项目材料对应的图表及解释段落：'+plan['spec']['title'],
                        'repair_query':plan['paragraph_task'],'visual_plan_id':plan['id'],
-                       'method':'project_material_visual_coverage','semantic_support':'not_granted'})
+                       'method':'project_material_visual_coverage','semantic_support':'not_granted',
+                       'visual_group':plan['group'],'visual_kind':plan['spec'].get('kind')})
     return result

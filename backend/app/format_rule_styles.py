@@ -9,6 +9,7 @@ def properties(text):
     font=re.search(r'宋体|黑体|楷体|仿宋',compact)
     if font:result['font']=font[0]
     if re.search(r'TimesNewRoman',compact,re.I):result['latin_font']='Times New Roman'
+    if '文字颜色为黑色' in compact or '字体颜色为黑色' in compact:result['font_color']='000000'
     size=re.search('|'.join(sorted(SIZES,key=len,reverse=True)),compact)
     if size:result['font_size']=SIZES[size[0]]
     spacing=re.search(r'固定(?:行距)?[：:]?(\d+(?:\.\d+)?)(?:pt|磅)',compact,re.I)
@@ -83,8 +84,17 @@ def compile_rule(rule):
         header=text.split('19.')[0]
         if 'Abstract' in header and ('小三' in header or '居中' in header):add('abstract_en_heading',header,{'font':'Times New Roman','page_break_before':True})
         keyword=line(r'(?:20\.|Keywords)')
-        if keyword and '关键词' in text:add('abstract_en_keywords',keyword,{'font':'Times New Roman'})
+        if keyword and '关键词' in text:
+            add('abstract_en_keywords',keyword,{'font':'Times New Roman',**({'label_brackets':True} if '加方括号' in keyword else {})})
     if rule.get('scope') in ('reference','references') and '仅针对参考文献条目' in note:add('references_body',text)
+    if rule.get('scope') in ('reference','references') and '仅针对参考文献标题' in note:add('reference_heading',text)
+    if '仅针对论文表格' in note:
+        add('table_body',text)
+        outer=re.search(r'顶线[、和]?底线(?:宽度)?(?:设置为|为)?(\d+(?:\.\d+)?)磅',compact)
+        header=re.search(r'栏目线(?:宽度)?(?:设置为|为)?(\d+(?:\.\d+)?)磅',compact)
+        if outer:result.setdefault('table_body',{})['outer_rule_points']=float(outer[1])
+        if header:result.setdefault('table_body',{})['header_rule_points']=float(header[1])
+    if '仅针对全文文字颜色' in note:add('body',text)
     return result
 
 

@@ -34,8 +34,8 @@ def application(rule, matched_parts=(), include_statement=False):
     return value
 
 
-def for_context(rules):
-    return [application(rule) for rule in rules]
+def for_context(rules, *, include_statement=False):
+    return [application(rule, include_statement=include_statement) for rule in rules]
 
 
 def parse_reviews(value, applications, paragraphs):

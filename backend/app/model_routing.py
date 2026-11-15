@@ -170,7 +170,8 @@ def call(executor,task,system,user,manifest,images=None):
         selected=provider.apply_request_options(priced_config(c,k),options)
         if manifest.get('agent_transport') or (existing or {}).get('config',{}).get('agent_transport'):
             agent_cfg=(existing or {}).get('config',{})
-            selected.update(agent_transport=True,streaming=False,json_mode=agent_cfg.get('json_mode',True))
+            text_stream=bool(agent_cfg.get('agent_text_streaming') and selected.get('streaming') and selected['protocol']=='openai')
+            selected.update(agent_transport=True,streaming=text_stream,agent_text_streaming=text_stream,json_mode=agent_cfg.get('json_mode',True))
             if agent_cfg.get('max_output_tokens'):
                 selected['max_output_tokens']=min(int(selected['max_output_tokens']),int(agent_cfg['max_output_tokens']))
         if images:selected.update(streaming=False,json_mode=False)
@@ -191,7 +192,7 @@ def call(executor,task,system,user,manifest,images=None):
                 existing.update(config=dict(selected),key=k,route='gpt')
         return result
     if forced:
-        if not available:raise provider.ProviderError('GPT 备选尚未配置完成，请在接口与设置中检测并选择 GPT 模型')
+        if not available:raise provider.ProviderError('GPT 备选尚未配置完成，请在模型接口中检测并选择 GPT 模型')
         return execute(backup,backup_key,'gpt',automatic.get('reason'))
     if images and not primary.get('supports_images',False) and not strict_primary:
         if not available or not backup.get('supports_images'):raise provider.ProviderError('当前 DeepSeek 未启用图片能力，GPT 备选也未就绪；可先使用本地 OCR，或完成 GPT 图片模型配置')

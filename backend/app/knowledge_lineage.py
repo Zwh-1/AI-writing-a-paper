@@ -257,11 +257,13 @@ def allow_remote_history(pid,refs):
         queue.extend(references(pid,kind,identity))
     return True
 
-def changed(pid, kind, identity, note):
+def changed(pid, kind, identity, note, *, related=()):
     # Safe during early migrations and old-version fixture creation.
     if not db.one("SELECT name FROM sqlite_master WHERE name='knowledge_events'"):return
     eid=db.uid();db.execute('INSERT INTO knowledge_events(id,project_id,kind,source_type,source_id,note,created_at) VALUES(?,?,?,?,?,?,?)',(eid,pid,'invalidate',kind,identity,note,db.now()))
-    queue=[(kind,identity)];seen=set()
+    # A whole-document version change shares one traversal across its old
+    # units; their overlapping descendants must not be revisited per unit.
+    queue=[(kind,identity),*related];seen=set()
     while queue:
         typ,uid=queue.pop(0)
         if (typ,uid) in seen:continue

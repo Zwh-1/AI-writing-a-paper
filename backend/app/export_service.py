@@ -16,6 +16,14 @@ def prepare(pid, options):
     reviews.run(pid)
     with db.transaction():
         frozen = freeze(pid)
+        from .paper_frontmatter import resolve as frontmatter_policy, selected as frontmatter_originals
+        try:
+            policy = frontmatter_policy(frozen['settings'].get('frontmatter:' + pid))
+            originals = frontmatter_originals(policy)
+            if options.get('preserve_template') and (not policy['cover_enabled'] or originals):
+                raise ValueError('完整模板模式保留模板自带的封面与声明；使用独立文件或关闭封面时，请取消“保留模板”后导出')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         from .academic_standards import report as bibliography_report
         standards=frozen['settings']['academic_standards:'+pid]
         cited_ids={row['reference_id'] for row in frozen['citations']}
@@ -88,17 +96,30 @@ def markdown(pid, prepared):
     from .config import DATA
     from .export_checks import markdown_document
     from .documents import nodes
-    frozen = prepared['snapshot']; identity = db.uid(); folder = DATA / 'exports' / identity
+    frozen = prepared['snapshot']; export_id = db.uid(); folder = DATA / 'exports' / export_id
     folder.mkdir(parents=True, exist_ok=True)
+    from .figure_standards import DEFAULT,inventory
+    snapshots=[{'section':s,'revision':frozen['revisions'][s['id']],
+        'document':db.loads(frozen['revisions'][s['id']]['document'],{})}
+        for s in frozen['sections'] if s['id'] in frozen['revisions']]
+    policy={**DEFAULT,**(frozen['settings'].get('figure_policy:'+pid) or {})}
+    policy['_format_hash']=hashlib.sha256(db.dumps({'format':frozen['settings'].get('format:'+pid) or {},
+        'template':frozen['settings'].get('template:'+pid)}).encode()).hexdigest()
+    figure_rows=inventory(pid,policy,snapshots,frozen['artifacts'],section_plan=frozen['sections'])
+    by_id={s['id']:s for s in frozen['sections']}
     parts = ['# ' + frozen['project']['title']]
     for section in frozen['sections']:
+        depth=2;parent=section.get('parent_id');seen={section['id']}
+        while parent in by_id and parent not in seen:
+            seen.add(parent);depth+=1;parent=by_id[parent].get('parent_id')
+        parts.append('#'*min(depth,6)+' '+section['title'])
         revision = frozen['revisions'].get(section['id'])
         if revision:
-            parts.append(markdown_document(db.loads(revision['document'], {})))
+            parts.append(markdown_document(db.loads(revision['document'], {}),figure_rows,section['id']))
     from .bibliography_format import render as render_reference
     used_refs=list(dict.fromkeys(row['reference_id'] for row in frozen['citations']))
-    for index,identity in enumerate(used_refs,1):
-        parts=[part.replace('[cite:'+identity+']','['+str(index)+']') for part in parts]
+    for index,reference_id in enumerate(used_refs,1):
+        parts=[part.replace('[cite:'+reference_id+']','['+str(index)+']') for part in parts]
     if used_refs:
         parts.append('## 参考文献')
         parts.extend('['+str(index)+'] '+render_reference(db.loads(frozen['references'][identity]['metadata'],{}),
@@ -115,5 +136,5 @@ def markdown(pid, prepared):
             picture.convert('RGB').save(folder/('图-'+resource_id+'.png'),format='PNG')
     (folder / 'knowledge-trace.json').write_text(db.dumps({'knowledge':frozen.get('graph_wiki', {}),'research':frozen.get('research_trace',{})}), encoding='utf-8')
     (folder / 'academic-standards.json').write_text(db.dumps(prepared['checks']['bibliography']),encoding='utf-8')
-    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)', (identity, pid, db.dumps({'mode': prepared['mode']}), 'document.md', 'ready', db.now()))
-    return {'export_id': identity, 'download': f'/api/v1/exports/{identity}/files/document.md'}
+    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)', (export_id, pid, db.dumps({'mode': prepared['mode']}), 'document.md', 'ready', db.now()))
+    return {'export_id': export_id, 'download': f'/api/v1/exports/{export_id}/files/document.md'}

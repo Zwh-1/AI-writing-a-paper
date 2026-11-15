@@ -1,9 +1,10 @@
 """One research engine for writing, assistants and paper review."""
-import base64,json,os,queue,subprocess,sys,threading,time
+import base64,json,os,queue,subprocess,sys,time
 from datetime import datetime
 from fastapi import HTTPException
 from .. import db,security,tasks,provider
 from ..config import ROOT,DATA
+from ..worker_io import WorkerIO,FrameTooLarge
 from . import journal,checkpoints,artifacts,health,model_bridge,tool_bridge,delegation,reports,timing,collaboration
 from .contracts import RPC,ResearchStop,ResearchResultV1,digest
 
@@ -235,10 +236,13 @@ def _run(task,adapter,*,mode='chapter_research',episode_key='initial'):
     if current['status'] in ('completed','limited') and current['result_blob']:
         adapter.validate();return journal.read(current['result_blob'])
     if current['status'] in ('stale','cancelled','outcome_unknown'):raise ResearchStop(current['status'],current.get('pause_reason') or '研究暂停，不能自动重发')
-    incoming=queue.Queue(maxsize=2);logs=DATA/'logs';logs.mkdir(parents=True,exist_ok=True)
+    logs=DATA/'logs';logs.mkdir(parents=True,exist_ok=True)
     # Keep OS runtime essentials only. No model, tracing or cloud credentials enter the child.
     environment={k:v for k,v in os.environ.items() if k.upper() in ('SYSTEMROOT','WINDIR','TEMP','TMP','PATH','COMSPEC','PATHEXT','SYSTEMDRIVE','NUMBER_OF_PROCESSORS')}
-    process=None;reader=None
+    process=None;channel=None
+    def check():
+        journal.fence(task,current)
+        if timing.remaining(current,policy)<=0:raise ResearchStop('limited','研究活动执行时限已到，等待输入与调度时间不计入')
     try:
         readiness=health.status()
         if not readiness['installed'] or not readiness['dependency_integrity_verified']:raise HTTPException(422,'独立Deep Agents组件未安装或依赖完整性校验未通过')
@@ -258,36 +262,25 @@ def _run(task,adapter,*,mode='chapter_research',episode_key='initial'):
             'completed_delegations':delegation.committed_roles(current),
             'collaboration_enabled':collaboration.enabled(task),
             'model_profile':{'max_input_tokens':max(4096,configuration['context_limit']-configuration['max_output_tokens']),'max_output_tokens':configuration['max_output_tokens']}}
+        initial_frame=(db.dumps(packet)+'\n').encode('utf-8')
+        if len(initial_frame)>policy['rpc_frame_bytes']:raise ResearchStop('limited','研究输入超过RPC容量')
         with (logs/('deepagent-'+current['id']+'.log')).open('ab') as log:
-            process=subprocess.Popen([sys.executable,'-I','-X','utf8',str(ROOT/'services/deepagents_worker/main.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,env=environment,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            def consume():
-                try:
-                    while True:
-                        line=process.stdout.readline(policy['rpc_frame_bytes']+1)
-                        if not line:incoming.put(None);return
-                        if len(line)>policy['rpc_frame_bytes'] or not line.endswith(b'\n'):incoming.put(ResearchStop('limited','研究RPC帧超过大小上限'));return
-                        incoming.put(json.loads(line))
-                except Exception as error:incoming.put(error)
-            reader=threading.Thread(target=consume,daemon=True);reader.start()
-            initial_frame=(db.dumps(packet)+'\n').encode('utf-8')
-            if len(initial_frame)>policy['rpc_frame_bytes']:raise ResearchStop('limited','研究输入超过RPC容量')
-            process.stdin.write(initial_frame);process.stdin.flush()
+            process=subprocess.Popen([sys.executable,'-I','-X','utf8',str(ROOT/'services/deepagents_worker/main.py')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,env=environment,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),start_new_session=os.name!='nt')
+            channel=WorkerIO(process,max_frame_bytes=policy['rpc_frame_bytes'])
+            channel.send(initial_frame,check)
             while True:
-                journal.fence(task,current)
-                if timing.remaining(current,policy)<=0:raise ResearchStop('limited','研究活动执行时限已到，等待输入与调度时间不计入')
-                try:message=incoming.get(timeout=0.5)
+                check()
+                try:line=channel.receive(timeout=0.5)
                 except queue.Empty:continue
-                if message is None:raise ResearchStop('failed','研究子进程提前结束，请查看本次研究诊断日志')
-                if isinstance(message,Exception):raise message
-                try:reply=dispatch(task,current,adapter,message,policy)
-                except BaseException:
-                    # No error becomes an ordinary tool observation unless explicitly classified.
-                    try:process.stdin.write((db.dumps({'id':message.get('id'),'status':'stopped'})+'\n').encode());process.stdin.flush()
-                    except (BrokenPipeError,OSError):pass
-                    raise
+                except FrameTooLarge as error:raise ResearchStop('limited','研究RPC帧超过大小上限') from error
+                if line is None:raise ResearchStop('failed','研究子进程提前结束，请查看本次研究诊断日志')
+                message=json.loads(line)
+                # On callback failure terminate in finally; even an error ACK
+                # can block forever when the child no longer reads stdin.
+                reply=dispatch(task,current,adapter,message,policy)
                 encoded=(db.dumps({'id':message['id'],'status':'succeeded','result':reply})+'\n').encode('utf-8')
                 if len(encoded)>policy['rpc_frame_bytes']:raise ResearchStop('limited','研究回调结果超过大小上限')
-                process.stdin.write(encoded);process.stdin.flush()
+                channel.send(encoded,check)
                 if message['type']=='complete' and 'result' in reply:return reply['result']
     except Exception as error:
         from ..task_scheduling import WorkUnitYield
@@ -299,10 +292,12 @@ def _run(task,adapter,*,mode='chapter_research',episode_key='initial'):
         journal.stop(task,current,status,security.redact(str(error)))
         raise
     finally:
-        if '_clock' in current:timing.save(task,current)
-        if process:
-            if process.poll() is None:process.terminate()
-            try:process.wait(timeout=3)
-            except subprocess.TimeoutExpired:process.kill();process.wait(timeout=3)
-            process.stdin.close();process.stdout.close()
-        if reader:reader.join(timeout=1)
+        try:
+            if '_clock' in current:timing.save(task,current)
+        finally:
+            if channel:channel.close()
+            elif process:
+                if process.poll() is None:process.terminate()
+                try:process.wait(timeout=3)
+                except subprocess.TimeoutExpired:process.kill();process.wait(timeout=3)
+                process.stdin.close();process.stdout.close()

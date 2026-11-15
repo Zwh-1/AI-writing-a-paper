@@ -1,0 +1,16 @@
+.core-research > summary { cursor: pointer; font-weight: 600; }
+.core-research > p { line-height: 1.65; }
+.core-research table { width: 100%; min-width: 790px; border-collapse: collapse; margin-top: 12px; }
+.core-research th, .core-research td { text-align: left; vertical-align: top; padding: 14px; border-bottom: 1px solid var(--border, #dce5e3); min-width: 120px; }
+.core-research thead th { background: #f4f8f6; font-size: 13px; }
+.core-research tbody th { min-width: 175px; max-width: 240px; }
+.core-research td details { margin: 0 0 10px; }
+.core-research td summary { white-space: normal; line-height: 1.6; }
+.core-research blockquote { margin: 12px 0; padding: 8px 12px; border-left: 3px solid #a5c7bb; background: #f7faf8; line-height: 1.7; overflow-wrap: anywhere; }
+.core-research fieldset { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 14px; margin: 16px 0; padding: 16px; border: 1px solid var(--border, #dce5e3); border-radius: 8px; }
+.core-research fieldset label { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.core-research input, .core-research textarea { width: 100%; box-sizing: border-box; }
+.core-research textarea { min-height: 72px; }
+.core-research > details { margin: 12px 0; padding: 12px; border: 1px solid var(--border, #dce5e3); border-radius: 8px; }
+.core-research li { margin: 6px 0; line-height: 1.6; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .core-research fieldset { grid-template-columns: minmax(0, 1fr); } }

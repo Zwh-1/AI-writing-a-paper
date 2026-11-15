@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import urlsplit
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from . import db, provider, security,provider_identity
 
@@ -140,7 +140,61 @@ def resolve_config(pid, cfg, key):
     return result
 
 
-def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_run_id=None):
+def _bounded_revision_ancestors(pid,parent_id,paper_hash,budget_limit,child_id=None):
+    """Trust native bidirectional revision links, under the original work cap."""
+    if not finite(budget_limit) or budget_limit<=0:return []
+    ancestors=[];seen={child_id} if child_id else set()
+    while parent_id:
+        if parent_id in seen or len(ancestors)>=64:return []
+        seen.add(parent_id)
+        parent=db.one('SELECT * FROM tasks WHERE id=? AND project_id=?',(parent_id,pid))
+        if not parent or parent['kind']!='write_paper' or parent['status']!='succeeded':return []
+        payload=db.loads(parent['payload'],{});output=db.loads(parent.get('result'),{}) or {}
+        if (not output.get('complete') or output.get('adoption') or not isinstance(paper_hash,str)
+                or len(paper_hash)!=64 or output.get('paper_hash')!=paper_hash
+                or not finite(payload.get('budget_limit')) or payload['budget_limit']<=0):return []
+        if child_id:
+            if output.get('superseded_by_task_id')!=child_id:return []
+        elif output.get('superseded_by_task_id'):return []
+        ancestors.append((parent_id,payload))
+        child_id=parent_id;parent_id=payload.get('revision_source_task_id');paper_hash=payload.get('source_paper_hash')
+    if not ancestors:return []
+    from .budget_usage import charge_tasks
+    ceiling=ancestors[-1][1]['budget_limit']
+    if charge_tasks(pid,[identity for identity,_ in ancestors])+budget_limit>ceiling+1e-9:return []
+    for index,(_,payload) in enumerate(ancestors[:-1]):
+        older=[identity for identity,_ in ancestors[index+1:]]
+        if charge_tasks(pid,older)+payload['budget_limit']>ceiling+1e-9:return []
+    return ancestors
+
+
+def _approved_scope_unknowns(pid,scopes,cfg,credential_hash):
+    result=set()
+    for identity,payload in scopes:
+        approved=set(payload.get('acknowledged_run_ids',[]))
+        if not approved:continue
+        for run in db.rows("SELECT * FROM generation_runs WHERE project_id=? AND task_id=? AND status='outcome_unknown'",(pid,identity)):
+            if run['id'] not in approved:continue
+            projection=provider_identity.effective(run)
+            if (projection['actual_known'] and projection['effective']['currency']==cfg.get('currency')
+                    and provider_identity.matches(run,cfg,credential_hash)):result.add(run['id'])
+    return result
+
+
+def acknowledged_unknown_runs(pid, task, cfg, credential_hash):
+    """A manuscript resume consent is not a bill or a project-wide exemption."""
+    if not task:return set()
+    live=db.one('SELECT kind,status,payload FROM tasks WHERE id=? AND project_id=?',(task.get('id'),pid))
+    if not live or live['kind']!='write_paper' or live['status']!='running':return set()
+    payload=db.loads(live['payload'],{})
+    if not finite(payload.get('budget_limit')) or payload['budget_limit']<=0:return set()
+    scopes=[(task['id'],payload)]
+    scopes.extend(_bounded_revision_ancestors(pid,payload.get('revision_source_task_id'),
+        payload.get('source_paper_hash'),payload['budget_limit'],task['id']))
+    return _approved_scope_unknowns(pid,scopes,cfg,credential_hash)
+
+
+def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_run_id=None,manuscript_revision=None):
     rules = policy(pid)
     if exclude_run_id is not None:
         owned=db.one('SELECT project_id,task_id,status FROM generation_runs WHERE id=?',(exclude_run_id,))
@@ -168,6 +222,15 @@ def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_r
         raise BudgetExceeded('图像输入的计价上界尚无依据，已阻止收费请求；请使用具备完整图像计价依据的接口')
     if rules['block_on_unresolved'] or testing:
         exemptions = set(testing['historical_exemption_ids'])|set(testing.get('inflight_request_ids',[])) if testing else set()
+        acknowledged=acknowledged_unknown_runs(pid,task,cfg,key_hash(key)) if not testing else set()
+        if not testing and manuscript_revision is not None:
+            scopes=_bounded_revision_ancestors(pid,manuscript_revision.get('source_task_id'),
+                manuscript_revision.get('paper_hash'),manuscript_revision.get('budget_limit'))
+            acknowledged.update(_approved_scope_unknowns(pid,scopes,cfg,key_hash(key)))
+        exemptions.update(acknowledged)
+        if task:
+            from .ai_runtime.parallel import active_run_ids
+            exemptions.update(active_run_ids(task))
         if exclude_run_id is not None:exemptions.add(exclude_run_id)
         pending = any(r['id'] not in exemptions for r in db.rows("SELECT g.id FROM generation_runs g LEFT JOIN generation_billing_group_runs m ON m.run_id=g.id WHERE g.project_id=? AND g.status NOT IN ('rejected','failed_before_send') AND m.run_id IS NULL AND (g.status IN ('pending','sent','outcome_unknown') OR g.cost IS NULL)", (pid,)))
         if pending:
@@ -175,17 +238,19 @@ def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_r
         if unsupported_cost_runs(pid):
             raise BudgetExceeded('项目存在缺少计价或账单依据的已登记金额；请先补齐凭证，已阻止新增收费请求')
     return {'method': 'scoped_pricing_basis', 'basis': proof, 'currency': cfg['currency'], 'estimate_only': True,
+            **({'acknowledged_unknown_run_ids':sorted(acknowledged)} if (rules['block_on_unresolved'] or testing) and acknowledged else {}),
             **({'paid_testing': testing} if testing else {})}
 
 
-def estimate_basis(run, meta, usage):
-    cfg = provider_identity.config_for({**run,'manifest':meta})
-    identity=provider_identity.effective({**run,'manifest':meta})['effective']
+def estimate_basis(run, meta, usage, *, configuration=None, projection=None):
+    row = {**run, 'manifest': meta}
+    cfg = configuration if configuration is not None else provider_identity.config_for(row, copy=False)
+    projection = projection if projection is not None else provider_identity.effective(row)
+    identity=projection['effective']
     evidence = meta.get('cost_evidence', {})
     if identity['protocol'] == 'images':
         price = cfg.get('image_price')
         return {'formula': '1 × image_price', 'image_price': price, 'source': cfg.get('expense_pricing_basis')} if finite(price) and price == run['cost'] and source_for(cfg, identity['credential_hash']) else None
-    projection=provider_identity.effective({**run,'manifest':meta})
     requested=projection['requested'];actual=projection['effective']
     same_identity=all(actual[name]==requested[name] for name in ('base_url','model','protocol','credential_hash'))
     rates = {k: cfg.get(k) if cfg.get(k) is not None else evidence.get(k) if same_identity else None for k in ('input_price', 'output_price')}
@@ -269,28 +334,32 @@ def _unsupported_scan(pid):
     return found
 
 
+@db.read_session()
+@security.redaction_session()
 def ledger(pid):
     security.require_project(pid)
     records = db.rows('SELECT * FROM expense_evidence WHERE project_id=? ORDER BY rowid', (pid,))
     receipts = {r['run_id']: r for r in records if r['kind'] == 'receipt'}
+    records_by_id = {r['id']: r for r in records}
     groups = {r['id']: r for r in db.rows('SELECT * FROM generation_billing_groups WHERE project_id=?', (pid,))}
     members = {r['run_id']: r['group_id'] for r in db.rows('SELECT m.* FROM generation_billing_group_runs m JOIN generation_billing_groups b ON b.id=m.group_id WHERE b.project_id=?', (pid,))}
     items = []
     for run in db.rows('SELECT g.*,t.kind AS task_kind FROM generation_budget_usage g LEFT JOIN tasks t ON t.id=g.task_id WHERE g.project_id=? ORDER BY g.created_at DESC,g.id', (pid,)):
         meta, usage = db.loads(run['manifest'], {}), db.loads(run['usage'], {})
-        cfg = provider_identity.config_for(run)
+        run = {**run, 'manifest': meta}
+        cfg = provider_identity.config_for(run, copy=False)
         identity=provider_identity.effective(run)
         currency = cfg.get('currency')
         if identity['source']=='legacy_requested':currency=currency or meta.get('cost_evidence', {}).get('currency')
         kind, amount, basis = 'reservation', None, {}
         gaps = []
         gid = members.get(run['id'])
-        closure = closure_evidence(run)
+        closure = meta.get('expense_unverified_closure')
         if run['status'] in EXCLUDED:
             kind = 'excluded'
             basis = meta.get('transport_failure') or meta.get('transport_failure_audit') or {'status': run['status'], 'error': run['error']}
         elif closure:
-            saved = db.one('SELECT * FROM expense_evidence WHERE id=?', (closure,))
+            saved = records_by_id.get(closure)
             saved = db.loads(saved['content'], {}) if saved else {}
             kind, amount = 'unverified_closure', run['cost']
             basis = {'evidence_id': closure, 'reason': saved.get('reason'),
@@ -310,7 +379,7 @@ def ledger(pid):
             currency = basis.get('currency') or currency
         elif run['cost'] is not None:
             amount = run['cost']
-            basis = estimate_basis(run, meta, usage)
+            basis = estimate_basis(run, meta, usage, configuration=cfg, projection=identity)
             kind = 'supported_estimate' if basis else 'unsupported_cost'
             if not basis:
                 gaps.append('金额缺少可复算的用量、单价来源或可匹配的账单凭证')
@@ -323,6 +392,7 @@ def ledger(pid):
             gaps.append('原始快照未明确记录币种')
         if run['status'] in UNRESOLVED:
             gaps.append('远端是否完成或收费尚未证实，禁止把预留认作实际支出')
+        gaps.extend(provider.usage_anomalies(cfg,usage))
         items.append({'id': run['id'], 'task_id': run['task_id'], 'task_kind': run['task_kind'], 'model': identity['effective']['model'],
                       'provider_identity':identity,
                       'created_at': run['created_at'], 'status': run['status'], 'kind': kind, 'label': LABELS[kind],
@@ -555,8 +625,22 @@ def close_unverifiable_api(pid: str, body: dict):
 
 
 @router.get('/projects/{pid}/expenses')
-def expense_ledger(pid):
-    return ledger(pid)
+def expense_ledger(pid: str, limit: int | None = Query(None, ge=1, le=200),
+                   offset: int = Query(0, ge=0), filter: str = 'all'):
+    if filter not in ('all', 'gaps', *LABELS):
+        raise HTTPException(422, '费用记录筛选无效')
+    data = ledger(pid)
+    # Keep complete records for exports and existing integrations. The UI only
+    # transfers one page; totals and closure candidates still cover the project.
+    if limit is not None:
+        runs = data['runs']
+        matching = [r for r in runs if filter == 'all' or (bool(r['gaps']) if filter == 'gaps' else r['kind'] == filter)]
+        closable = [r for r in runs if r['kind'] == 'reservation']
+        data.update(total_count=len(runs), filtered_count=len(matching), offset=offset, limit=limit,
+                    closable_count=len(closable),
+                    closable_runs=[{k: r[k] for k in ('id', 'model', 'created_at', 'status', 'task_kind', 'reserved')}
+                                   for r in closable[:200]], runs=matching[offset:offset + limit])
+    return data
 
 
 @router.get('/projects/{pid}/expenses/export')
@@ -628,14 +712,14 @@ def observe_accounts(pid):
 
 
 @router.post('/usage/{rid}/receipt')
-async def upload_receipt(rid: str, file: UploadFile = File(...)):
-    return settle(rid, await file.read(2_000_001))
+def upload_receipt(rid: str, file: UploadFile = File(...)):
+    return settle(rid, file.file.read(2_000_001))
 
 
 @router.post('/projects/{pid}/expenses/tariffs/{profile}')
-async def upload_tariff(pid: str, profile: str, file: UploadFile = File(...)):
+def upload_tariff(pid: str, profile: str, file: UploadFile = File(...)):
     security.require_project(pid)
-    raw = await file.read(2_000_001)
+    raw = file.file.read(2_000_001)
     doc = load_document(raw)
     document_base(doc)
     captured = date_field(doc, 'captured_at')

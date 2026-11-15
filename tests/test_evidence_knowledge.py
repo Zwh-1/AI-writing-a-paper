@@ -253,7 +253,11 @@ def test_raw_preview_cannot_supply_unread_knowledge_unit(library,monkeypatch):
     cfg=provider.config();cfg['model']='test';db.set_setting('provider',cfg)
     monkeypatch.setattr(provider,'generate',lambda *a,**k:{'text':db.dumps({'paragraphs':[{'text':'伪造依据','knowledge_unit_ids':['unread-unit']}]}),'usage':{},'cost':0,'remote_id':'fixture','request_hash':'fixture'})
     task=tasks.enqueue(pid,'write',{'section_id':sid,'base_revision_id':None,'operation':'generate'})
-    with pytest.raises(ValueError,match='未读取'):tasks.writing(task,db.loads(task['payload'],{}))
+    result=tasks.writing(task,db.loads(task['payload'],{}))
+    assert result['document'] is None
+    assert 'unread-unit' in result['validation_error']
+    assert not db.rows('SELECT id FROM revisions WHERE section_id=?',(sid,))
+    assert not db.rows('SELECT c.id FROM citations c JOIN revisions r ON r.id=c.revision_id WHERE r.section_id=?',(sid,))
 
 
 def test_human_citation_review_requires_current_exact_claim(library):

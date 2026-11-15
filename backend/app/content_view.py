@@ -2,6 +2,23 @@
 from . import db
 from .source_access import require_file
 
+
+def current_rule_sources(pid,sources):
+    """Use the adopted layout for new rule work, retaining historical sources."""
+    from .knowledge_units import parse_current
+    heads={}
+    for fid in {row['file_id'] for row in sources}:
+        head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=? AND p.project_id=?',(fid,pid))
+        if head and head['strategy']=='layout' and parse_current(head) and db.one("SELECT id FROM sources WHERE file_id=? AND method='advanced_layout' AND json_extract(locator,'$.parse_id')=?",(fid,head['id'])):heads[fid]=head['id']
+    result=[]
+    for row in sources:
+        current=heads.get(row['file_id'])
+        if current:
+            if row['method']=='advanced_layout' and db.loads(row['locator'],{}).get('parse_id')==current:
+                result.append({**row,'page_text':row['text']})
+        elif row['method']!='advanced_layout':result.append(row)
+    return result
+
 def file_units(pid,fid,remote=False):
     original=require_file(pid,fid,remote)
     from . import knowledge_units

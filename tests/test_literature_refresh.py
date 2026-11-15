@@ -47,11 +47,13 @@ def test_fresh_literature_content_replaces_unchanged_cached_summary(library,monk
     assert db.loads(db.setting(refresh.state_key(gen,'previous:'+fid))['data'])==old
 
 
-def test_same_generation_reuses_its_new_readings(library,monkeypatch):
+def test_unchanged_readings_reused_across_generations_and_force_is_explicit(library,monkeypatch):
     c,pid,original=library;calls=fake_model(monkeypatch);task,result=execute(pid);before=len(calls)
     assert refresh.process(task,db.loads(task['payload']))['complete'] and len(calls)==before
     _,second=execute(pid)
-    assert second['complete'] and len(calls)>before
+    assert second['complete'] and len(calls)==before
+    _,forced=execute(pid,force_refresh=True)
+    assert forced['complete'] and len(calls)>before
 
 
 def test_resume_checks_current_source_instead_of_only_generation_id(library,monkeypatch):
@@ -77,11 +79,23 @@ def test_permission_change_keeps_previous_content(library,monkeypatch):
 def test_explicit_ranges_keep_every_original_character():
     page={'page':1,'title':'方法','text':'完整原文与限定条件。'*1000,'char_start':0,'char_end':11000,'scope':'complete_available_original_page_text'}
     page['char_end']=len(page['text'])
-    groups=refresh.chunks_for('研究文献',[page],{'context_limit':4096,'max_output_tokens':512})
+    groups=refresh.chunks_for('研究文献',[page],{'context_limit':8192,'max_output_tokens':512})
     ranges=[p for group in groups for p in group]
     assert ''.join(p['text'] for p in ranges)==page['text']
     assert ranges[0]['char_start']==0 and ranges[-1]['char_end']==len(page['text'])
     assert all(a['char_end']==b['char_start'] for a,b in zip(ranges,ranges[1:]))
+
+
+def test_grouping_leaves_room_for_escaped_wire_and_loaded_skills(library):
+    from app.provider_request import prepare
+    from app.token_measurement import check
+    cfg={**summary.config(),'context_limit':18000,'max_output_tokens':512}
+    pages=[{'page':i+1,'title':'引句与换行','text':('"quoted"\\path\n'*40),'char_start':0} for i in range(20)]
+    groups=refresh.chunks_for('含引号的原文',pages,cfg)
+    assert len(groups)>1 and sum(len(g) for g in groups)==len(pages)
+    for group in groups:
+        system=refresh.SYSTEM+'\n'+('技能说明。'*100)
+        check(prepare(system,db.dumps(refresh.frame('含引号的原文',group)),cfg,key='summary-test-key'),cfg)
 
 
 def test_quote_location_is_not_forged_when_model_misquotes():
@@ -122,3 +136,41 @@ def test_known_invalid_json_recovers_once_without_using_old_summary(library,monk
     monkeypatch.setattr(tasks,'model_call',fake)
     _,result=execute(pid)
     assert result['complete'] and len(calls)==2 and calls[-1]['validation_feedback']
+
+
+def test_completed_invalid_large_reading_splits_without_losing_text_or_cards(library,monkeypatch):
+    c,pid,_=library;text=''.join(f'第{i}项原文证据与适用条件。' for i in range(70))
+    original=file(c,pid,text);fid=original['id'];calls=[]
+    def call(task,system,user,manifest,**kwargs):
+        body=db.loads(user);calls.append(body)
+        if 'original_pages' in body:
+            part=body['original_pages'][0]
+            if len(part['text'])>700:return {'text':'Request exceeded provider limit'}
+            quote=part['text'][:60];point={'text':'分段提取并保留适用条件。','pages':[1],'quote':quote}
+            extra={'research_cards':[{'kind':'method','page':1,'quote':quote,'conditions':[],'dimensions':{}}]}
+        else:
+            point=body['partial_readings'][0]['key_points'][0];extra={}
+            assert all('_research_cards' not in item for item in body['partial_readings'])
+        return {'text':db.dumps({'overview':'已合并完整原文范围。','key_points':[point],'topics':[{'title':'范围','points':[point]}],**extra})}
+    monkeypatch.setattr(tasks,'model_call',call)
+    task=tasks.enqueue(pid,'literature_refresh',{'generation_id':db.uid(),'root_task_id':None,'file_ids':[fid],'budget_limit':3})
+    result=refresh.process(task,db.loads(task['payload']))
+    assert result['complete']
+    parts=[body['original_pages'][0] for body in calls if 'original_pages' in body and len(body['original_pages'][0]['text'])<=700]
+    assert ''.join(p['text'] for p in parts)==text
+    assert parts[0]['char_start']==0 and parts[-1]['char_end']==len(text)
+    saved=db.loads(db.one('SELECT data FROM material_summaries WHERE file_id=?',(fid,))['data'])
+    assert len(saved['research_cards']['items'])==2 and saved['covered_pages']==[1]
+    before=len(calls);assert refresh.process(task,db.loads(task['payload']))['complete'] and len(calls)==before
+
+
+def test_unknown_response_never_triggers_subdivision(library,monkeypatch):
+    c,pid,original=library;calls=[]
+    def call(*args,**kwargs):
+        calls.append(1)
+        raise provider.ProviderError('远端状态未核实',unknown=True)
+    monkeypatch.setattr(tasks,'model_call',call)
+    with pytest.raises(provider.ProviderError,match='远端状态未核实'):
+        execute(pid)
+    assert len(calls)==1
+    assert not db.one('SELECT * FROM material_summaries WHERE file_id=?',(original['id'],))

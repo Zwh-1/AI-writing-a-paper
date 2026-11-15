@@ -8,13 +8,13 @@ router = APIRouter(prefix='/projects/{pid}/evidence-knowledge/imports')
 
 
 @router.post('/preview')
-async def preview(pid: str, files: list[UploadFile] = File(...)):
+def preview(pid: str, files: list[UploadFile] = File(...)):
     security.require_project(pid)
     if not 1 <= len(files) <= 100:
         raise HTTPException(422, '每批支持1至100个文件')
     items = []; total = 0
     for upload in files:
-        data = await upload.read(MAX_FILE + 1); total += len(data)
+        data = upload.file.read(MAX_FILE + 1); total += len(data)
         if total > MAX_UNPACKED:
             raise HTTPException(413, '本批文件总量超过限制，请分批导入')
         name = Path((upload.filename or 'file.txt').replace('\\', '/')).name

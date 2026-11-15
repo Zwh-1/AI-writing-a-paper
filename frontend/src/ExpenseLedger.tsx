@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import ExpenseEvidenceForm from './settings/ExpenseEvidenceForm';
+import { FriendlyData } from './settings/SettingsFields';
+import { useEffect, useRef, useState } from 'react';
 import { apiUrl, api, send } from './client';
 import './expenseLedger.css';
 type Row = Record<string, any>;
@@ -11,7 +13,9 @@ const labels: Record<string, string> = {
 const money = (value: number | null) => value === null ? '未知' : Number(value).toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
 
 export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; tick: number; onChanged: () => void }) {
-  const [data, setData] = useState<Row | null>(null);
+  const [snapshot, setSnapshot] = useState<{ pid: string; value: Row } | null>(null);
+  const data = snapshot?.pid === pid ? snapshot.value : null;
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -21,36 +25,47 @@ export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; t
   const [picked, setPicked] = useState<string[]>([]);
   const [reason, setReason] = useState('');
   const [basis, setBasis] = useState('reserved');
+  const project = useRef(pid);
+  project.current = pid;
+  useEffect(() => { setPage(0); setPicked([]); setError(''); setMessage(''); }, [pid]);
   useEffect(() => {
-    let active = true;
-    setData(null); setError(''); setPage(0);
-    if (pid) api(`/projects/${pid}/expenses`).then(result => { if (active) setData(result); }).catch(e => { if (active) setError(e.message); });
-    return () => { active = false; };
-  }, [pid, tick]);
+    if (!pid) return;
+    const controller = new AbortController();
+    setLoading(true); setError('');
+    api(`/projects/${pid}/expenses?limit=40&offset=${page * 40}&filter=${filter}`, { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setSnapshot({ pid, value: result });
+        const lastPage = Math.max(0, Math.ceil(result.filtered_count / 40) - 1);
+        if (page > lastPage) setPage(lastPage);
+      })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [pid, tick, page, filter]);
   const endpoint = `/projects/${pid}/expenses`;
-  const reload = () => { if (pid) api(endpoint).then(setData).catch(e => setError(e.message)); };
   async function action(work: () => Promise<Row>, text: string) {
     if (busy) return;
     setBusy(true); setError(''); setMessage('');
-    try { const result = await work(); setMessage(result.note || text); onChanged(); }
-    catch (e) { setError((e as Error).message); }
+    try { const result = await work(); if (project.current === pid) { setMessage(result.note || text); onChanged(); } }
+    catch (e) { if (project.current === pid) setError((e as Error).message); }
     finally { setBusy(false); }
   }
   async function upload(url: string, file: File) {
     const body = new FormData(); body.append('file', file);
     return api(url, { method: 'POST', body });
   }
-  const runs = (data?.runs || []).filter((r: Row) => filter === 'all' || (filter === 'gaps' ? r.gaps.length > 0 : r.kind === filter));
-  const visible = runs.slice(page * 40, (page + 1) * 40);
-  const closable = (data?.runs || []).filter((r: Row) => r.kind === 'reservation');
+  const visible: Row[] = data?.runs || [];
+  const count = data?.filtered_count || 0;
+  const closable: Row[] = data?.closable_runs || [];
   const chosen = closable.filter((r: Row) => picked.includes(r.id));
   const chosenReserved = chosen.reduce((sum: number, r: Row) => sum + Number(r.reserved || 0), 0);
   const reasonLength = reason.trim().length;
   const toggle = (id: string) => setPicked(list => list.includes(id) ? list.filter(item => item !== id) : [...list, id]);
-  return <section className="panel mt expense-ledger" aria-label="费用依据账本">
-    <div className="section-heading"><h2>费用依据账本</h2><span>{data ? `${data.runs.length} 次调用 · ${data.gap_count} 笔待补依据` : '读取中'}</span></div>
+  return <section className="panel mt expense-ledger" aria-label="费用依据账本" aria-busy={loading}>
+    <div className="section-heading"><h2>费用依据账本</h2><span>{data ? `${data.total_count} 次调用 · ${data.gap_count} 笔待补依据${loading ? ' · 更新中' : ''}` : error ? '读取失败' : '读取中'}</span></div>
     <p className="muted mb">计价估算、账单上界和预算预留分别统计。预留不代表实际支出，汇总账单不按请求均摊。导入文件会留存原件及 SHA-256；用户导入凭证尚未独立验真。</p>
-    {error && <p role="alert" className="error-text">{error}</p>}
+    {error && <div role="alert" className="error-text"><p>{error}</p><button className="btn" disabled={loading} onClick={onChanged}>重新读取</button></div>}
     {message && <p role="status">{message}</p>}
     {data && <>
       <p>收费前检查：{data.policy.require_pricing_basis ? '要求完整计价依据' : '兼容模式'}；{data.policy.block_on_unresolved ? '存在待核实调用时阻止新增收费请求' : '继续保留未核实预留'}。项目币种 {data.policy.currency}。</p>
@@ -65,7 +80,8 @@ export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; t
         }, '账单核对完成')}>核对请求范围与汇总账单</button>
       </div>
       {closable.length > 0 && <section className="expense-closure" aria-label="无法核实的调用结转">
-        <div className="section-heading"><h3>无法核实的调用结转</h3><span>{closable.length} 笔 · 预留 {money(closable.reduce((sum: number, r: Row) => sum + Number(r.reserved || 0), 0))} {data.policy.currency}</span></div>
+        <div className="section-heading"><h3>无法核实的调用结转</h3><span>共 {data.closable_count} 笔 · 本批 {closable.length} 笔 · 预留 {money(closable.reduce((sum: number, r: Row) => sum + Number(r.reserved || 0), 0))} {data.policy.currency}</span></div>
+        {data.closable_count > 200 && <p className="muted">每批最多结转 200 笔，登记后继续处理下一批。</p>}
         <p className="muted mb">这些调用发出后没有用量、没有服务商响应标识，也没有可匹配的账单，账本无法复算金额，长期保留会一直阻断收费任务。可以在这里给出结论：结论与口径都写入审计，结转不等于服务商账单，也不用于对外结算。</p>
         <div className="expense-closure-list">
           {closable.map((r: Row) => <label key={r.id} className="expense-closure-row">
@@ -97,7 +113,7 @@ export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; t
             if (reasonLength < 8) { setError(`核实结论至少 8 个字，当前 ${reasonLength} 字；这是一次会影响账面分类的结论，请写清原因`); return; }
             void action(async () => {
               const result = await send(`${endpoint}/close-unverifiable`, { run_ids: picked, reason: reason.trim(), amount_basis: basis });
-              setPicked([]); setReason(''); reload();
+              if (project.current === pid) { setPicked([]); setReason(''); }
               return { note: `已结转 ${result.closed} 笔，${result.basis_label}，合计 ${money(result.amount)} ${data.policy.currency}；已记入审计，服务商凭证未改动` };
             }, '结转完成');
           }}>登记结转（{chosen.length} 笔）</button>
@@ -105,22 +121,23 @@ export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; t
         {basis === 'zero' && <p className="muted">按 0 计入会把预留从预算占用中释放；日后拿到账单仍应导入逐请求凭证更正。</p>}
       </section>}
       <details className="mb"><summary>导入计价依据</summary>
-        <p>报价 JSON 须包含 base_url、model、currency、source_url、captured_at（带时区）、unit 及完整单价。文字报价单位为 per_million_tokens，单价为 input_price 和 output_price；生图单位为 per_image，单价为 image_price。依据绑定导入时的账号、模型和接口。</p>
+        <p>选择接口并填写报价单信息，系统会关联当前模型和账号。</p>
         <div className="actions"><label>报价所属接口 <select aria-label="报价所属接口" value={profile} onChange={e => setProfile(e.target.value)}><option value="primary">主模型</option><option value="material-summary">资料总结</option><option value="gpt-fallback">GPT 备选</option><option value="image-generation">生图</option></select></label>
-          <label className="btn upload-label">导入服务商报价 JSON<input type="file" accept=".json,application/json" hidden disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void action(() => upload(`${endpoint}/tariffs/${profile}`, file), '计价依据已留存'); }} /></label></div>
+          <label className="btn upload-label">上传已有报价文件<input type="file" accept=".json,application/json" hidden disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void action(() => upload(`${endpoint}/tariffs/${profile}`, file), '计价依据已留存'); }} /></label></div>
+        <ExpenseEvidenceForm key={profile} kind="tariff" profile={profile} pending={busy} onSave={file => action(() => upload(`${endpoint}/tariffs/${profile}`, file), "计价依据已留存")} />
       </details>
-      <div className="actions mb"><label>显示范围 <select aria-label="费用记录筛选" value={filter} onChange={e => { setFilter(e.target.value); setPage(0); }}><option value="gaps">待补依据</option><option value="all">全部调用</option>{Object.entries(labels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label><span>{runs.length} 笔</span></div>
+      <div className="actions mb"><label>显示范围 <select aria-label="费用记录筛选" value={filter} onChange={e => { setFilter(e.target.value); setPage(0); }}><option value="gaps">待补依据</option><option value="all">全部调用</option>{Object.entries(labels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label><span>{count} 笔</span></div>
       {visible.length ? <div className="table-wrap"><table className="data-table expense-runs"><thead><tr><th>调用 / 模型</th><th>分类与状态</th><th>Token 输入 / 输出</th><th>金额与预算占用</th><th>依据 / 凭证</th></tr></thead><tbody>{visible.map((r: Row) => <tr key={r.id}>
         <td data-label="调用 / 模型"><strong>{r.model}</strong><small>{new Date(r.created_at).toLocaleString('zh-CN')}</small><small>{r.task_kind}</small><code>{r.id}</code></td>
         <td data-label="分类与状态">{r.label}<small>{r.status}</small></td><td data-label="Token 输入 / 输出">{r.input_tokens ?? '未知'} / {r.output_tokens ?? '未知'}</td>
         <td data-label="金额与预算占用">{r.group_id ? '单笔金额未知，已归汇总账单' : `${money(r.amount)} ${r.currency || '币种待核实'}`}<small>预算占用 {money(r.budget_occupation)}</small>{r.group_id && <small>汇总金额仅计入该组首笔，其余成员不重复计入</small>}</td>
-        <td data-label="依据 / 凭证"><details><summary>查看依据{r.gaps.length ? '及缺口' : ''}</summary><p>{r.base_url}</p><p>远端响应 ID：{r.remote_id || '未返回'}</p><p>服务商请求 ID：{r.provider_request_id || '未返回'}</p>{r.gaps.map((g: string) => <p key={g}>{g}</p>)}{r.error && <p>{r.error}</p>}<pre className="path-text">{JSON.stringify(r.basis, null, 2)}</pre>{r.basis?.evidence_id && <a className="btn" href={apiUrl(`${endpoint}/evidence/${r.basis.evidence_id}/document`)} download>下载留存凭证</a>}</details>
-          {!r.group_id && !['excluded', 'imported_receipt'].includes(r.kind) && !['pending', 'sent'].includes(r.status) && <label className="btn upload-label">导入请求账单<input type="file" accept=".json,application/json" hidden disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void action(() => upload(`/usage/${r.id}/receipt`, file), '已留存匹配凭证及原始金额，未独立验证签发真实性'); }} /></label>}
+        <td data-label="依据 / 凭证"><details><summary>查看依据{r.gaps.length ? '及缺口' : ''}</summary><p>{r.base_url}</p><p>远端响应 ID：{r.remote_id || '未返回'}</p><p>服务商请求 ID：{r.provider_request_id || '未返回'}</p>{r.gaps.map((g: string) => <p key={g}>{g}</p>)}{r.error && <p>{r.error}</p>}<FriendlyData value={r.basis} />{r.basis?.evidence_id && <a className="btn" href={apiUrl(`${endpoint}/evidence/${r.basis.evidence_id}/document`)} download>下载留存凭证</a>}</details>
+          {!r.group_id && !['excluded', 'imported_receipt'].includes(r.kind) && !['pending', 'sent'].includes(r.status) && <details><summary>登记请求账单</summary><ExpenseEvidenceForm kind="receipt" run={r} pending={busy} onSave={file => action(() => upload(`/usage/${r.id}/receipt`, file), "账单已留存并核对")} /><label className="btn upload-label">上传已有账单文件<input type="file" accept=".json,application/json" hidden disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void action(() => upload(`/usage/${r.id}/receipt`, file), '已留存匹配凭证及原始金额，未独立验证签发真实性'); }} /></label></details>}
         </td></tr>)}</tbody></table></div> : <p className="muted">当前筛选没有费用记录。</p>}
-      {runs.length > 40 && <div className="actions mt"><button className="btn" disabled={page === 0} onClick={() => setPage(p => p - 1)}>上一页</button><span>第 {page + 1} / {Math.ceil(runs.length / 40)} 页</span><button className="btn" disabled={(page + 1) * 40 >= runs.length} onClick={() => setPage(p => p + 1)}>下一页</button></div>}
-      <details className="mt"><summary>汇总账单依据（{data.groups.length} 组）</summary>{data.groups.map((g: Row) => <details key={g.id}><summary>{g.model} · {g.requests} 次请求 · 上界 {money(g.amount)} {g.currency}</summary><p>{g.label}</p><pre className="path-text">{JSON.stringify(g.evidence, null, 2)}</pre></details>)}</details>
+      {count > 40 && <div className="actions mt"><button className="btn" disabled={loading || page === 0} onClick={() => setPage(p => p - 1)}>上一页</button><span>第 {page + 1} / {Math.ceil(count / 40)} 页</span><button className="btn" disabled={loading || (page + 1) * 40 >= count} onClick={() => setPage(p => p + 1)}>下一页</button></div>}
+      <details className="mt"><summary>汇总账单依据（{data.groups.length} 组）</summary>{data.groups.map((g: Row) => <details key={g.id}><summary>{g.model} · {g.requests} 次请求 · 上界 {money(g.amount)} {g.currency}</summary><p>{g.label}</p><FriendlyData value={g.evidence} /></details>)}</details>
       <details className="mt"><summary>留存依据与免费查询记录（{data.evidence_records.length} 条）</summary>{data.evidence_records.map((r: Row) => <details key={r.id}><summary>{r.kind} · {new Date(r.created_at).toLocaleString('zh-CN')}</summary><EvidenceRecord pid={pid} record={r} /></details>)}</details>
-      <details className="mt"><summary>逐请求账单的必填内容</summary><p>JSON 须包含 receipt_id、request_id、base_url、model、currency、amount、billed_at（带时区）、source_url。请求标识须与本机收到的响应或服务商请求标识精确匹配；仅有本机已留存 client_request_id 时，也可通过服务商原样回传的 client_request_id 匹配。无法匹配的历史未知请求继续列为缺口。</p></details>
+      <details className="mt"><summary>逐请求账单的必填内容</summary><p>填写服务商凭证编号、请求编号、模型、币种、实际金额、计费时间和账单来源。系统会核对请求编号及模型；没有服务商请求编号时，可以填写服务商原样回传的本机请求编号。无法匹配的记录会继续保留为待核实。</p></details>
     </>}
   </section>;
 }
@@ -128,5 +145,5 @@ export default function ExpenseLedger({ pid, tick, onChanged }: { pid: string; t
 function EvidenceRecord({ pid, record }: { pid: string; record: Row }) {
   const [value, setValue] = useState<Row | null>(null);
   const [error, setError] = useState('');
-  return <><button className="btn" onClick={() => { void api(`/projects/${pid}/expenses/evidence/${record.id}`).then(setValue).catch(e => setError(e.message)); }}>读取依据</button>{record.document_sha256 && <a className="btn" href={apiUrl(`/projects/${pid}/expenses/evidence/${record.id}/document`)} download>下载原始 JSON</a>}{error && <p role="alert">{error}</p>}{value && <pre className="path-text">{JSON.stringify(value, null, 2)}</pre>}</>;
+  return <><button className="btn" onClick={() => { void api(`/projects/${pid}/expenses/evidence/${record.id}`).then(setValue).catch(e => setError(e.message)); }}>读取依据</button>{record.document_sha256 && <a className="btn" href={apiUrl(`/projects/${pid}/expenses/evidence/${record.id}/document`)} download>下载原始凭证</a>}{error && <p role="alert">{error}</p>}{value && <FriendlyData value={value} />}</>;
 }
