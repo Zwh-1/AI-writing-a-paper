@@ -209,10 +209,20 @@ def apply_request_options(configuration,options=None):
         value=options['connect_timeout_seconds']
         if type(value) not in (int,float) or not 1<=value<=120:raise ValueError('连接等待时间须为1至120秒')
         c['connect_timeout_seconds']=value
+    for name in ('read_timeout_seconds','write_timeout_seconds','pool_timeout_seconds'):
+        if name in options:
+            value=options[name]
+            if type(value) not in (int,float) or not __import__('math').isfinite(value) or not 1<=value<=float(c.get('timeout_seconds',600)):
+                raise ValueError('传输等待时间须为正数且不超过请求总时限：'+name)
+            c[name]=value
     if options.get('max_output_tokens') is not None:
         value=options['max_output_tokens']
         if type(value) is not int or value<128:raise ValueError('请求输出上限必须是不小于128的整数')
         c['max_output_tokens']=min(int(c['max_output_tokens']),value)
+    if 'context_limit' in options:
+        value=options['context_limit']
+        if type(value) is not int or value<128:raise ValueError('请求上下文上限必须是不小于128的整数')
+        c['context_limit']=min(int(c.get('context_limit',100000)),value)
     if 'reasoning_effort' in options:
         if options['reasoning_effort'] not in ('low','medium','high','max'):raise ValueError('推理强度无效')
         c['reasoning_effort']=options['reasoning_effort']
@@ -263,6 +273,10 @@ def client(c):
     connect=float(c.get('connect_timeout_seconds',12))
     if not 1<=connect<=120:raise ProviderError('连接等待时间须为1至120秒')
     timeout=float(c.get('timeout_seconds',600));proxy=None if c.get('proxy_mode')=='direct' else proxy_for(c['base_url'])
+    limits={name:float(c.get(name+'_timeout_seconds',timeout)) for name in ('read','write','pool')}
+    if not __import__('math').isfinite(timeout) or timeout<=0 or any(
+            not __import__('math').isfinite(value) or not 0<value<=timeout for value in limits.values()):
+        raise ProviderError('传输等待时间须为正数且不超过请求总时限')
     frozen=dict(c)
     actual_key=(_REQUEST.get() or {}).get('key')
     def before_http(request):
@@ -272,7 +286,7 @@ def client(c):
     def after_http(response):
         from .request_execution import response_received
         response_received(response)
-    def create():return httpx.Client(timeout=httpx.Timeout(timeout,connect=connect),proxy=proxy,trust_env=False,follow_redirects=False,
+    def create():return httpx.Client(timeout=httpx.Timeout(timeout,connect=connect,**limits),proxy=proxy,trust_env=False,follow_redirects=False,
                                      event_hooks={'request':[before_http],'response':[after_http]})
     pool=_CONNECTION_POOL.get()
     if pool is None:return create()
@@ -490,6 +504,8 @@ def pool_generate(system,user,images=None,on_retry=None):
 
 
 def read_generation(r,c,path,body):
+    from .request_execution import archive_response_body
+    archive_response_body(r)
     protocol=c['protocol']
     try: data=r.json()
     except ValueError as e: raise ProviderError('中转站没有返回有效 JSON',unknown=True) from e
@@ -507,6 +523,9 @@ def read_generation(r,c,path,body):
     result={'text':text,'usage':usage,'cost':cost,'remote_id':data.get('id'),'response_evidence':response_evidence(r,data),'request_hash':hashlib.sha256(db.dumps({'path':path,'body':body}).encode()).hexdigest()}
     result['provider_snapshot']={name:c[name] for name in ('base_url','protocol','model')}
     result['actual_provider_config']=dict(c)
+    from .ai_contracts import digest
+    result['completion_evidence']={'terminal_status':finish,'result_known':finish in ('stop','completed'),
+                                   'wire_hash':digest({'path':path,'body':body})}
     scoped=_REQUEST.get() or {}
     if scoped.get('key'):result['actual_provider_credential_hash']=adapter.credential_hash(scoped['key'])
     if finish in ('length','MAX_TOKENS','incomplete'):raise ProviderError('模型输出被截断，请减少单次篇幅或调整输出上限',response_result=result)
@@ -528,9 +547,15 @@ def usage_anomalies(configuration,usage):
     return anomalies
 
 
+def response_request_id(response):
+    """Keep the gateway's billing ID across OpenAI and One/New API headers."""
+    return (response.headers.get('x-request-id') or response.headers.get('x-oneapi-request-id')
+            or response.headers.get('x-new-api-request-id'))
+
+
 def response_evidence(response,data):
     """Keep a reproducible response fingerprint without raw headers or secrets."""
-    return {'provider_request_id':response.headers.get('x-request-id'),'response_id':data.get('id'),
+    return {'provider_request_id':response_request_id(response),'response_id':data.get('id'),
             'reported_model':data.get('model'),'http_status':response.status_code,'received_at':db.now(),
             'response_sha256':hashlib.sha256(response.content).hexdigest(),
             'usage_sha256':hashlib.sha256(db.dumps(data.get('usage',{})).encode()).hexdigest()}
@@ -643,7 +668,9 @@ def usage_endpoint(base_url):
     family = adapter.detect_api_family(base_url)
     if family == adapter.FAMILY_DEEPSEEK_OFFICIAL:
         return base + '/v1/user/balance'
-    if family in (adapter.FAMILY_NEW_API, adapter.FAMILY_X5M5X):
+    if family == adapter.FAMILY_X5M5X:
+        return base + '/v1/usage'
+    if family == adapter.FAMILY_NEW_API:
         return base + '/v1/dashboard/billing/subscription'
     # Legacy host heuristics for unclassified relays.
     if 'deepseek.com' in base:

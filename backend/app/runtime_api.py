@@ -25,14 +25,17 @@ def drain(body: dict):
 def metrics(pid: str):
     security.require_project(pid)
     groups = {}
-    for row in db.rows('SELECT status,model,protocol,usage,manifest FROM generation_runs WHERE project_id=? ORDER BY created_at', (pid,)):
+    for row in db.rows('SELECT status,model,protocol,usage,manifest,cost FROM generation_runs WHERE project_id=? ORDER BY created_at', (pid,)):
         meta = db.loads(row['manifest'], {})
         stage = meta.get('writing_stage') or meta.get('stage') or meta.get('purpose') or 'other'
         value = groups.setdefault(stage, {'stage': stage, 'requests': 0,
             'input_tokens': None, 'output_tokens': None, 'cache_hit_tokens': None,
             'cache_miss_tokens': None, 'cache_unknown_runs': 0, 'cache_known_runs': 0,
-            'local_response_reuses': 0, 'layouts': {}})
+            'local_response_reuses': 0, 'layouts': {},'known_cost':None,'unpriced_requests':0,'statuses':{}})
         value['requests'] += 1
+        value['statuses'][row['status']]=value['statuses'].get(row['status'],0)+1
+        if row['cost'] is None:value['unpriced_requests']+=1
+        else:value['known_cost']=(value['known_cost'] or 0)+row['cost']
         layout = meta.get('prompt_layout_version', 'legacy')
         value['layouts'][layout] = value['layouts'].get(layout, 0) + 1
         from .provider_identity import effective
@@ -52,5 +55,6 @@ def metrics(pid: str):
     for value in groups.values():
         denominator = (value['cache_hit_tokens'] or 0) + (value['cache_miss_tokens'] or 0)
         value['weighted_hit_rate'] = value['cache_hit_tokens'] / denominator if denominator else None
-    return {'stages': [groups[name] for name in sorted(groups)],
+    from .ai_runtime.telemetry import summary as timings
+    return {'stages': [groups[name] for name in sorted(groups)],'timings':timings(pid),
             'scope': '累计已保存记录；未知用量不补零。本地响应复用避免HTTP，不计为服务商输入缓存命中。'}

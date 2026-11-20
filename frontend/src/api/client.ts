@@ -1,5 +1,6 @@
 import { apiUrl } from "./paths";
-import type { ApiEnvelope } from "./types";
+import type { ApiEnvelope, Collection } from "./types";
+import { resourcesForPath } from './resources';
 
 let csrf = "";
 export { apiUrl, API_BASE } from "./paths";
@@ -97,16 +98,22 @@ async function performRequest<T = unknown>(path: string, options: ApiOptions = {
 }
 
 /** Existing components retain their original data shape. */
-export async function api(path: string, options: ApiOptions = {}) {
+export async function api<T = any>(path: string, options: ApiOptions = {}): Promise<T> {
   const envelope = await request<any>(path, options);
   if (envelope.meta.kind === "collection") return envelope.data.items;
   if (envelope.meta.kind === "task") return { ...envelope.data.task, resource_type: "task" };
   return envelope.data;
 }
-export function send(path: string, body: unknown = {}, method = "POST") {
-  return api(path, { method, body: JSON.stringify(body) }).then(value=>{
+export async function collection<T>(path: string, options: ApiOptions = {}): Promise<Collection<T>> {
+  const envelope = await request<Collection<T> | T[]>(path, options);
+  if (Array.isArray(envelope.data)) return {items: envelope.data, next_cursor: null, total: envelope.data.length};
+  if (!envelope.data || !Array.isArray(envelope.data.items)) throw new ApiError('服务器未返回有效列表', 200, {code:'INVALID_COLLECTION'});
+  return envelope.data;
+}
+export function send<T = any>(path: string, body: unknown = {}, method = "POST") {
+  return api<T>(path, { method, body: JSON.stringify(body) }).then(value=>{
     const pid=path.match(/\/projects\/([^/]+)/)?.[1];
-    window.dispatchEvent(new CustomEvent('paper-resource-changed',{detail:{project_id:pid,path}}));
+    window.dispatchEvent(new CustomEvent('paper-resource-changed',{detail:{project_id:pid,path,resources:resourcesForPath(path)}}));
     return value;
   });
 }

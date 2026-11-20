@@ -61,14 +61,16 @@ def exclusive_lock(path):
         stream.close()
 
 
-def _wait_for_parent_process_windows():
+def _wait_for_parent_process_windows(parent_pid=None):
     """Observe parent termination without reading Windows standard input.
 
     A blocked stdin read deadlocks NumPy/OpenBLAS DLL initialization on Windows.
     Waiting on a process handle avoids that standard-input dependency entirely.
     The handle also continues identifying this parent if Windows reuses its PID.
     """
-    handle = _kernel.OpenProcess(0x00100000, False, os.getppid())  # SYNCHRONIZE
+    identity=parent_pid if parent_pid is not None else int(os.environ.get('PAPER_WORKER_PARENT_PID') or os.getppid())
+    if identity<=0:raise RuntimeError('Invalid queue worker parent identity')
+    handle = _kernel.OpenProcess(0x00100000, False, identity)  # SYNCHRONIZE
     if not handle:
         if ctypes.get_last_error() == 87:  # Parent already exited.
             return
@@ -80,11 +82,11 @@ def _wait_for_parent_process_windows():
         _kernel.CloseHandle(handle)
 
 
-def exit_when_parent_closes(stream=None):
+def exit_when_parent_closes(stream=None, *, parent_pid=None):
     """End an orphan worker even while its task is blocked in a native DLL."""
     try:
         if os.name == 'nt' and stream is None:
-            _wait_for_parent_process_windows()
+            _wait_for_parent_process_windows(parent_pid)
         else:
             stream = stream if stream is not None else sys.stdin.buffer
             while stream.read(1):
@@ -123,8 +125,14 @@ def supervise(command=None, directory=None, restart_delay=1.0):
     stopping = threading.Event()
     child = None
     previous_handlers = {}
-    if os.environ.get('PAPER_WORKER_MONITOR_PARENT') == '1':
-        threading.Thread(target=exit_when_parent_closes,name='supervisor-parent-monitor',daemon=True).start()
+    # Windows virtualenv python.exe can be a redirector process. The actual
+    # supervisor observes that launcher, while its workers observe this actual
+    # supervisor instead of their own redirectors. No interpreter substitution
+    # or site-package changes are needed.
+    redirected=os.name=='nt' and sys.prefix!=sys.base_prefix and not getattr(sys,'frozen',False)
+    if os.environ.get('PAPER_WORKER_MONITOR_PARENT') == '1' or redirected:
+        threading.Thread(target=lambda:exit_when_parent_closes(parent_pid=os.getppid()),
+                         name='supervisor-parent-monitor',daemon=True).start()
 
     def stop(_signum, _frame):
         stopping.set()
@@ -139,7 +147,8 @@ def supervise(command=None, directory=None, restart_delay=1.0):
             failures = 0
             while not stopping.is_set():
                 started = time.monotonic()
-                child = subprocess.Popen(command, stdin=subprocess.DEVNULL if os.name == 'nt' else subprocess.PIPE,
+                environment={**os.environ,'PAPER_WORKER_PARENT_PID':str(os.getpid())}
+                child = subprocess.Popen(command, stdin=subprocess.DEVNULL if os.name == 'nt' else subprocess.PIPE,env=environment,
                                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
                 if stopping.is_set() and child.poll() is None:
                     child.terminate()

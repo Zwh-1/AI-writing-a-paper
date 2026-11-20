@@ -56,6 +56,8 @@ def success(body, rid, service, registry):
     if isinstance(body, list):
         metadata["kind"] = "collection"
         body = {"items": body, "next_cursor": None, "total": len(body)}
+    elif isinstance(body,dict) and isinstance(body.get('items'),list) and all(key in body for key in ('next_cursor','total')):
+        metadata['kind']='collection'
     elif isinstance(body, dict) and all(k in body for k in ("id", "kind", "status", "progress")):
         metadata["kind"] = "task"
         task_id = body["id"]

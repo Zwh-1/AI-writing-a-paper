@@ -65,6 +65,7 @@ class ReviewFindingV1(Contract):
 
 
 class SemanticResponseV1(Contract):
+    coverage_complete: bool | None = None
     claim_reviews: list[SemanticClaimV1]
     point_reviews: list[PointReviewV1] = Field(default_factory=list)
     findings: list[ReviewFindingV1] = Field(default_factory=list)

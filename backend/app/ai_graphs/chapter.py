@@ -14,7 +14,7 @@ class State(TypedDict):
 
 
 def read(ref):
-    return db.loads(security.safe_object(ref).read_text(encoding='utf-8'))
+    return db.loads(security.read_blob(ref).decode('utf-8'))
 
 
 def node_input(value):
@@ -55,7 +55,7 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
             else:index+=1
         return state
     from langgraph.graph import StateGraph, START, END
-    from langgraph.checkpoint.sqlite import SqliteSaver
+    from .checkpoints import saver as checkpoint_saver
     from ..ai_runtime.langsmith_tracing import trace_context
     run_id = task['id']+':'+section['id']+('' if namespace=='chapter' else ':'+namespace)
     # Existing resume endpoints explicitly record confirmed, uncheckpointed
@@ -64,6 +64,9 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
     acknowledged=payload(task).get('acknowledged_run_ids') or []
     if acknowledged:
         run_id+=':'+digest(sorted(set(acknowledged)))[:16]
+    intent=payload(task).get('generation_intent_revision',0)
+    if intent:
+        run_id+=':generation-'+str(intent)
     graph_version=policy.get('graph_version',GRAPH)
     thread_id = digest([run_id, graph_version, task['attempt']])
     graph = StateGraph(State)
@@ -97,7 +100,7 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
     folder = Path(db.DB_PATH).parent
     checkpoint = folder/'ai-graph-checkpoints.sqlite3'
     initial_ref = security.put_blob(db.dumps(initial).encode('utf-8'))
-    with trace_context(), SqliteSaver.from_conn_string(str(checkpoint)) as saver:
+    with trace_context(), checkpoint_saver(checkpoint) as saver:
         compiled = graph.compile(checkpointer=saver)
         result = compiled.invoke({'state_ref': initial_ref},
                                  config={'configurable': {'thread_id': thread_id},

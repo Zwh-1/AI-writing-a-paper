@@ -21,6 +21,8 @@ def initial(task,section,paragraphs,context,manifest):
         local=flow._local_quality(task,paragraphs,context,manifest)
         checks=parallel(task,{'semantic':lambda:flow._semantic(task,section,paragraphs,deepcopy(context),deepcopy(manifest),local),
                               'discourse':lambda:flow._discourse(task,section,paragraphs,deepcopy(context),deepcopy(manifest))},coordinators=True)
+        from ..paper_review_compact import merge_task_coverage
+        merge_task_coverage(task,checks['semantic'],checks['discourse'])
         return {'local':local,**checks,'originality':flow._originality(task['project_id'],section,paragraphs,context,task)}
     def validate(state):
         from ..tasks import _validate_model_source_inputs,_validate_model_presend
@@ -40,5 +42,7 @@ def initial(task,section,paragraphs,context,manifest):
         'semantic':lambda:stage('claim_support_review',semantic,result)['semantic'],
         'discourse':lambda:stage('discourse_review',discourse,inputs)['discourse']},coordinators=True)
     result={**result,**checks}
+    from ..paper_review_compact import merge_task_coverage
+    merge_task_coverage(task,result['semantic'],result['discourse'])
     result=stage('originality_review',originality,result)
     return {key:result[key] for key in ('local','semantic','discourse','originality')}

@@ -1,5 +1,5 @@
 """Docker-only arbitrary-code sandbox and origin-scoped browser capture."""
-import hashlib,json,os,shutil,subprocess,tempfile,urllib.parse,time
+import hashlib,json,os,shutil,subprocess,tempfile,urllib.parse,time,sys
 from pathlib import Path
 from . import db,security
 from .config import ROOT
@@ -30,11 +30,17 @@ def install_sandbox():
     db.set_setting('sandbox_image',digest);return {'image':'python:3.12-slim','immutable_image_id':digest,'code_executed':False}
 
 def node_runtime():
-    bundled=Path(os.environ.get('LOCALAPPDATA','')).parent/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
-    # The configured runtime wins; normal desktop installs use the bundled Codex runtime.
-    base=Path(os.environ.get('USERPROFILE',''))/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
-    local=ROOT/'.runtime/browser';node=os.environ.get('PAPER_NODE') or (str(local/'node.exe') if (local/'ready.json').exists() and (local/'node.exe').exists() else str(base/'node/bin/node.exe'));module=os.environ.get('PAPER_PLAYWRIGHT') or (str(local/'node_modules/playwright') if (local/'ready.json').exists() and (local/'node_modules/playwright').exists() else str(base/'node/node_modules/playwright'))
-    return (node if Path(node).exists() else shutil.which('node'),module)
+    base=Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies'
+    local=ROOT/'.runtime/browser'
+    names=('node.exe','node/bin/node.exe') if os.name=='nt' else ('node','bin/node','node/bin/node')
+    candidates=[Path(os.environ['PAPER_NODE'])] if os.environ.get('PAPER_NODE') else []
+    candidates.extend(local/name for name in names)
+    candidates.extend(base/name for name in names)
+    node=next((str(path) for path in candidates if path.is_file()),shutil.which('node'))
+    modules=[Path(os.environ['PAPER_PLAYWRIGHT'])] if os.environ.get('PAPER_PLAYWRIGHT') else []
+    modules.extend([local/'node_modules/playwright',ROOT/'frontend/node_modules/playwright',base/'node/node_modules/playwright'])
+    module=next((path for path in modules if (path/'package.json').is_file()),modules[0])
+    return node,str(module)
 
 def browser_status():
     node,module=node_runtime();metadata=Path(module).parent/'playwright-core/browsers.json'
@@ -44,7 +50,12 @@ def browser_status():
             entries=json.loads(metadata.read_text(encoding='utf-8'))['browsers']
             item=next(e for e in entries if e['name']=='chromium-headless-shell')
             base=Path(os.environ.get('PLAYWRIGHT_BROWSERS_PATH') or ROOT/'.runtime/browsers')
-            executable=base/('chromium_headless_shell-'+item['revision'])/'chrome-headless-shell-win64/chrome-headless-shell.exe'
+            targets=('chrome-headless-shell-win64/chrome-headless-shell.exe',) if os.name=='nt' else (
+                ('chrome-headless-shell-mac-arm64/chrome-headless-shell','chrome-headless-shell-mac-x64/chrome-headless-shell') if sys.platform=='darwin' else
+                ('chrome-headless-shell-linux64/chrome-headless-shell','chrome-linux/headless_shell'))
+            folders=[base/('chromium_headless_shell-'+item['revision'])]
+            if base.exists():folders.extend(base.glob('chromium_headless_shell-*'))
+            executable=next((folder/target for folder in folders for target in targets if (folder/target).is_file()),None)
         except (ValueError,KeyError,StopIteration):pass
     ready=bool(executable and executable.is_file() and (Path(module)/'package.json').is_file())
     return {'ready':ready,'node_ready':bool(node),'message':'截图浏览器已就绪' if ready else '首次启动会自动下载截图浏览器；也可双击“准备便携资源.cmd”重试。写作、生图和文档导出可继续使用。'}

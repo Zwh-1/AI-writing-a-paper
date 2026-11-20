@@ -99,13 +99,16 @@ def context(pid,identity,remote=False):
     latest={f['topic']:f for f in findings}
     covered={topic for topic,f in latest.items() if f['status']=='present' or f['status']=='not_applicable' and f['method']=='human'}
     missing=[topic for topic in required if topic not in covered]
-    for p in passages:p['locator']=db.loads(p['locator'],{})
+    ranges_by_unit={}
+    for p in passages:
+        p['locator']=db.loads(p['locator'],{})
+        ranges_by_unit.setdefault(p['unit_id'],[]).append((p['char_start'],p['char_end']))
     for f in findings:f['passage_ids']=db.loads(f['passage_ids'],[])
     corpus=db.rows('SELECT id,length(text) AS characters,review_state,locator FROM knowledge_units WHERE parse_id=?',(row['parse_id'],))
     full_ids=set()
     for unit in corpus:
         through=0
-        for a,b in sorted((p['char_start'],p['char_end']) for p in passages if p['unit_id']==unit['id']):
+        for a,b in sorted(ranges_by_unit.get(unit['id'],())):
             if a>through:break
             through=max(through,b)
         if through>=unit['characters']:full_ids.add(unit['id'])

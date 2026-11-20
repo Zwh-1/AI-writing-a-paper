@@ -5879,6 +5879,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/refresh-saved-local-checks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-saved-local-checks",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization",
       "canonical": true,
@@ -5902,6 +5911,15 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/recover-completed-stream",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {
@@ -6122,6 +6140,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/refresh-local-checks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-local-checks",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/builds/{resource_id}/actions/resume",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/builds/{identity}/resume",
       "canonical": true,
@@ -6203,6 +6230,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/edit-candidate-text",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/edit-candidate-text",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/assertions/{resource_id}/decisions",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/assertions/{identity}/decisions",
       "canonical": true,
@@ -6253,6 +6289,24 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/regenerate-pending",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/regenerate-pending",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/deduplicate-blocks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/deduplicate-blocks",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {
@@ -6478,6 +6532,15 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/refresh-saved-local-checks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-saved-local-checks",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {
@@ -6715,6 +6778,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/references/archives/{sha256}/download",
       "legacy_path": "/api/v1/projects/{pid}/references/archives/{sha256}/download",
@@ -6820,6 +6892,24 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/work-budget",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/work-budget",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/local-draft",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/local-draft",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {
@@ -6955,6 +7045,15 @@
       "canonical": false,
       "domain": "diagnostic-comparisons",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/operations",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/operations",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {
@@ -7129,6 +7228,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/refresh-local-checks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-local-checks",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}",
@@ -7224,6 +7332,15 @@
       "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/recheck",
       "canonical": true,
       "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/edit-candidate-text",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/edit-candidate-text",
+      "canonical": false,
+      "domain": "paper-writing",
       "owner": "app.paper_writing",
       "transport": "json"
     },
@@ -7359,6 +7476,24 @@
       "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/review",
       "canonical": true,
       "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/regenerate-pending",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/regenerate-pending",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/deduplicate-blocks",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/deduplicate-blocks",
+      "canonical": false,
+      "domain": "paper-writing",
       "owner": "app.paper_writing",
       "transport": "json"
     },
@@ -7994,6 +8129,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/work-budget",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/work-budget",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/local-draft",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/local-draft",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/sections/{section_id}/figures/{node_id}/review",
       "legacy_path": "/api/v1/sections/{sid}/figures/{node_id}/review",
       "canonical": true,
@@ -8044,6 +8197,15 @@
       "canonical": false,
       "domain": "diagnostics",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/operations",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/operations",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
       "transport": "json"
     },
     {

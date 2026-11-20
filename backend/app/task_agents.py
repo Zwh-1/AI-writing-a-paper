@@ -236,11 +236,11 @@ def call(task,key,label,operation,*,agent_role=None,execution='domain_agent'):
             if agent is not None:handoff(task,agent,result)
             return result
     def invoke():
-        if db._ACTIVE.get() is not None:return assigned()
-        token=db._READ_SESSION.set(None)
+        if db.transaction_active():return assigned()
+        token=db.detach_read_session()
         try:
             return assigned()
-        finally:db._READ_SESSION.reset(token)
+        finally:db.restore_read_session(token)
     return copy_context().run(invoke)
 
 

@@ -129,7 +129,8 @@ def test_w06_export_history_lists_real_files_for_each_format(client):
         for artifact in result['artifacts']:
             response=client.get(artifact['download_url']);assert response.status_code==200,artifact
     rows=history(pid);tex=next(row for row in rows if row['format']=='latex')
-    assert [item['name'] for item in tex['artifacts']]==['latex-project.zip']
+    assert [item['name'] for item in tex['artifacts']]==['latex-project.zip','交付回执.json']
+    assert next(item for item in tex['artifacts'] if item['name']=='交付回执.json')['role']=='report'
     with zipfile.ZipFile(io.BytesIO(client.get(tex['artifacts'][0]['download_url']).content)) as archive:
         assert 'research-trace.json' in archive.namelist()
 

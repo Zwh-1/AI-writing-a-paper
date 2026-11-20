@@ -64,6 +64,31 @@ def _rank(path,query):
             int(shell_only),len(PurePosixPath(path).parts),len(path),path)
 
 
+def implementation_ranges(units, query, total_lines, head_end, prefer_implementation=False):
+    """Read matching implementations even when a symbol is longer than 110 lines."""
+    words=set(re.findall(r'[a-z][a-z0-9]{2,}', re.sub(r'([a-z])([A-Z])', r'\1 \2', query).lower()))
+    def score(unit):
+        symbol=re.sub(r'([a-z])([A-Z])', r'\1 \2', unit.get('symbol','')).lower()
+        return (-sum(word in symbol for word in words),
+                unit.get('kind') not in ('function','variable'),unit['line_start'])
+    ordered=sorted(units,key=score)
+    selected=[unit for unit in ordered if score(unit)[0]<0][:3]
+    if not selected:
+        selected=next(([unit] for unit in ordered if unit['line_end']>head_end),[])
+    ranges=[]; gaps=[]
+    for unit in selected:
+        start=max(1,unit['line_start']);end=min(total_lines,unit['line_end'])
+        if end<start:continue
+        stop=min(end,start+329)
+        ranges.extend((line,min(stop,line+109)) for line in range(start,stop+1,110))
+        if stop<end:gaps.append({'line_start':stop+1,'line_end':end,
+            'symbol':unit.get('symbol'),'reason':'实现体尚有未读范围，需定向补读，不能据此声称完整实现已核实'})
+    head=(1,min(total_lines,head_end))
+    if not any(start<=head[0] and stop>=head[1] for start,stop in ranges):
+        ranges=[*ranges,head] if prefer_implementation else [head,*ranges]
+    return list(dict.fromkeys(ranges)),gaps
+
+
 def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observations=24):
     from .writing_agent import repository,evidence
     snapshot=repository.get_snapshot(pid,snapshot_id)
@@ -158,12 +183,10 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
         # A file head gives imports and setup; a complete named unit below it
         # provides behavior. Neither range implies the entire file was read.
         head_end=20 if 'configuration' in categories(path) else 35 if 'overview' in categories(path) else 70
-        ranges=[(1,min(end,head_end))]
-        units=db.rows("SELECT line_start,line_end,symbol FROM code_units WHERE snapshot_id=? AND relative_path=? AND kind IN ('function','contract','class','variable') ORDER BY line_start LIMIT 80",(snapshot_id,path))
-        units.sort(key=lambda u:(-len(set(re.findall(r'[a-z][a-z0-9_]{2,}',query.lower())) &
-                                         set(re.findall(r'[a-z][a-z0-9_]{2,}',u['symbol'].lower()))),u['line_start']))
-        unit=next((u for u in units if u['line_end']>70 and u['line_end']-u['line_start']<=110),None)
-        if unit:ranges.append((unit['line_start'],unit['line_end']))
+        units=db.rows("SELECT kind,line_start,line_end,symbol FROM code_units WHERE snapshot_id=? AND relative_path=? AND kind IN ('function','contract','class','variable') ORDER BY line_start LIMIT 400",(snapshot_id,path))
+        ranges,unread=implementation_ranges(units,query,end,head_end,
+            section.get('kind') in ('implementation','system_design') and not set(categories(path))&{'overview','configuration'})
+        gaps.extend({'path':path,**gap} for gap in unread)
         for start,stop in ranges:
             if len(items)>=max_observations:break
             key=(path,start,stop)

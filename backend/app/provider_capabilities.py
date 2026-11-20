@@ -43,7 +43,9 @@ def record_observed(scope,name,evidence):
 def options(cfg,key=None):
     from .provider import ProviderError
     from .ai_contracts.request import GenerationOptionsV1
-    requested={k:cfg[k] for k in ('max_output_tokens','timeout_seconds','thinking_enabled','reasoning_effort','json_mode','streaming') if k in cfg}
+    requested={k:cfg[k] for k in ('max_output_tokens','timeout_seconds','connect_timeout_seconds',
+        'read_timeout_seconds','write_timeout_seconds','pool_timeout_seconds',
+        'thinking_enabled','reasoning_effort','json_mode','streaming') if k in cfg}
     effort=cfg.get('reasoning_effort')
     if effort is not None and effort not in ('low','medium','high','max'):
         error=ProviderError('推理参数不在已登记的允许范围');error.code='MODEL_OPTION_UNSUPPORTED';raise error

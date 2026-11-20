@@ -71,7 +71,7 @@ def _generate(system,user,c,on_delta,on_response=lambda response:None,on_line=la
                         if data.get('error'):
                             if terminal_event is None:finish='error';terminal_event=data
                             else:warnings.append('error_after_terminal')
-                        if terminal_event:terminal({'terminal_status':finish,'remote_id':remote_id,'raw_usage':usage,'event':data})
+                        if terminal_event:terminal({'terminal_status':finish,'remote_id':remote_id,'raw_usage':usage,'event':terminal_event})
                     if delta:
                         if previously_terminal:warnings.append('delta_after_terminal_ignored');continue
                         length+=len(delta)
@@ -90,16 +90,23 @@ def _generate(system,user,c,on_delta,on_response=lambda response:None,on_line=la
             warnings.append('connection_error_after_terminal')
     normalized=adapter.normalize_usage(usage or {},protocol)
     result={'streamed':True,'text':''.join(fragments),'usage':normalized,'cost':provider.usage_cost(c,normalized),'remote_id':remote_id,
-        'response_evidence':{'provider_request_id':response.headers.get('x-request-id'),'response_id':remote_id,'http_status':response.status_code,
+        'response_evidence':{'provider_request_id':provider.response_request_id(response),'response_id':remote_id,'http_status':response.status_code,
             'received_at':db.now(),'usage_sha256':hashlib.sha256(db.dumps(normalized).encode()).hexdigest()},
         'stream_outcome':{'schema_version':'stream.outcome.v1','terminal_status':finish,'last_event':last_event,'raw_usage':usage,
-            'result_known':terminal_event is not None,'replay_allowed':False,'warnings':warnings},
+            'result_known':terminal_event is not None,'wire_hash':prepared.wire_hash,'replay_allowed':False,'warnings':warnings},
         'request_hash':hashlib.sha256(db.dumps({'path':path,'body':body}).encode()).hexdigest(),
         'provider_snapshot':{name:c[name] for name in ('base_url','protocol','model')},'actual_provider_config':dict(c)}
     scoped=provider._REQUEST.get() or {}
     if scoped.get('key'):result['actual_provider_credential_hash']=adapter.credential_hash(scoped['key'])
     if terminal_event is None:raise provider.ProviderError('未收到完整完成事件，保留流式片段供恢复检查',unknown=True)
-    if finish not in ('completed','stop'):raise provider.ProviderError('模型未完整完成，已保存响应、终态和用量',response_result=result)
+    if finish not in ('completed','stop'):
+        message='模型未完整完成，已保存响应、终态和用量'
+        detail=(terminal_event or {}).get('error')
+        if detail:
+            result['stream_outcome']['provider_error']=detail
+            detail=detail.get('message') or detail.get('code') if isinstance(detail,dict) else detail
+            if detail:message+='：'+provider.redact(str(detail))
+        raise provider.ProviderError(message,response_result=result)
     if not fragments:raise provider.ProviderError('模型返回内容为空',response_result=result)
     return result
 

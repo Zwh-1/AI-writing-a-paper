@@ -1,0 +1,87 @@
+"""Local reload guard: compare immutable request/budget evidence, never resume work."""
+import argparse
+import hashlib
+import http.cookiejar
+import json
+from pathlib import Path
+import sqlite3
+import time
+import urllib.request
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def observe(data):
+    with sqlite3.connect((data/'workbench.sqlite3').as_uri()+'?mode=ro',uri=True) as connection:
+        connection.row_factory=sqlite3.Row
+        ledger=hashlib.sha256();count=unknown=inflight=0
+        for row in connection.execute('SELECT * FROM generation_runs ORDER BY id'):
+            ledger.update(json.dumps(dict(row),sort_keys=True,ensure_ascii=False,separators=(',',':')).encode());ledger.update(b'\n')
+            count+=1;unknown+=row['status']=='outcome_unknown';inflight+=row['status'] in ('pending','sent')
+        settings=hashlib.sha256()
+        for row in connection.execute("SELECT * FROM settings WHERE key!='runtime_drain' ORDER BY key"):
+            settings.update(json.dumps(dict(row),sort_keys=True,ensure_ascii=False,separators=(',',':')).encode());settings.update(b'\n')
+        active=connection.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running')").fetchone()[0]
+        drain=connection.execute("SELECT value FROM settings WHERE key='runtime_drain'").fetchone()
+    return {'data_directory':str(data),'ledger_count':count,'ledger_hash':ledger.hexdigest(),
+        'settings_hash':settings.hexdigest(),'historical_unknowns':unknown,
+        'active_tasks':active,'inflight_requests':inflight,'can_reload':active==0 and inflight==0,
+        'prior_drain':bool(json.loads(drain[0])) if drain else False}
+
+
+def request(port,data,path,body=None):
+    session=json.loads((ROOT/'.runtime'/f'session-{port}.json').read_text(encoding='utf-8-sig'))
+    if Path(session['data_directory']).resolve()!=data:raise RuntimeError('运行服务的数据目录与指定目录不同')
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    base=f'http://127.0.0.1:{port}/api/v1'
+    auth=urllib.request.Request(base+'/session',json.dumps({'token':session['bootstrap_token']}).encode(),headers={'Content-Type':'application/json'})
+    with opener.open(auth,timeout=10) as response:csrf=json.load(response)['csrf']
+    call=urllib.request.Request(base+path,data=json.dumps(body).encode() if body is not None else None,
+        headers={'Content-Type':'application/json','X-CSRF-Token':csrf},method='PUT' if body is not None else 'GET')
+    with opener.open(call,timeout=30) as response:return json.load(response)
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=('snapshot','drain','restore-drain','verify'))
+    parser.add_argument('--port',type=int,default=8765)
+    parser.add_argument('--data',required=True)
+    parser.add_argument('--receipt',required=True)
+    args=parser.parse_args();data=Path(args.data).resolve();receipt=Path(args.receipt).resolve()
+    if not receipt.is_relative_to((ROOT/'.runtime').resolve()):raise RuntimeError('更新回执须保存在本项目.runtime目录')
+    if args.action=='snapshot':
+        value=observe(data)
+        if not value['can_reload']:raise RuntimeError('仍有运行、排队任务或在途请求；本次未重启')
+        # Verify the running service belongs to this database before any stop.
+        runtime=request(args.port,data,'/runtime/status')
+        value['server_pid']=runtime['server']['pid']
+        receipt.parent.mkdir(parents=True,exist_ok=True)
+        receipt.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
+        return value
+    before=json.loads(receipt.read_text(encoding='utf-8'))
+    if before['data_directory']!=str(data):raise RuntimeError('更新回执的数据目录不一致')
+    if args.action=='drain':
+        request(args.port,data,'/runtime/drain',{'enabled':True})
+        current=observe(data)
+        if not current['can_reload']:raise RuntimeError('排空后出现活动任务，本次保留执行并停止更新')
+        return current
+    if args.action=='restore-drain':
+        return request(args.port,data,'/runtime/drain',{'enabled':before['prior_drain']})
+    current=observe(data)
+    if any(current[key]!=before[key] for key in ('ledger_hash','ledger_count','settings_hash','historical_unknowns')):
+        raise RuntimeError('更新前后的请求或预算配置证据不一致，保留排空状态等待检查')
+    runtime=request(args.port,data,'/runtime/status')
+    for _ in range(20):
+        if runtime['readiness']['worker_ready']:break
+        time.sleep(.25)
+        runtime=request(args.port,data,'/runtime/status')
+    if runtime['readiness']['issues'] or not runtime['readiness']['worker_ready']:
+        raise RuntimeError('服务与工作进程尚未共同加载当前源码')
+    result={**current,'source_fingerprint':runtime['source']['source_fingerprint'],
+            'build_id':runtime['server']['build_id'],'verified':True}
+    receipt.with_suffix('.verified.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+    return result
+
+
+if __name__=='__main__':
+    print(json.dumps(main(),ensure_ascii=True))

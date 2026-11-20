@@ -180,6 +180,7 @@ def replay_completed(pid,units):
                 db.execute('UPDATE rule_work_items SET state=?,result=?,error=NULL,updated_at=? WHERE project_id=? AND item_key=?',('completed_with_rules' if n else 'completed_empty',db.dumps(val),db.now(),pid,s['item_key']))
 
 
+@db.read_session()
 def extract_ai(task,payload):
     from .tasks import model_call,event
     from . import summary_billing,rule_governance
@@ -230,23 +231,24 @@ def extract_ai(task,payload):
                     val={'added':old['added'] if j==0 else 0,'model':old.get('model'),'provider_route':old.get('provider_route'),'disposition':'legacy_verified_response'}
                     db.execute("UPDATE rule_work_items SET state=?,result=?,error=NULL,updated_at=? WHERE project_id=? AND item_key=? AND state NOT IN ('completed_empty','completed_with_rules')",('completed_with_rules' if old.get('returned',old['added']) else 'completed_empty',db.dumps(val),db.now(),pid,s['item_key']))
     replay_completed(pid,units)
+    from .rule_job_progress import RuleJobProgress
+    progress=RuleJobProgress(pid,task['id'],keys_by_source,chunks,TERMINAL)
     def snapshot():
-        rows={r['item_key']:r for r in db.rows('SELECT w.* FROM rule_work_items w JOIN rule_job_items j ON j.project_id=w.project_id AND j.item_key=w.item_key WHERE j.task_id=?',(task['id'],))}
-        completed={k for k,v in rows.items() if v['state'] in TERMINAL}
-        processed=sum(all(key in completed for key in keys) for keys in keys_by_source.values())
-        return {'added':sum(db.loads(rows[k]['result'],{}).get('added',0) for k in completed),'added_this_attempt':added_here,'processed_source_units':processed,'selected_source_units':len(sources),'completed_batches':sum(all(s['item_key'] in completed for s in ch) for ch in chunks),'total_batches':len(chunks),'reused_batches':reused,'models_used':sorted(models),'scope_limit':limit,'source_offset':offset,'total_source_units':total,'next_offset':None if automatic else offset+len(sources) if offset+len(sources)<total else None,'requires_human_review':not automatic,'automatic':automatic,'unresolved_items':[{'source_id':r['source_id'],'state':r['state'],'error':r['error']} for r in rows.values() if r['state'] not in TERMINAL and r['state']!='queued'],'budget':summary_billing.budget(pid),'rule_job_id':job_id,'failure_counts':dict(failure_counts),'recovery_requests':recovery_requests,'pause_reason':pause_reason}
+        return {**progress.snapshot(),'added_this_attempt':added_here,'selected_source_units':len(sources),'total_batches':len(chunks),'reused_batches':reused,'models_used':sorted(models),'scope_limit':limit,'source_offset':offset,'total_source_units':total,'next_offset':None if automatic else offset+len(sources) if offset+len(sources)<total else None,'requires_human_review':not automatic,'automatic':automatic,'budget':summary_billing.budget(pid),'rule_job_id':job_id,'failure_counts':dict(failure_counts),'recovery_requests':recovery_requests,'pause_reason':pause_reason}
     def persist():
+        progress.refresh(s['item_key'] for s in chunk)
         value=snapshot();db.execute('UPDATE tasks SET result=? WHERE id=?',(db.dumps(value),task['id']));return value
     for chunk in chunks:
-        cached=[db.one('SELECT * FROM rule_work_items WHERE project_id=? AND item_key=?',(pid,s['item_key'])) for s in chunk]
+        cached=[progress.rows[s['item_key']] for s in chunk]
         if all(r['state'] in TERMINAL for r in cached):
             reused+=1;models.update(v for r in cached if (v:=db.loads(r['result'],{}).get('model')))
     persist()
     while pending and not pause_reason:
         index,original,depth=pending.popleft()
+        progress.refresh(s['item_key'] for s in original)
         chunk=[]
         for s in original:
-            row=db.one('SELECT * FROM rule_work_items WHERE project_id=? AND item_key=?',(pid,s['item_key']))
+            row=progress.rows[s['item_key']]
             if row['state'] in TERMINAL:continue
             if row['state']=='unresolved_remote' and automatic and not payload.get('retry_unknown'):continue
             chunk.append(s)

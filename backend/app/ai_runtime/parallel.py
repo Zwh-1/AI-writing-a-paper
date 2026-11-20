@@ -1,12 +1,43 @@
 """Bounded independent checks, with isolated SQL sessions and provider scopes."""
 from concurrent.futures import ThreadPoolExecutor, CancelledError, as_completed
 from contextvars import ContextVar, copy_context
-from threading import Event, BoundedSemaphore, Lock
+from contextlib import contextmanager
+from threading import Event, BoundedSemaphore, Lock, get_ident
 from .. import db, provider
 from .policy import frozen
 
 
 _SCOPE = ContextVar('independent_check_scope', default=None)
+_HELD = ContextVar('independent_http_slot', default=None)
+
+
+@contextmanager
+def session(task):
+    token=None
+    if _scope(task) is None:
+        maximum=frozen(task)['max_parallel_checks']
+        token=_SCOPE.set({'owner':(task['id'],task.get('attempt',0)), 'stopped':Event(),
+                         'slots':BoundedSemaphore(maximum),'lock':Lock(),'runs':set()})
+    try:yield
+    finally:
+        if token is not None:_SCOPE.reset(token)
+
+
+@contextmanager
+def http_slot(task):
+    scope=_scope(task)
+    identity=(id(scope),get_ident())
+    if not scope or _HELD.get()==identity:
+        yield
+        return
+    while not scope['slots'].acquire(timeout=.1):
+        if scope['stopped'].is_set():raise CancelledError()
+    token=_HELD.set(identity)
+    try:
+        if scope['stopped'].is_set():raise CancelledError()
+        yield
+    finally:
+        _HELD.reset(token);scope['slots'].release()
 
 
 def _scope(task):
@@ -35,14 +66,22 @@ def active_run_ids(task):
         (task['id'], task['project_id'], task.get('attempt', 0))) if row['id'] in identities}
 
 
-def run(task, operations, *, coordinators=False):
+def run(task, operations, *, coordinators=False, on_result=None):
+    """Publish each completed result on the caller, including healthy siblings
+    observed while another operation fails. Callbacks must not dispatch HTTPs.
+    """
     maximum = frozen(task)['max_parallel_checks']
     limit = min(len(operations), maximum)
     # A shared attempt allowance or transaction must never be split across threads.
     if not operations:return {}
-    if (limit <= 1 and _scope(task) is None or db._ACTIVE.get() is not None
+    if (limit <= 1 and _scope(task) is None or db.transaction_active()
             or provider._ATTEMPT_BUDGET.get() is not None):
-        return {name: operation() for name, operation in operations.items()}
+        results={}
+        for name,operation in operations.items():
+            result=operation()
+            if on_result:on_result(name,result)
+            results[name]=result
+        return results
 
     scope = _scope(task)
     token = None
@@ -54,8 +93,9 @@ def run(task, operations, *, coordinators=False):
     def invoke(operation):
         if stopped.is_set():
             raise CancelledError()
-        token = db._READ_SESSION.set(None)
+        token = db.detach_read_session()
         acquired = False
+        held_token=None
         try:
             # Semantic/discourse coordinators dispatch batches. Only leaves
             # occupy a slot, so nested pools cannot deadlock or multiply HTTPs.
@@ -63,6 +103,7 @@ def run(task, operations, *, coordinators=False):
                 while not scope['slots'].acquire(timeout=.1):
                     if stopped.is_set():raise CancelledError()
                 acquired = True
+                held_token=_HELD.set((id(scope),get_ident()))
             if stopped.is_set():raise CancelledError()
             with db.read_session():
                 return operation()
@@ -71,16 +112,17 @@ def run(task, operations, *, coordinators=False):
             stopped.set()
             raise
         finally:
+            if held_token is not None:_HELD.reset(held_token)
             if acquired:scope['slots'].release()
-            db._READ_SESSION.reset(token)
+            db.restore_read_session(token)
 
     try:
-        return _execute(task, operations, limit, invoke)
+        return _execute(task, operations, limit, invoke, on_result=on_result, stop=stopped.set)
     finally:
         if token is not None:_SCOPE.reset(token)
 
 
-def _execute(task, operations, limit, invoke):
+def _execute(task, operations, limit, invoke, *, on_result=None, stop=None):
     with ThreadPoolExecutor(max_workers=limit, thread_name_prefix='ai-check') as executor:
         futures = {name: executor.submit(copy_context().run, invoke, operation)
                    for name, operation in operations.items()}
@@ -88,10 +130,14 @@ def _execute(task, operations, limit, invoke):
         names = {future: name for name, future in futures.items()}
         for future in as_completed(names):
             name = names[future]
-            try:results[name]=future.result()
+            try:
+                result=future.result()
+                if on_result:on_result(name,result)
+                results[name]=result
             except CancelledError:continue
             except BaseException as error:
                 errors.append(error)
+                if stop:stop()
                 for pending in futures.values():pending.cancel()
         if errors:
             # A schema failure must not hide another already-started request

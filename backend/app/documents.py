@@ -257,23 +257,14 @@ def counts(text):
 # 的残留都不会出现在交付物中。映射按"更长/更具体优先"排序，避免被短词误伤。
 WORKFLOW_TERM_MAP = [
     # 先处理需整体删除的占位符（避免被后续"【待补"→"【"拆开）
-    ('【待补证据：', ''),
-    ('【待补', ''),
-    ('待补证据', ''),
     # 显式工作流术语（先匹配更具体/更长的）
-    ('项目代码快照', '系统源代码'),
+    ('项目代码快照', '系统源代码快照'),
     ('项目源码', '系统源代码'),
     ('项目文献集合', '现有研究集合'),
     ('项目文献', '现有研究'),
-    ('代码快照', '源代码快照'),
-    ('冻结代码', '系统源代码'),
-    ('冻结源码', '系统源代码'),
-    ('冻结快照', '源代码快照'),
-    ('已读文献', '现有文献'),
-    ('已读代码', '相关代码'),
-    ('已读测试文件', '相关测试文件'),
-    ('已读测试', '相关测试'),
-    ('已读', '现有'),
+    ('冻结代码', '固定版本源代码'),
+    ('冻结源码', '固定版本源代码'),
+    ('冻结快照', '固定版本源代码快照'),
     ('项目资料', '项目文档'),
     ('项目说明', '项目文档'),
     ('本轮未运行', '未运行'),
@@ -281,25 +272,21 @@ WORKFLOW_TERM_MAP = [
     ('本轮实际', '实际'),
     ('本轮', '本次研究'),
     ('工作台自身', '交付流程自身'),
-    ('用户明确的', ''),
-    ('用户明确', ''),
     ('选定源码', '相关源代码'),
     ('选定申请', '相关申请'),
     ('选定范围', '所读范围'),
     ('选定', '相关'),
     ('已选源码', '所读源码'),
     ('已选', '所读'),
-    ('README', '项目文档'),
     # 英文工作流术语（英文摘要等）
     ('project materials, original literature that has been read, and a frozen code snapshot',
-     'project documentation, existing literature, and the system source code'),
+     'project documentation, literature reviewed for this analysis, and a fixed source code snapshot'),
     ('project materials', 'project documentation'),
-    ('original literature that has been read', 'existing literature'),
-    ('literature that has been read', 'existing literature'),
-    ('frozen code snapshot', 'system source code'),
-    ('frozen code', 'system source code'),
-    ('frozen snapshot', 'source code snapshot'),
-    ('code snapshot', 'source code snapshot'),
+    ('original literature that has been read', 'literature reviewed for this analysis'),
+    ('literature that has been read', 'literature reviewed for this analysis'),
+    ('frozen code snapshot', 'fixed source code snapshot'),
+    ('frozen code', 'fixed source code'),
+    ('frozen snapshot', 'fixed source code snapshot'),
     ('this round', 'this study'),
     ('the workbench itself', 'the delivery process itself'),
     ('workbench', 'delivery process'),
@@ -315,9 +302,8 @@ def normalize_workflow_terms(text):
     """
     if not text:
         return text
-    # 先整体删除待补证据占位符（含内容与括号），避免被后续映射拆开
-    text = re.sub(r'【\s*待补(?:证据)?\s*[：:][^】]*】', '', text)
-    text = re.sub(r'【\s*待补[^】]*】', '', text)
+    # Evidence gaps, actual read scope, authority qualifiers and precise file
+    # names carry scholarly meaning. Formatting must not erase or broaden them.
     for old, new in WORKFLOW_TERM_MAP:
         text = text.replace(old, new)
     # "本轮"后紧跟英文专名/数字时直接删除（如"本轮Edu SBT""本轮31篇"），

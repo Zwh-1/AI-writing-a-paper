@@ -45,8 +45,10 @@ def payload(task):
 
 def new_protocol(project_id=None):
     current=settings()
+    from ..review_batching import VERSION as review_batching_version
     result={'version':VERSION,'engine':current['new_task_engine'],'quality':current['new_task_quality'],
             'graph_version':GRAPH,'max_parallel_checks':current['max_parallel_checks'],
+            'review_batching_version':review_batching_version,
             'writing_flow_policy':None,'skills':None,'memory':None,'mcp':None,'deepagents':None}
     from ..optimization import selected
     result['optimization']=selected()
@@ -61,6 +63,7 @@ def new_protocol(project_id=None):
             if 'deepagents' not in inherited[1]:result.pop('deepagents',None)
             if 'optimization' not in inherited[1]:result.pop('optimization',None)
             if 'task_agents' not in inherited[1]:result.pop('task_agents',None)
+            if 'review_batching_version' not in inherited[1]:result.pop('review_batching_version',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited[1].get(name))
             return result
         from ..task_transitions import active_owner
@@ -72,6 +75,7 @@ def new_protocol(project_id=None):
             if 'deepagents' not in inherited:result.pop('deepagents',None)
             if 'optimization' not in inherited:result.pop('optimization',None)
             if 'task_agents' not in inherited:result.pop('task_agents',None)
+            if 'review_batching_version' not in inherited:result.pop('review_batching_version',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited.get(name))
             return result
         from ..writing_flow import settings as writing_settings
@@ -130,6 +134,9 @@ def bind_task(task_id,kind,body):
 
 
 def validate(value):
+    from ..review_batching import VERSION as review_batching_version
+    if 'review_batching_version' in value and value['review_batching_version'] != review_batching_version:
+        raise HTTPException(422, '未知的核验批次合并协议')
     if value.get('version') not in ('ai.runtime.v1','ai.runtime.v2',VERSION) or value.get('graph_version') not in ('chapter.graph.v1','chapter.graph.v2','chapter.graph.v3',GRAPH):
         raise HTTPException(422, '未知的AI运行或工作流版本')
     if value.get('engine') not in ('legacy', 'langgraph_v1'):

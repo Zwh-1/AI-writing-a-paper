@@ -17,6 +17,20 @@ from .writing_agent import evidence, profiles, prompts, tools, provider_adapter
 VERSION = 'writing_material_runtime.v1'
 
 
+def channel_feedback(checkpoint, call, error):
+    """One explicit local parameter correction, without changing search scope."""
+    detail = error.detail if isinstance(error, HTTPException) else None
+    if (not isinstance(error, HTTPException) or error.status_code != 422
+            or call.get('name') != 'search_writing_materials' or not isinstance(detail, dict)
+            or detail.get('code') != 'INVALID_TOOL_ARGUMENTS' or detail.get('field') != 'channels_json'):
+        raise error
+    if checkpoint.get('channel_feedback_used'):
+        raise HTTPException(409, {'code':'TOOL_REPAIR_LIMIT','message':'检索通道经一次明确纠正后仍无效，已保留检查点'}) from error
+    checkpoint['channel_feedback_used'] = True
+    return {'outcome':'recoverable_error','error':deepcopy(detail),
+            'policy':'原调用未执行检索；按allowed_channels修正参数，不能扩大权限或把错误当作证据。'}
+
+
 def _model_observation(name, result):
     """Keep each read text once; storage retains the complete sealed bundle."""
     if name != 'read_writing_materials':
@@ -226,7 +240,7 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                 checkpoint['count']=len(checkpoint['counted_call_ids'])
                 _save(step['id'],checkpoint,assert_active,epoch)
             try:
-                prior_error=db.one("SELECT * FROM tool_observations WHERE step_id=? AND call_id=? AND status='recoverable_error'",(step['id'],call['id'])) if optimized else None
+                prior_error=db.one("SELECT * FROM tool_observations WHERE step_id=? AND call_id=? AND status='recoverable_error'",(step['id'],call['id']))
                 if optimized and not parse_error and not prior_error:
                     from jsonschema import validate as validate_arguments
                     from jsonschema.exceptions import ValidationError as SchemaError
@@ -251,8 +265,8 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                     result = tools.execute(session['project_id'], step['id'], call['name'], arguments,
                                            call['id'], session.get('target_snapshot_id'))
             except (HTTPException,__import__('pydantic').ValidationError) as error:
-                if not optimized:raise
-                result=actions.recoverable(checkpoint,{**call,'arguments':arguments},error)
+                result=(actions.recoverable(checkpoint,{**call,'arguments':arguments},error) if optimized
+                        else channel_feedback(checkpoint,call,error))
                 with db.transaction():
                     assert_active()
                     prior=db.one('SELECT * FROM tool_observations WHERE step_id=? AND call_id=?',(step['id'],call['id']))

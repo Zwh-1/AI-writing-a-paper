@@ -14,9 +14,10 @@ def ledger(tmp_path):
     path=tmp_path/'cache-indexes.sqlite3'
     with closing(sqlite3.connect(path)) as c:
         c.executescript('''PRAGMA user_version=17;
-            CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT);
+            CREATE TABLE tasks(id TEXT PRIMARY KEY,status TEXT,project_id TEXT,payload TEXT);
             CREATE TABLE generation_runs(id TEXT PRIMARY KEY,project_id TEXT,task_id TEXT,status TEXT,manifest TEXT,created_at TEXT);
-            INSERT INTO tasks VALUES('old-task','succeeded');
+            CREATE TABLE provider_attempts(id TEXT PRIMARY KEY,identity TEXT,updated_at TEXT);
+            INSERT INTO tasks VALUES('old-task','succeeded','p','{}');
             INSERT INTO generation_runs VALUES('old-run','p','old-task','completed','{}','2026-11-03T00:00:00Z');''')
         c.commit()
     return path
@@ -33,6 +34,9 @@ def test_indexes_improve_lookup_and_remove_without_changing_history_or_version(l
         for field,name in [('knowledge_cache_key','ai_cache_knowledge_key'),('outgoing_context_hash','ai_cache_outgoing_hash')]:
             plan=list(c.execute("EXPLAIN QUERY PLAN SELECT * FROM generation_runs WHERE project_id=? AND json_valid(manifest) AND json_extract(manifest,'$."+field+"')=? ORDER BY created_at DESC",('p','key')))
             assert any(name in row[3] for row in plan)
+        plan=list(c.execute("EXPLAIN QUERY PLAN SELECT id,manifest FROM generation_runs WHERE task_id=? "
+            "AND json_valid(manifest) AND json_extract(manifest,'$.agent_frame_hash')=? ORDER BY created_at DESC",('old-task','frame')))
+        assert any('ai_cache_agent_frame' in row[3] for row in plan)
         assert indexes.manage(c)['user_version']==17
         assert list(c.execute('SELECT * FROM generation_runs'))==before
         assert not set(indexes.INDEXES)&set(indexes.manage(c,remove=True)['indexes'])

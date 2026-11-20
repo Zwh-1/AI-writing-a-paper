@@ -1010,8 +1010,22 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/refresh-saved-local-checks",
+    "/projects/{project_id}/writing/papers/{task_id}/refresh-saved-local-checks",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/writing-candidates/{cid}/prepare-partial",
     "/projects/{project_id}/writing/candidates/{candidate_id}/prepare-partial",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+    "/projects/{project_id}/writing/papers/{task_id}/recover-completed-stream",
     [
       "POST"
     ]
@@ -1124,6 +1138,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/refresh-local-checks",
+    "/projects/{project_id}/writing/papers/{task_id}/refresh-local-checks",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/knowledge/builds/{identity}/resume",
     "/projects/{project_id}/knowledge/builds/{resource_id}/actions/resume",
     [
@@ -1166,6 +1187,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/edit-candidate-text",
+    "/projects/{project_id}/writing/papers/{task_id}/edit-candidate-text",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/knowledge/wiki/{identity}/publish",
     "/projects/{project_id}/knowledge/wiki/{resource_id}/actions/publish",
     [
@@ -1196,6 +1224,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/writing-sessions/{sid}/reparse-draft",
     "/projects/{project_id}/writing/sessions/{section_id}/reparse-draft",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/regenerate-pending",
+    "/projects/{project_id}/writing/papers/{task_id}/regenerate-pending",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/deduplicate-blocks",
+    "/projects/{project_id}/writing/papers/{task_id}/deduplicate-blocks",
     [
       "POST"
     ]
@@ -1425,6 +1467,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/work-budget",
+    "/projects/{project_id}/writing/papers/{task_id}/work-budget",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/local-draft",
+    "/projects/{project_id}/writing/papers/{task_id}/local-draft",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/document-reading/documents/{fid}/coverage",
     "/projects/{project_id}/reading/documents/{file_id}/coverage",
     [
@@ -1457,6 +1513,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/parsing/results/{resource_id}/adopt",
     [
       "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/operations",
+    "/projects/{project_id}/writing/papers/{task_id}/operations",
+    [
+      "GET"
     ]
   ],
   [

@@ -180,7 +180,8 @@ def main():
                     columns=list(row);verb='INSERT OR REPLACE' if table=='project_change_clock' else 'INSERT'
                     c.execute(verb+' INTO "'+table+'"('+','.join('"'+key+'"' for key in columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[k] for k in columns))
             rebuild_map_index(c,content_mapping.values())
-            for key,value in settings.items():db.set_setting(key,value)
+            from app.project_state_registry import restored
+            for key,value in settings.items():db.set_setting(key,restored(key,value))
             db.set_setting('sharing:'+pid,False)
             if c.execute('PRAGMA foreign_key_check').fetchone():raise ValueError('知识包包含不完整或跨项目的来源引用')
         if mode=='fork':

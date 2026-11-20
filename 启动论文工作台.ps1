@@ -66,10 +66,10 @@ if ($taskReady -and (Test-Path -LiteralPath $taskProcessState)) {
         if ($taskNewestSource) {
             $taskWorkerLive=Get-Process -Id $taskRegistered.worker_pid -ErrorAction SilentlyContinue
             if ($taskWorkerLive -and $taskWorkerLive.StartTime -lt $taskNewestSource.LastWriteTime) {
-                Write-Output ('Worker ' + $taskRegistered.worker_pid + ' was started before backend code changed (' + $taskNewestSource.Name + '); restarting it with current code.')
-                Stop-Process -Id $taskRegistered.worker_pid -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Milliseconds 500
-                $taskWorkerValid=$false
+                Write-Output '检测到运行版本滞后，正在预检并安全更新服务与工作进程。'
+                & (Join-Path $taskRoot 'scripts\重载工作台.ps1') -Port $Port -DataDirectory $taskRegistered.data_directory
+                $taskRegistered=Get-Content -LiteralPath $taskProcessState -Raw | ConvertFrom-Json
+                $taskWorkerValid=$true
             }
         }
     }

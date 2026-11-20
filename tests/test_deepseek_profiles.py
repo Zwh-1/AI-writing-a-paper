@@ -137,6 +137,34 @@ def test_model_and_zero_balance_queries_are_scoped_to_the_row(client, monkeypatc
     assert provider.config()['model'] == 'deepseek-original'
 
 
+def test_x5m5x_balance_uses_row_key_without_switching_provider(client, monkeypatch):
+    initialize(client)
+    entry = create(client, base_url='https://api.x5m5x.com/v1')
+    def handle(request):
+        assert str(request.url) == 'https://api.x5m5x.com/v1/usage'
+        assert request.headers['Authorization'] == 'Bearer fake-second-key'
+        return httpx.Response(200, json={'balance': 11.47390557, 'isValid': True, 'unit': 'USD'})
+    transport(monkeypatch, handle)
+    response = client.post(f"/api/v1/deepseek/endpoints/{entry['id']}/balance")
+    assert response.status_code == 200, response.text
+    assert response.json()['remaining_exact'] == '11.47390557'
+    assert provider.config()['model'] == 'deepseek-original'
+    assert security.get_key() == 'fake-original-key'
+
+
+def test_model_query_explains_authenticated_endpoint_without_deepseek(client, monkeypatch):
+    initialize(client)
+    entry = create(client, base_url='https://api.x5m5x.com')
+    transport(monkeypatch, lambda request: httpx.Response(200, json={
+        'data': [{'id': 'glm-5.2'}, {'id': 'kimi-k3'}]}))
+    response = client.post(f"/api/v1/deepseek/endpoints/{entry['id']}/models")
+    assert response.status_code == 422, response.text
+    assert '模型列表查询成功' in response.text and '未提供 DeepSeek' in response.text
+    assert 'glm-5.2' in response.text and 'kimi-k3' in response.text
+    assert 'fake-second-key' not in response.text
+    assert provider.config()['model'] == 'deepseek-original'
+
+
 def test_gpt_fallback_cannot_be_replaced_by_deepseek_pool(client, monkeypatch):
     pid = project(client)
     initialize(client)

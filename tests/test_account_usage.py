@@ -8,6 +8,11 @@ from app import db, provider, security
 def test_usage_url_has_one_v1(base):
     assert provider.usage_endpoint(base) == "https://relay.example/v1/usage"
 
+@pytest.mark.parametrize("suffix", ["", "/", "/v1", "/v1///"])
+def test_x5m5x_balance_uses_its_usage_contract(suffix):
+    assert provider.usage_endpoint("https://api.x5m5x.com" + suffix) == "https://api.x5m5x.com/v1/usage"
+    assert provider.usage_endpoint("https://new.x5m5x.com" + suffix) == "https://new.x5m5x.com/v1/dashboard/billing/subscription"
+
 @pytest.mark.parametrize("payload,amount,active,unit", [
     ({"remaining":0,"balance":99,"is_active":False,"isValid":True,"unit":"CNY"}, "0",False,"CNY"),
     ({"remaining":None,"quota":{"remaining":"1.23000000","unit":"USD"},"isValid":True}, "1.23000000",True,"USD"),

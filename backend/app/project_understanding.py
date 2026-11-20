@@ -158,8 +158,8 @@ def _checkpoint_key(task,section,context,manifest,grounding,request):
 
 def _save_checkpoint(task,packet):
     if task.get('kind')!='write_paper':return
-    row=db.one('SELECT result FROM tasks WHERE id=? AND project_id=?',(task['id'],task['project_id']))
-    output=db.loads(row['result'],{}) or {} if row else {}
+    from .paper_work_units import load_output
+    output=load_output(task)
     output['project_understanding_checkpoint']=packet
     from .paper_writing import checkpoint
     checkpoint(task['id'],output)
@@ -199,8 +199,8 @@ def _restore_checkpoint(task,section,context,manifest,grounding,base_key,base_ev
     from fastapi import HTTPException
     packet=None;persistent_hit=False
     if task.get('kind')=='write_paper':
-        row=db.one('SELECT result FROM tasks WHERE id=? AND project_id=?',(task['id'],task['project_id']))
-        output=db.loads(row['result'],{}) or {} if row else {}
+        from .paper_work_units import load_output
+        output=load_output(task)
         packet=output.get('project_understanding_checkpoint')
     if not packet:
         row=db.one('SELECT packet_json FROM project_understanding_cache WHERE project_id=? AND cache_key=?',
@@ -255,6 +255,7 @@ def _restore_checkpoint(task,section,context,manifest,grounding,base_key,base_ev
     writing_flow.sync_manifest(task['project_id'],context,manifest)
     available_ids={row['evidence_id'] for row in restored_grounding['readings']}
     available_ids.update(restored_grounding.get('chapter_materials',{}).get('required_evidence_ids',[]))
+    available_ids.update(manifest.get('task_scoped_recovery_evidence_ids',[]))
     originals=[row for row in context.get('project_evidence',[]) if row['id'] in available_ids]
     return {'packet':packet,'grounding':restored_grounding,'originals':originals,
             'run_ids':list(run_ids),
@@ -273,6 +274,7 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
     from .paper_writing import assert_preparation_deadline
     available_ids={row['evidence_id'] for row in grounding['readings']}
     available_ids.update(context.get('chapter_materials',{}).get('required_evidence_ids',[]))
+    available_ids.update(manifest.get('task_scoped_recovery_evidence_ids',[]))
     originals=[row for row in context.get('project_evidence',[]) if row['id'] in available_ids]
     if not originals:raise HTTPException(422,'已绑定毕业项目，但本次没有可读取的代码依据，不能按通用模板继续起草')
     request_base=_base_request(task,section,context,grounding,originals)
@@ -286,7 +288,12 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
     base_key=_checkpoint_key(task,section,context,manifest,grounding,request_base)
     base_evidence_ids={row['id'] for row in originals}
     restored=_restore_checkpoint(task,section,context,manifest,grounding,base_key,base_evidence_ids)
-    run_ids=restored['run_ids'] if restored else []
+    if restored is None:
+        from .paper_evidence_plan import restore as restore_mechanisms
+        restored=restore_mechanisms(task,context,grounding,originals)
+    partial=restored if restored and restored['packet']['status']=='partial' else None
+    if partial:restored=None
+    run_ids=list((restored or partial or {}).get('run_ids',[]))
     result=None
     if restored:
         grounding=restored['grounding']
@@ -312,6 +319,12 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
                  'question_map':grounding['questions'],
                  'read_scope':grounding['coverage'],
                  'remaining_read_rounds':MAX_READ_ROUNDS-iteration}
+        question_scope=grounding
+        if partial:
+            questions=[q for q in grounding['questions'] if q['id'] in partial['missing_question_ids']]
+            request['question_map']=questions
+            request['cached_mechanism_observations']=partial['understanding']
+            question_scope={**grounding,'questions':questions}
         if not writing_flow._stage_fits(SYSTEM,request,manifest):
             raise HTTPException(422,{'code':'PROJECT_UNDERSTANDING_CONTEXT_EXCEEDED',
                                     'message':'毕业项目原文与规则超出理解阶段容量，请提高接口容量或缩小明确研究范围；未退回通用模板。'})
@@ -329,8 +342,16 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
                     index=iteration if not attempt else iteration*(FORMAT_ATTEMPTS-1)+attempt-1)
                 if result.get('run_id'):run_ids.append(result['run_id'])
                 try:
-                    understanding=parse(result['text'],grounding,originals,
+                    understanding=parse(result['text'],question_scope,originals,
                         context.get('section_catalogue') if chapter_plan_enabled else None)
+                    if partial:
+                        cached=partial['understanding']
+                        fresh={row['question_id']:row for row in understanding['observations']}
+                        fresh.update({row['question_id']:row for row in cached['observations']})
+                        understanding['observations']=[fresh[q['id']] for q in grounding['questions']]
+                        flows={digest(row):row for row in [*cached['workflows'],*understanding['workflows']]}
+                        understanding['workflows']=list(flows.values())
+                        understanding['identity_gaps']=list(dict.fromkeys([*cached['identity_gaps'],*understanding['identity_gaps']]))
                     if understanding['read_requests'] and iteration<MAX_READ_ROUNDS:
                         # Validate the complete requested bytes before accepting
                         # the plan, so an oversized request can be narrowed by
@@ -416,6 +437,8 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
             completed_packet['chapter_read_requests']=deepcopy(chapter_requests)
         _save_checkpoint(task,completed_packet)
         _save_persistent_cache(task['project_id'],completed_packet)
+        from .paper_evidence_plan import save as save_mechanisms
+        save_mechanisms(task,context,grounding,originals,understanding)
     apply_chapter_plan=(chapter_plan_enabled and
         (not (restored and restored['packet']['status']=='complete') or cached_chapter_plan))
     if apply_chapter_plan:

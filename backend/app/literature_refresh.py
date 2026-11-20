@@ -306,7 +306,7 @@ def process(task,payload):
         snapshot()
     # A SQL transaction and a shared retry allowance must remain on one thread.
     from .expense_evidence import policy as expense_policy
-    if db._ACTIVE.get() is not None or provider._ATTEMPT_BUDGET.get() is not None or expense_policy(pid)['block_on_unresolved']:
+    if db.transaction_active() or provider._ATTEMPT_BUDGET.get() is not None or expense_policy(pid)['block_on_unresolved']:
         for fid in payload['file_ids']:collect(fid,lambda:regenerate_assigned(fid))
     else:
         with ThreadPoolExecutor(max_workers=3) as pool:

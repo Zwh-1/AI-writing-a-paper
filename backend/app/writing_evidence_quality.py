@@ -24,7 +24,7 @@ _RESULT = re.compile(r'(?:测试|实验|实测|测量|验证|运行|性能).{0,2
 _NEGATIVE = re.compile(r'尚未|未执行|未测|待验证|待测试|计划|拟|预计|不能证明|不代表|不等于|无法证明|未能证明')
 _PROOF_TERM = re.compile(r'选择|生成|校验|验证|路由|模块|电路|参数|密钥|请求|格式|算法|过程|服务|机制|协议|系统')
 _EXECUTION_CONTEXT = re.compile(r'测试|实验|实测|测量|结果|记录|性能|运行')
-_DECLINES_RESULT = re.compile(r'不(?:给出|报告)|(?:不能|无法|不应)(?:报告|区分|认定|宣称)')
+_DECLINES_RESULT = re.compile(r'不(?:给出|报告|说明|表明)|(?:不能|无法|不应)(?:报告|区分|认定|宣称|说明|表明)')
 _SPECIFICATION = re.compile(r'要求|规定|定义|声明|应为|须为')
 _DIMENSION_SUFFIX = re.compile(r'\d*(?:\.\d+)?\s*(?:位|个|字节|bits?\b)')
 _RESULT_SUBJECT = re.compile(r'测试|实验|实测|测量|验证|运行|性能')
@@ -607,13 +607,17 @@ def compile_paragraph(pid, paragraph, context, manifest=None, *, node_id=None):
 def _asserts_measurement(text):
     # A qualification before 但/因为 cannot hide the positive result after it.
     clauses=[]
-    for sentence in re.split(r'[，,；;。！？!?]',text):
-        subject=None
+    previous_subject=None
+    # A coordinated 把/将 clause has its own object. Do not join 验证 in
+    # one architectural placement to the proof noun in the next placement.
+    for sentence in re.split(r'[，,；;。！？!?]|、(?=把|将)',text):
+        subject=previous_subject if re.match(r'^\s*(?:但是|然而|但|却)',sentence) else None
         for clause in re.split(r'但是|然而|但|却|因为|由于',sentence):
             own_subject=_RESULT_SUBJECT.search(clause)
             if own_subject:subject=own_subject.group()
             elif subject:clause=subject+' '+clause
             clauses.append(clause)
+        previous_subject=subject
     for clause in clauses:
         if _NEGATIVE.search(clause):continue
         for match in _RESULT.finditer(clause):
@@ -621,6 +625,23 @@ def _asserts_measurement(text):
             predicate=_RESULT_PREDICATE.search(phrase)
             result_start=match.start()+(predicate.start() if predicate else 0)
             if _DECLINES_RESULT.search(clause,0,result_start):continue
+            tail=clause[match.end():]
+            # Here 证明 is the object (a proof or proof library), not a verb
+            # asserting an observed result. Keep this local to the matched
+            # phrase so a later measured result still requires run evidence.
+            if (phrase.startswith('验证') and phrase.endswith('证明')
+                    and re.search(r'(?:确认|检查|判断)(?:零知识|密码学)?证明$',phrase)
+                    and re.match(r'属于|是否|归属|对应',tail)
+                    and not _EXECUTION_CONTEXT.search(phrase)):
+                continue
+            if (phrase.endswith('证明') and re.search(r'(?:替换|模拟)(?:了)?证明$',phrase)
+                    and tail.startswith('库')):
+                continue
+            # “验证通过后写入...” describes a conditional code path. An
+            # explicit observation prefix or any later result is not waived.
+            if (phrase=='验证通过' and not clause[:match.start()].strip()
+                    and re.match(r'(?:后|时)(?:才)?(?:写入|登记|返回|发出|读取|记录|设置|更新)',tail)):
+                continue
             prefix=clause[max(0,match.start()-16):match.end()]
             if (phrase.startswith('验证') and re.search(r'为\s*\d$',phrase)
                     and _DIMENSION_SUFFIX.match(clause,match.end())
@@ -633,7 +654,10 @@ def _asserts_measurement(text):
             # require the original execution-evidence guard.
             if (phrase.startswith('验证') and phrase.endswith('证明')
                     and (_PROOF_TERM.match(clause,match.end())
-                         or re.fullmatch(r'验证(?:过|后|通过|成功)?的(?:零知识|密码学)?证明',phrase))
+                         or re.fullmatch(r'验证(?:过|后|通过|成功)?的(?:零知识|密码学)?证明',phrase)
+                         # Separate members of a technical-content list are
+                         # not a claim that an execution proved a result.
+                         or re.fullmatch(r'验证、基于(?:零知识|密码学)证明',phrase))
                     and not _EXECUTION_CONTEXT.search(phrase)):
                 continue
             return True

@@ -303,10 +303,19 @@ def inspect_endpoint(eid, kind):
                 raise provider.ProviderError('模型查询失败：HTTP ' + str(response.status_code))
             try:
                 items = response.json().get('data', [])
+                if not isinstance(items, list):
+                    raise ValueError('models.data must be a list')
                 result = {'models': [{'id': x['id'], 'name': x.get('displayName') or x['id']} for x in items
                            if isinstance(x, dict) and isinstance(x.get('id'), str) and re.fullmatch(r'(?:[\w.-]+/)?deepseek[\w.:-]*', x['id'], re.I)]}
             except (ValueError, AttributeError, TypeError) as error:
                 raise provider.ProviderError('模型接口未返回有效的模型列表') from error
+            if items and not result['models']:
+                available = [x['id'] for x in items if isinstance(x, dict)
+                             and isinstance(x.get('id'), str)
+                             and re.fullmatch(r'(?:[\w.-]+/)?[\w.:-]+', x['id'])]
+                detail = '；可见模型：' + '、'.join(available[:8]) if available else ''
+                raise HTTPException(422, provider.redact('模型列表查询成功，但当前密钥未提供 DeepSeek 模型；'
+                                                       '账户余额与模型权限分别检查，请向服务商确认 DeepSeek 可用性' + detail))
             return result
         try:
             with provider.client({**cfg, 'timeout_seconds': 20}) as client:

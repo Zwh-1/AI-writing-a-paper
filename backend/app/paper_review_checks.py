@@ -9,6 +9,18 @@ from .writing_agent.common import digest
 PLACEHOLDER = re.compile(r'待补(?:证据|充|材料|数据)?|\bTODO\b|\bTBD\b', re.I)
 
 
+def hard_blockers(report):
+    """Derived buckets may be absent/stale; original blocker findings survive."""
+    values=[*(report.get('buckets') or {}).get('hard_blocker', []),
+            *[row for row in report.get('findings', []) if row.get('severity') == 'blocker']]
+    seen=set(); result=[]
+    for row in values:
+        identity=row.get('id') or digest(row)
+        if identity not in seen:
+            seen.add(identity);result.append(row)
+    return result
+
+
 def word_count(text):
     text = re.sub(r'\[(?:cite|figref):[^\]]*\]', '', text)
     return len(re.findall(r'[\u3400-\u9fff]|[A-Za-z0-9]+(?:[.\-\u2019\x27][A-Za-z0-9]+)*', text))

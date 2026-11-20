@@ -122,7 +122,16 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
             if db.loads(original['payload'].get('text'),None)==payload[field]:item['payload']={'context_field':field,'scope':'同一输入中该字段的完整作者声明；不代表实现或运行证据','original_payload_hash':original['payload_hash']}
     payload['evidence']=share_exact_code_text(payload['evidence'])
     manifest['permission_stamps']={e['id']:evidence.permission_stamp(pid,e['id']) for e in ee};manifest['project_brief_hash']=digest(db.loads(p['brief'],{}));manifest['context_policy_version']='phase_scoped.v5.whole_source_retrieval'
-    manifest['reference_versions']={r['id']:r['revision'] for r in references}
+    reference_versions={}
+    for reference in references:
+        version=reference.get('revision')
+        if version is None:
+            stored=db.one('SELECT revision FROM bibliography WHERE id=? AND project_id=?',(reference.get('id'),pid))
+            if not stored:
+                fail('INPUT_VERSION_CHANGED','本次引用的文献记录已不存在或不属于当前项目',409)
+            version=stored['revision']
+        reference_versions[reference['id']]=version
+    manifest['reference_versions']=reference_versions
     manifest['operation']=operation
     manifest['rule_modalities']={r['id']:r['modality'] for r in rr}
     manifest['source_evidence']={e['id']:{'source_id':e['origin_id'],'file_id':e['payload'].get('file_id'),'title':db.one('SELECT name FROM files WHERE id=?',(e['payload'].get('file_id'),))['name']} for e in ee if e['origin_type']=='source'}

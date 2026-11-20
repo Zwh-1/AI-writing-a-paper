@@ -1,4 +1,5 @@
-import sqlite3, json, uuid, threading, contextvars, functools
+import sqlite3, json, uuid, threading, contextvars, functools,time
+from .query_observer import record as observe_query
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from .config import DB_PATH
@@ -82,7 +83,30 @@ def _read_connection():
     return None
 
 
+def transaction_active():
+    return active_transaction() is not None
+
+
+def detach_read_session():
+    """Detach a copied context before work begins on another thread."""
+    if transaction_active():raise RuntimeError('Finish the transaction before dispatching work')
+    return _READ_SESSION.set(None)
+
+
+def restore_read_session(token):
+    _READ_SESSION.reset(token)
+
+
+@contextmanager
+def isolated_read_session():
+    token=detach_read_session()
+    try:
+        with read_session():yield
+    finally:restore_read_session(token)
+
+
 def connect():
+    observe_query('connections')
     c = sqlite3.connect(DB_PATH, timeout=20, factory=_Connection)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
@@ -113,7 +137,9 @@ def transaction():
         return
     c=connect();token=None
     try:
+        started=time.perf_counter()
         c.execute('BEGIN IMMEDIATE');token=_ACTIVE.set(c)
+        observe_query('write_transactions',(time.perf_counter()-started)*1000)
         yield c
         c.commit()
     except Exception:
@@ -171,25 +197,31 @@ def _init_schema():
         c.executescript((Path(__file__).parents[1]/'migrations/011_reference_knowledge.sql').read_text(encoding='utf-8'))
 
 def rows(sql,args=()):
-    active=active_transaction()
-    if active is not None:return [dict(r) for r in active.execute(sql,args).fetchall()]
-    session=_read_connection()
-    if session is not None:return [dict(r) for r in session.execute(sql,args).fetchall()]
-    c=connect()
-    try:return [dict(r) for r in c.execute(sql,args).fetchall()]
-    finally:c.close()
+    started=time.perf_counter()
+    try:
+        active=active_transaction()
+        if active is not None:return [dict(r) for r in active.execute(sql,args).fetchall()]
+        session=_read_connection()
+        if session is not None:return [dict(r) for r in session.execute(sql,args).fetchall()]
+        c=connect()
+        try:return [dict(r) for r in c.execute(sql,args).fetchall()]
+        finally:c.close()
+    finally:observe_query('reads',(time.perf_counter()-started)*1000)
 
 def one(sql,args=()):
     result=rows(sql,args); return result[0] if result else None
 
 def execute(sql,args=()):
-    active=active_transaction()
-    if active is not None:
-        active.execute(sql,args);return
-    c=connect()
+    started=time.perf_counter()
     try:
-        c.execute(sql,args); c.commit()
-    finally:c.close()
+        active=active_transaction()
+        if active is not None:
+            active.execute(sql,args);return
+        c=connect()
+        try:
+            c.execute(sql,args); c.commit()
+        finally:c.close()
+    finally:observe_query('writes',(time.perf_counter()-started)*1000)
 
 def setting(key,default=None):
     r=one('SELECT value FROM settings WHERE key=?',(key,)); return loads(r['value'],default) if r else default

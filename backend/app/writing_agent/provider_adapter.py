@@ -23,7 +23,7 @@ def _text_stream_transport(system,user,cfg):
         nonlocal response
         response=value
         observed.update(http_status=value.status_code,content_type=value.headers.get('content-type','')[:200],
-            provider_request_id=value.headers.get('x-request-id'),received_at=db.now())
+            provider_request_id=provider.response_request_id(value),received_at=db.now())
     def delta(text):
         execution=request_execution._SCOPE.get()
         if execution is None:return
@@ -82,6 +82,8 @@ def transport(system,user,cfg,images=None):
             raise failure from e
         except httpx.RequestError as e:raise provider.ProviderError('模型请求已发出，远端状态未知：'+type(e).__name__,unknown=True) from e
     provider.response_error(r)
+    from ..request_execution import archive_response_body
+    archive_response_body(r)
     try:data=r.json()
     except ValueError as e:
         from .. import security
@@ -103,6 +105,8 @@ def transport(system,user,cfg,images=None):
     result={'text':db.dumps(envelope),'usage':usage,'cost':cost,'remote_id':data.get('id'),'response_evidence':provider.response_evidence(r,data),'request_hash':digest({'path':path,'body':body})}
     result['provider_snapshot']={name:cfg[name] for name in ('base_url','protocol','model')}
     result['actual_provider_config']=dict(cfg)
+    result['completion_evidence']={'terminal_status':finish,'result_known':finish in ('stop','completed','tool_calls'),
+                                   'wire_hash':prepared.wire_hash}
     scoped=provider._REQUEST.get() or {}
     if scoped.get('key'):result['actual_provider_credential_hash']=adapter.credential_hash(scoped['key'])
     if finish in ('length','incomplete','MAX_TOKENS'):raise provider.ProviderError('生成预算耗尽，保留不完整候选',response_result=result)
@@ -118,6 +122,7 @@ def call(task,profile,system,payload,manifest,tools=None,messages=None,items=Non
         'annotation_batch','coherence_expansion_round','paper_chunk_index','writing_unit_index','structured_json_attempt')}
     position.update(message_turn=len(messages) if messages is not None else 0,
                     item_turn=len(items) if items is not None else 0)
+    if 'coverage_batch_index' in manifest:position['coverage_batch_index']=manifest['coverage_batch_index']
     if manifest.get('deepagent_operation_id'):
         slot={'section_id':manifest['research_run_id']}
         position={'deepagent_operation_id':manifest['deepagent_operation_id']}
@@ -139,6 +144,10 @@ def call(task,profile,system,payload,manifest,tools=None,messages=None,items=Non
 def prepare_system(task,system,payload,manifest):
     """Apply guidance before retrieval budgets the payload against the prompt."""
     if manifest.get('deepagent_prepared'):return system,manifest
+    from ..paper_delivery_policy import request_manifest, review_prompt
+    note=review_prompt(task,manifest.get('stage'))
+    if note and note not in system:system+=note
+    manifest=request_manifest(task,manifest,manifest.get('stage'))
     from ..writing_continuity import POLICY
     if payload.get('continuity',{}).get('version')=='paper_continuity.v3.hierarchical':
         system=system.replace(POLICY,payload['continuity']['policy'])
@@ -187,7 +196,15 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
     if manifest.get('writing_step_id'):
         from .context import save_wire_context
         save_wire_context(manifest['writing_step_id'],frame,manifest,system,cfg)
-    cached=db.rows('SELECT * FROM generation_runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC',(task['id'],))
+    # Inspect uncertain sends regardless of their changed input, but load full
+    # completed manifests only for the exact frame being replayed.
+    cached=db.rows("SELECT id,status,manifest FROM ("
+        "SELECT id,status,manifest,created_at,rowid AS sequence FROM generation_runs "
+        "WHERE task_id=? AND json_valid(manifest) AND json_extract(manifest,'$.agent_frame_hash')=? "
+        "AND status NOT IN ('pending','sent','outcome_unknown','completed_invalid') UNION ALL "
+        "SELECT id,status,manifest,created_at,rowid AS sequence FROM generation_runs "
+        "WHERE task_id=? AND status IN ('pending','sent','outcome_unknown','completed_invalid')) "
+        "ORDER BY created_at DESC,sequence DESC",(task['id'],frame_hash,task['id']))
     from ..ai_runtime.receipts import acknowledged_run_ids
     acknowledged=acknowledged_run_ids(task)
     # Consent permits a new attempt, not reuse of the unknown output or fee
@@ -355,11 +372,15 @@ def finish_structured(task,profile,system,payload,manifest,envelope,aliases,tool
     from .identifiers import decode,repair_identifier_keys,STAGES
     structured=not tools and (manifest.get('stage') in STAGES|{'investigate','diagnostic_model_review'} or manifest.get('diagnostic_run_id'))
     if not structured or envelope.get('tool_calls'):return envelope
-    try:parsed=provider.parse_json(envelope['text'])
+    from .review_response import REVIEW_STAGES,parse as parse_review
+    review_response=manifest.get('stage') in REVIEW_STAGES
+    try:parsed=parse_review(envelope['text']) if review_response else provider.parse_json(envelope['text'])
     except (ValueError,TypeError,provider.ProviderError) as error:
         if isinstance(error,provider.ProviderError) and (error.unknown or error.response_result is not None or getattr(error,'failure_phase',None)):raise
         attempt=int(manifest.get('structured_json_attempt',0))
-        if attempt>=4:raise
+        from ..paper_delivery_policy import format_attempts
+        maximum=format_attempts(task,5)
+        if attempt>=maximum-1:raise
         # Keep the first full response. Repair parameters (or a legacy system
         # instruction) give the next attempt its own reproducible checkpoint.
         from .. import prompt_layout
@@ -367,11 +388,11 @@ def finish_structured(task,profile,system,payload,manifest,envelope,aliases,tool
             parameters=payload.get(prompt_layout.PARAMETERS,{})
             if not isinstance(parameters,dict):parameters={'original_parameters':parameters}
             repair_payload={**payload,prompt_layout.PARAMETERS:{**parameters,
-                'structured_json_attempt':attempt+2,'structured_json_maximum':5,
+                'structured_json_attempt':attempt+2,'structured_json_maximum':maximum,
                 'prior_json_error':str(error)[:300]}}
             return call(task,profile,system,repair_payload,
                 {**manifest,'structured_json_attempt':attempt+1,'prior_json_error':str(error)[:300]},tools,messages,items)
-        note=f' 第{attempt+2}/5次格式尝试。上一次完整响应不是合法JSON。请仅根据同一批原始材料重新返回本阶段JSON，严格闭合键名、字符串和数组，不输出说明或Markdown；不要改变事实与任务。'
+        note=f' 第{attempt+2}/{maximum}次格式尝试。上一次完整响应不是合法JSON。请仅根据同一批原始材料重新返回本阶段JSON，严格闭合键名、字符串和数组，不输出说明或Markdown；不要改变事实与任务。'
         return call(task,profile,system+note,payload,{**manifest,'structured_json_attempt':attempt+1,'prior_json_error':str(error)[:300]},tools,messages,items)
     if aliases:
         parsed,repairs=repair_identifier_keys(parsed,aliases)
@@ -380,4 +401,6 @@ def finish_structured(task,profile,system,payload,manifest,envelope,aliases,tool
             if row:
                 meta=db.loads(row['manifest'],{});meta['output_identifier_key_repairs']=repairs;db.execute('UPDATE generation_runs SET manifest=? WHERE id=?',(db.dumps(meta),row['id']))
         envelope={**envelope,'text':db.dumps(decode(parsed,aliases)),'identifier_aliases':aliases}
+    elif review_response:
+        envelope={**envelope,'text':db.dumps(parsed)}
     return envelope

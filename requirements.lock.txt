@@ -33,10 +33,10 @@ numpy==2.5.4
 openpyxl==3.1.5
 opentelemetry-api==1.45.1
 packaging==26.3
-pandas==3.0.1
+pandas==3.0.6
 pdfminer.six==20251230
 pdfplumber==0.11.9
-pillow==13.0.0
+pillow==12.3.0
 pluggy==1.7.0
 pycparser==3.11
 pydantic==2.14.1
@@ -49,7 +49,7 @@ pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
 python-multipart==0.0.32
-pywin32-ctypes==0.2.3
+pywin32-ctypes==0.2.3 ; sys_platform == 'win32'
 reportlab==4.4.9
 six==1.17.0
 sqlalchemy==2.1.5
@@ -58,19 +58,19 @@ typing-extensions==4.16.0
 typing-inspection==0.4.4
 tzdata==2026.5
 uvicorn==0.54.0
-winrt-runtime==3.2.1
-winrt-windows.foundation==3.2.1
-winrt-windows.foundation.collections==3.2.1
-winrt-windows.globalization==3.2.1
-winrt-windows.graphics==3.2.1
-winrt-windows.graphics.imaging==3.2.1
-winrt-windows.media.ocr==3.2.1
-winrt-windows.security.cryptography==3.2.1
-winrt-windows.storage==3.2.1
-winrt-windows.storage.fileproperties==3.2.1
-winrt-windows.storage.search==3.2.1
-winrt-windows.storage.streams==3.2.1
-winrt-windows.system==3.2.1
+winrt-runtime==3.2.1 ; sys_platform == 'win32'
+winrt-windows.foundation==3.2.1 ; sys_platform == 'win32'
+winrt-windows.foundation.collections==3.2.1 ; sys_platform == 'win32'
+winrt-windows.globalization==3.2.1 ; sys_platform == 'win32'
+winrt-windows.graphics==3.2.1 ; sys_platform == 'win32'
+winrt-windows.graphics.imaging==3.2.1 ; sys_platform == 'win32'
+winrt-windows.media.ocr==3.2.1 ; sys_platform == 'win32'
+winrt-windows.security.cryptography==3.2.1 ; sys_platform == 'win32'
+winrt-windows.storage==3.2.1 ; sys_platform == 'win32'
+winrt-windows.storage.fileproperties==3.2.1 ; sys_platform == 'win32'
+winrt-windows.storage.search==3.2.1 ; sys_platform == 'win32'
+winrt-windows.storage.streams==3.2.1 ; sys_platform == 'win32'
+winrt-windows.system==3.2.1 ; sys_platform == 'win32'
 aiosqlite==0.22.1
 distro==1.9.0
 httpcore2==2.16.0

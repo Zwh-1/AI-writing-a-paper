@@ -14,7 +14,7 @@ import pytest
 def audited_delivery(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
-        'isolated_final_delivery_audit', root / '.runtime/diagnostics/audit_final_delivery.py')
+        'isolated_final_delivery_audit', root / 'scripts/audit_final_delivery.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     isolated_root = tmp_path / 'app'

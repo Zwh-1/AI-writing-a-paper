@@ -1,12 +1,14 @@
 """Bounded whole-paper review: read leaf text, navigate indexes, verify original passages."""
 from copy import deepcopy
 from pydantic import Field
+from pydantic import ValidationError
 from .. import db,documents,security,provider
 from ..source_payload import token_upper_bound
 from .common import state,owned,digest,fail
 from .models import Strict,Verification
 from . import profiles,provider_adapter,prompts,sentences,verification,evidence
 from .provenance import revision_permissions
+from . import review_response
 
 
 # Severity buckets used by the whole-paper gate.  Only `blocker` findings must
@@ -23,6 +25,35 @@ def classify(findings):
         key = bucket(finding.get('severity'))
         buckets[key].append(finding)
     return buckets
+
+
+def chapter_finding_locations(parsed,sid,node_ids):
+    """Keep chapter-wide findings at the provided chapter, never invent a paragraph."""
+    parsed=deepcopy(parsed)
+    for finding in parsed.get('findings',[]):
+        nid=finding.get('node_id')
+        if nid==sid and nid not in node_ids:
+            finding['node_id']=''
+            finding['location_resolution']={'method':'provided_section_identity','original_node_id':nid,
+                                            'paragraph_location':'not_provided','semantic_verdict':'unchanged'}
+        elif nid and nid not in node_ids:
+            fail('INVALID_FINDING','章内核验指向范围外段落')
+        finding['section_ids']=[sid]
+    return parsed
+
+
+def cross_finding_locations(parsed,by_node,versions):
+    """Resolve only identities actually supplied in this original-text review."""
+    parsed=deepcopy(parsed)
+    for finding in parsed.get('findings',[]):
+        nid=finding.get('node_id')
+        if nid in by_node:finding['section_ids']=[by_node[nid]['section_id']]
+        elif nid in versions:
+            finding['node_id']='';finding['section_ids']=[nid]
+            finding['location_resolution']={'method':'provided_section_identity','original_node_id':nid,
+                'paragraph_location':'not_provided','semantic_verdict':'unchanged'}
+        elif nid:fail('INVALID_FINDING','跨章核验指向未提供的段落或章节')
+    return parsed
 
 
 def merge_read_scopes(first,second):
@@ -116,6 +147,22 @@ class Navigation(Verification):
     requests:list[RequestPassages]=Field(default_factory=list,max_length=16)
 
 NAV=prompts.BOUNDARY+'''跨章导航：以下摘要仅供找问题，不能当作原文证据。选出需要跨章节对照的实际段落ID和问题，后续会读取原文。返回 {"requests":[{"node_ids":["给定段落ID"],"question":"需核对的关系"}],"findings":[],"coverage_complete":true,"summary":"检查的索引范围和限制"}。不要直接根据摘要宣布事实成立或矛盾已证明。'''
+NAV+=' 每个请求最多12个实际段落ID，总共最多16个请求。范围过大时按明确的小问题分别提出请求，不能截断段落清单或把未覆盖关系写成已经核验。'
+
+
+def navigation_result(call, payload):
+    """Repair only a returned navigation contract; uncertain calls are not retried."""
+    returned = call(NAV, payload, 'paper_navigation', {})
+    try:
+        return Navigation.model_validate(returned).model_dump()
+    except ValidationError as error:
+        repaired = call(NAV, {**payload, 'format_repair': {
+            'returned_result': returned, 'validation_error': str(error),
+            'policy': '仅修复已返回导航的JSON契约；每请求最多12段，总共最多16请求。'
+                      '保留原问题、实际段落编号与未覆盖关系。拆分须给出具体小问题，'
+                      '不能丢弃范围、扩大证据或将未核验关系标为成立。'}},
+                        'paper_navigation', {'format_attempt': 1})
+        return Navigation.model_validate(repaired).model_dump()
 
 def review(task,body,candidate_sections=None,on_progress=None):
     """Review either saved sections or an explicit whole-paper candidate.
@@ -127,7 +174,13 @@ def review(task,body,candidate_sections=None,on_progress=None):
     and permission guards still run against the frozen inputs of the candidate.
     """
     from .paper_review import coverage
+    from ..ai_runtime.receipts import unresolved
+    # Chapter slots permit independent work in this attempt, never recovery
+    # around an unacknowledged request left by an earlier execution.
+    unresolved(task)
     pid=task['project_id'];head=state(pid);profile=profiles.get(pid,body['profile_id']);_,cfg,_=profiles.for_session(pid,profile['id']);scope=coverage(pid)
+    from ..paper_delivery_policy import effective_config
+    cfg=effective_config(task,cfg,review=True)
     p=security.require_project(pid);package=db.one('SELECT * FROM rule_packages WHERE id=?',(p['rule_package_id'],))
     if not package:fail('RULE_PACKAGE_REQUIRED','请先发布论文规则包')
     rules=[r for r in db.loads(package['rules'],[]) if r['category']!='format' and r['modality'] in ('mandatory','recommended')]
@@ -140,7 +193,7 @@ def review(task,body,candidate_sections=None,on_progress=None):
     candidate = {row['section_id']: row for row in (candidate_sections or [])
                  if isinstance(row, dict) and row.get('section_id')}
     selected=body.get('section_ids') or (list(candidate) if candidate else [s['section_id'] for s in scope['sections']]);versions={};by_node={};chapter_evidence={};chapter_nodes={};all_evidence={};chapter_contracts={};gaps=[];findings=[];summaries=[];chunk_records=[]
-    provenance={};tracked_evidence={};cross_records=[];chapter_rules={}
+    provenance={};tracked_evidence={};cross_records=[];chapter_rules={};chapter_provenance={};chapter_tracked={}
     for sid in selected:
         s=db.one('SELECT * FROM sections WHERE id=? AND project_id=?',(sid,pid))
         if not s:fail('NOT_FOUND','章节不属于本项目',404)
@@ -162,8 +215,12 @@ def review(task,body,candidate_sections=None,on_progress=None):
             from ..writing_review_context import restore
             originals,restored=restore(pid,manifest)
             chapter_evidence[sid]=originals
+            chapter_provenance[sid]=merge_candidate_provenance({},manifest)
+            chapter_provenance[sid]['fact_versions']={item['id']:item['revision'] for item in restored['facts']}
+            chapter_tracked[sid]={e['id']:e for e in restored['project_evidence']}
             tracked_evidence.update({e['id']:e for e in restored['project_evidence']})
             provenance=merge_candidate_provenance(provenance,manifest)
+            provenance.setdefault('fact_versions',{}).update(chapter_provenance[sid]['fact_versions'])
         else:
             r=documents.current(s)
             if not r:gaps.append({'section_id':sid,'reason':'no_text'});continue
@@ -176,6 +233,8 @@ def review(task,body,candidate_sections=None,on_progress=None):
             nid=node['attrs']['nodeId'];passage={'node_id':nid,'section_id':sid,'section_title':s['title'],'revision_id':rid,'text':text,'unit_type':unit_type};by_node[nid]=passage;chapter_nodes[sid].append(passage)
         if sid not in candidate:
             chapter_evidence[sid]=[evidence.get(pid,eid,True) for eid in ids if eid]
+            chapter_provenance[sid]={}
+            chapter_tracked[sid]={e['id']:e for e in chapter_evidence[sid]}
             tracked_evidence.update({e['id']:e for e in chapter_evidence[sid]})
         all_evidence.update({e['id']:e for e in chapter_evidence[sid]})
     core=db.loads(owned('core',head['core_version_id'],pid)['content_json'],{}) if head['core_version_id'] else {}
@@ -184,6 +243,11 @@ def review(task,body,candidate_sections=None,on_progress=None):
     base={'thesis_core':core,'outline':[{'section_id':row['section_id'],'title':row['title']} for row in scope['sections']],
         'document_scope':'outline是本论文真实目录；证据文献内的目录属于他人文献。table是完整表块，内联原生引用标记由导出排版，不是正文残缺。',
         'rules':[{key:r[key] for key in ('id','statement','scope','operations','value','modality','conditions') if key in r} for r in rules]}
+    candidate_scope=None
+    if candidate:
+        candidate_scope={'status':'complete_unadopted_candidate' if set(selected)<=set(versions) else 'partial_candidate',
+            'current_body_field':'passages','sections':list(versions),
+            'source_boundary':'passages是本次待审的实际当前候选原文。evidence与合同中的旧候选、旧paper_context、旧阅读状态仅是来源历史，不能替代passages或据其断言当前候选未写。标题是目录导航，必须连同其后正文阅读。'}
     # Candidate sections are not yet saved revisions, so their pseudo ids must
     # not enter `related_revisions` — `check_manifest` compares those against
     # the live sections and would reject an un-adopted candidate.  The report
@@ -196,6 +260,17 @@ def review(task,body,candidate_sections=None,on_progress=None):
             continue
         manifest_related[sid] = rid
     manifest={**provenance,'project_id':pid,'stage':'paper_review','writing_task_id':task.get('id'),'paper_hash':body.get('paper_hash'),'profile_id':profile['id'],'profile_fingerprint':profile['route_fingerprint'],'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],'target_snapshot_id':head['target_snapshot_id'],'rule_package_id':p['rule_package_id'],'related_revisions':manifest_related,'contract_versions':{sid:c['version_id'] for sid,c in chapter_contracts.items()},'evidence_versions':{e['id']:e['origin_version'] for e in tracked_evidence.values()},'permission_stamps':{eid:evidence.permission_stamp(pid,eid) for eid in tracked_evidence},'remote':True}
+    chapter_manifests={sid:{**chapter_provenance[sid],'project_id':pid,'stage':'paper_chunk',
+        'section_id':sid,'writing_task_id':task.get('id'),'profile_id':profile['id'],
+        'profile_fingerprint':profile['route_fingerprint'],'core_version_id':head['core_version_id'],
+        'target_snapshot_id':head['target_snapshot_id'],'rule_package_id':p['rule_package_id'],
+        'project_snapshot_used':(candidate.get(sid,{}).get('manifest') or {}).get('project_snapshot_used',True),
+        'related_revisions':{sid:manifest_related[sid]} if sid in manifest_related else {},
+        'contract_version_id':chapter_contracts[sid]['version_id'],
+        'contract_versions':{sid:chapter_contracts[sid]['version_id']},
+        'evidence_versions':{eid:e['origin_version'] for eid,e in chapter_tracked[sid].items()},
+        'permission_stamps':{eid:evidence.permission_stamp(pid,eid) for eid in chapter_tracked[sid]},'remote':True}
+        for sid in chapter_nodes}
     review_run_ids=[]
     def report(complete=False):
         normalized=[]
@@ -204,15 +279,17 @@ def review(task,body,candidate_sections=None,on_progress=None):
             if nid in by_node:sids=[by_node[nid]['section_id']]
             value.update(id=digest([body.get('paper_hash'),value])[:24],section_ids=sids or list(versions),
                          code=value.get('kind','coherence'),method='model_assisted',
-                         suggested_action=value.get('rationale','对照原文修订后重新审查'))
+                         suggested_action=value.get('suggested_revision') or value.get('rationale','对照原文修订后重新审查'))
             normalized.append(value)
         return {'findings':normalized,'coverage_complete':bool(complete and by_node and not gaps),'run_ids':list(dict.fromkeys(review_run_ids)),
                 'summary':'按连续原文和已绑定来源检查章节，再定位跨章原文核对；未覆盖范围单列。',
                 'reviewed_sections':versions,'coverage_report':scope,'chunks':chunk_records,
                 'cross_passage_checks':cross_records,'unresolved_scopes':deepcopy(gaps),
                 'navigation_summaries_are_evidence':False,'paper_hash':body.get('paper_hash'),
+                'review_manifest':deepcopy(manifest),
                 'coherence_coverage':{'complete':bool(complete and by_node and not gaps),'paragraphs_read':len({n for r in chunk_records for n in r['node_ids']}),'paragraphs_total':len(by_node),'review_units':'body_blocks_including_complete_native_tables'},
                 'evidence_coverage':{'originals_provided':len(all_evidence),'versions_and_permissions_checked':True,
+                    'joint_review_scopes':[deepcopy(r.get('source_scope',{'mode':'originals_and_complete_body'})) for r in cross_records if r.get('scope')=='full_current_candidate'],
                     'full_review_certifies_all_claims':False,'claim_checks':{sid:{
                         'coverage_complete':bool((row.get('writing_quality') or {}).get('semantic',{}).get('coverage_complete')),
                         'status':(row.get('writing_quality') or {}).get('semantic',{}).get('status','not_available')}
@@ -223,35 +300,142 @@ def review(task,body,candidate_sections=None,on_progress=None):
         from .context import share_exact_code_text
         return share_exact_code_text([evidence.for_model(e) if 'origin_type' in e else deepcopy(e) for e in items])
     def fits(system,payload):
-        frame={'messages':[{'role':'user','content':db.dumps(payload)}],'tools':[]}
+        from ..paper_review_wire import compact
+        frame={'messages':[{'role':'user','content':db.dumps(compact(payload))}],'tools':[]}
         return token_upper_bound(system,db.dumps(frame))+int(cfg['max_output_tokens'])<=int(cfg['context_limit'])
+    def call_result(system,payload,stage,extra):
+        from ..paper_review_wire import compact
+        scoped=chapter_manifests.get(extra.get('section_id'),manifest) if stage in ('paper_chunk','paper_chunk_coverage') else manifest
+        result=provider_adapter.call(task,profile,system,compact(payload),{**scoped,'stage':stage,**extra})
+        parsed=review_response.parse(result['text'])
+        return parsed,result.get('run_id')
     def call(system,payload,stage,extra):
-        result=provider_adapter.call(task,profile,system,payload,{**manifest,'stage':stage,**extra})
-        parsed=provider.parse_json(result['text'])
-        if result.get('run_id'):review_run_ids.append(result['run_id'])
+        parsed,run_id=call_result(system,payload,stage,extra)
+        if run_id:review_run_ids.append(run_id)
         return parsed
+    def review_passages(payload,stage,extra):
+        system=prompts.COHERENCE
+        if stage=='paper_cross_passages' and payload.get('scope')=='全部当前候选原文的联合跨章核对':
+            from .joint_review_scope import OUTPUT_NOTE
+            system+='\n'+OUTPUT_NOTE
+        initial,run_id=call_result(system,payload,stage,extra)
+        run_ids=[run_id] if run_id else []
+        parsed=review_response.PaperVerification.model_validate(initial).model_dump(exclude_none=True)
+        declaration=('not_reported' if 'coverage_complete' not in initial else
+                     'reported_true' if initial['coverage_complete'] else 'reported_false')
+        receipt={'initial_run_id':run_id,'declaration':declaration}
+        if declaration=='not_reported':
+            follow_stage='paper_chunk_coverage' if stage=='paper_chunk' else 'paper_cross_coverage'
+            batches=review_response.coverage_batches(task,run_id,payload['passages'],cfg)
+            results=[]
+            for batch_index,passages in enumerate(batches):
+                metadata={**extra,'coverage_followup_for':receipt['initial_run_id']}
+                if len(batches)>1:metadata['coverage_batch_index']=batch_index
+                raw,follow_run_id=call_result(prompts.BOUNDARY+review_response.coverage_note(stage,len(passages)),
+                    {**payload,'passages':passages,'prior_review':initial,'coverage_requirement':'逐一实际补审全部passages；原findings完整保留'},
+                    follow_stage,metadata)
+                follow=review_response.validate_receipts(raw,{p['node_id'] for p in passages})
+                if follow_run_id:run_ids.append(follow_run_id)
+                results.append({'run_id':follow_run_id,**deepcopy(follow)})
+            follow=results[0] if len(results)==1 else {
+                'run_id':None,'batches':results,'run_ids':[row['run_id'] for row in results if row['run_id']],
+                'receipts':[item for row in results for item in row['receipts']],
+                'findings':[item for row in results for item in row['findings']],
+                'coverage_complete':all(row['coverage_complete'] for row in results),
+                'summary':'已按冻结批次逐一核对本范围，完整判断与说明保留在batches。'}
+            receipt['followup']=deepcopy(follow)
+            parsed['findings'].extend(follow['findings'])
+            parsed['coverage_complete']=follow['coverage_complete']
+            parsed['summary']=parsed['summary'] or follow['summary']
+        return parsed,receipt,run_ids
+    # Each chapter's original evidence is immutable within this review. Build
+    # its model representation once instead of rebuilding it for every fit test.
+    chapter_payloads={sid:{**base,'rules':chapter_rules[sid],
+        'scope':'连续原文单元；不能从摘要推断事实；仅按本章实际适用的规则及其局部对象/强弱核对，不扩大范围',
+        'contract':chapter_contracts[sid],'evidence':model_evidence(chapter_evidence[sid])}
+        for sid in chapter_nodes}
     def chunk(sid,passages):
-        return {**base,'rules':chapter_rules[sid],'scope':'连续原文单元；不能从摘要推断事实；仅按本章实际适用的规则及其局部对象/强弱核对，不扩大范围','contract':chapter_contracts[sid],'passages':passages,'evidence':model_evidence(chapter_evidence[sid])}
-    def review_chunk(sid,passages):
-        scope_id=digest([versions[sid],[x['node_id'] for x in passages]]);parsed=Verification.model_validate(call(prompts.COHERENCE,chunk(sid,passages),'paper_chunk',{'scope_id':scope_id})).model_dump()
-        node_ids={x['node_id'] for x in passages}
-        for f in parsed['findings']:
-            if f['node_id'] and f['node_id'] not in node_ids:fail('INVALID_FINDING','章内核验指向范围外段落')
-        record={'scope_id':scope_id,'section_id':sid,'revision_id':versions[sid],'node_ids':list(node_ids),'coverage_complete':parsed['coverage_complete']};chunk_records.append(record);findings.extend(parsed['findings']);summaries.append({**record,'summary':parsed['summary']})
-        verification.save_run(pid,None,'paper_chunk',{**manifest,**record},parsed)
-        if not parsed['coverage_complete']:gaps.append({'scope_id':scope_id,'reason':'model_reported_incomplete'})
-        checkpoint()
+        return {**chapter_payloads[sid],'passages':passages}
+    # Older paid requests used one task-wide stage slot. Keep that identity on
+    # recovery so adding chapter slots cannot bypass unknowns or lose replay.
+    legacy_slots=any(not db.loads(row['manifest'],{}).get('section_id') for row in db.rows(
+        "SELECT manifest FROM generation_runs WHERE task_id=? AND json_extract(manifest,'$.stage') IN ('paper_chunk','paper_chunk_coverage')",
+        (task['id'],)))
+    def review_chunk(sid,passages,index):
+        from . import paper_review_reuse as reuse
+        scope_id=digest([versions[sid],[x['node_id'] for x in passages]])
+        extra={'scope_id':scope_id}
+        if not legacy_slots:extra.update(section_id=sid,paper_chunk_index=index)
+        payload=chunk(sid,passages)
+        local_manifest={**chapter_manifests[sid],**extra}
+        input_key=reuse.key(task,profile,prompts.COHERENCE,payload,local_manifest)
+        from ..ai_runtime.policy import payload as task_payload
+        force_review=body.get('force_review') is True or task_payload(task).get('force_review') is True
+        cached=None if force_review else reuse.load(task,input_key,local_manifest)
+        if cached:return cached
+        parsed,receipt,run_ids=review_passages(payload,'paper_chunk',extra)
+        node_ids=list(dict.fromkeys(x['node_id'] for x in passages))
+        parsed=chapter_finding_locations(parsed,sid,node_ids)
+        record={'scope_id':scope_id,'section_id':sid,'revision_id':versions[sid],'node_ids':node_ids,'coverage_complete':parsed['coverage_complete'],'coverage_receipt':receipt}
+        reuse.save(task,input_key,local_manifest,record,parsed)
+        missing=[] if parsed['coverage_complete'] else [{'scope_id':scope_id,'reason':'model_reported_incomplete' if receipt['declaration']=='reported_false' else 'coverage_followup_incomplete'}]
+        return {'record':record,'parsed':parsed,'gaps':missing,'run_ids':run_ids}
+    planned={};ordinal=0
     for sid,passages in chapter_nodes.items():
-        group=[]
+        group=[];groups=[]
         for passage in passages:
             if fits(prompts.COHERENCE,chunk(sid,[*group,passage])):group.append(passage);continue
             if group:
-                review_chunk(sid,group);overlap=group[-1:];group=overlap if fits(prompts.COHERENCE,chunk(sid,[*overlap,passage])) else []
+                groups.append(group);overlap=group[-1:];group=overlap if fits(prompts.COHERENCE,chunk(sid,[*overlap,passage])) else []
             if fits(prompts.COHERENCE,chunk(sid,[*group,passage])):group.append(passage)
             else:gaps.append({'node_id':passage['node_id'],'section_id':sid,'reason':'indivisible_passage_or_required_evidence_exceeds_budget'})
-        if group:review_chunk(sid,group)
+        if group:groups.append(group)
+        planned[sid]=[(ordinal+index,sid,group,index) for index,group in enumerate(groups)]
+        ordinal+=len(groups)
+    planning_gaps=deepcopy(gaps);completed_chunks={}
+    def merge_chunk(index,result):
+        # Only the calling thread publishes progress. Completion order does not
+        # change findings, scope order, or which coverage receipt belongs to a block.
+        completed_chunks[index]=result
+        ordered=[completed_chunks[key] for key in sorted(completed_chunks)]
+        chunk_records[:]=[row['record'] for row in ordered]
+        summaries[:]=[{**{name:value for name,value in row['record'].items() if name!='reuse'},
+            'summary':row['parsed']['summary']} for row in ordered]
+        findings[:]=[finding for row in ordered for finding in row['parsed']['findings']]
+        gaps[:]=[*planning_gaps,*[gap for row in ordered for gap in row['gaps']]]
+        review_run_ids[:]=[identity for row in ordered for identity in row['run_ids']]
+        checkpoint()
+    from ..ai_runtime.parallel import run as parallel
+    # Independent chapters use distinct real chapter slots. Consecutive blocks
+    # within a chapter retain their stage fence and run in order; a waiting lock
+    # never consumes a slot that another chapter could use.
+    while any(planned.values()):
+        current=[queue.pop(0) for queue in planned.values() if queue]
+        operations={index:(lambda sid=sid,group=group,position=position:review_chunk(sid,group,position))
+                    for index,sid,group,position in current}
+        if legacy_slots:
+            for index,operation in operations.items():merge_chunk(index,operation())
+        else:parallel(task,operations,on_result=merge_chunk)
+    # A complete original-text cross review is preferable when it fits the
+    # configured context. Navigation is only needed for larger manuscripts.
+    from .joint_review_scope import select as select_joint
+    joint_payload=select_joint(base,list(by_node.values()),
+        [{'section_id':sid,**value} for sid,value in chapter_contracts.items()],
+        model_evidence(list(all_evidence.values())),candidate_scope,lambda value:fits(prompts.COHERENCE,value))
+    joint=bool(by_node and len(versions)>1 and joint_payload is not None)
+    if joint:
+        joint_question=joint_payload['question']
+        parsed,receipt,run_ids=review_passages(joint_payload,'paper_cross_passages',{'review_scope':'full_current_candidate'})
+        review_run_ids.extend(run_ids)
+        parsed=cross_finding_locations(parsed,by_node,versions)
+        findings.extend(parsed['findings'])
+        cross_records.append({'scope':'full_current_candidate','request':{'question':joint_question,'node_ids':list(by_node)},
+                              'result':parsed,'coverage_receipt':receipt,
+                              'source_scope':deepcopy(joint_payload.get('source_scope',{'mode':'originals_and_complete_body'}))})
+        if not parsed['coverage_complete']:gaps.append({'reason':'cross_passages_incomplete','scope':'full_current_candidate'})
+        checkpoint()
     groups=[];current=[]
-    for summary in summaries:
+    for summary in ([] if joint else summaries):
         payload={**base,'navigation_indexes':[*current,summary]}
         if fits(NAV,payload):current.append(summary)
         else:
@@ -261,7 +445,7 @@ def review(task,body,candidate_sections=None,on_progress=None):
     if current:groups.append(current)
     if len(groups)>1:gaps.append({'reason':'cross_navigation_groups_not_jointly_reviewed','groups':len(groups),'action':'需要更具体的全文问题或人工跨组复核'})
     for indexes in groups:
-        nav=Navigation.model_validate(call(NAV,{**base,'navigation_indexes':indexes},'paper_navigation',{})).model_dump()
+        nav=navigation_result(call,{**base,'navigation_indexes':indexes})
         if nav['findings']:gaps.append({'reason':'navigation_findings_require_original_passages'})
         if not nav['coverage_complete']:gaps.append({'reason':'navigation_incomplete'})
         for request in nav['requests']:
@@ -269,7 +453,10 @@ def review(task,body,candidate_sections=None,on_progress=None):
             passages=[by_node[nid] for nid in dict.fromkeys(request['node_ids'])];ids={e['id'] for passage in passages for e in chapter_evidence[passage['section_id']]}
             payload={**base,'question':request['question'],'passages':passages,'contracts':[{'section_id':sid,**chapter_contracts[sid]} for sid in dict.fromkeys(passage['section_id'] for passage in passages)],'evidence':model_evidence([all_evidence[eid] for eid in ids])}
             if not fits(prompts.COHERENCE,payload):gaps.append({'reason':'cross_original_passages_exceed_budget','request':request});continue
-            result=Verification.model_validate(call(prompts.COHERENCE,payload,'paper_cross_passages',{})).model_dump();findings.extend(result['findings']);cross_records.append({'request':request,'result':result})
+            result,receipt,run_ids=review_passages(payload,'paper_cross_passages',{})
+            review_run_ids.extend(run_ids)
+            result=cross_finding_locations(result,by_node,versions)
+            findings.extend(result['findings']);cross_records.append({'request':request,'result':result,'coverage_receipt':receipt})
             if not result['coverage_complete']:gaps.append({'reason':'cross_passages_incomplete','request':request})
             checkpoint()
     covered={nid for chunk in chunk_records for nid in chunk['node_ids']}

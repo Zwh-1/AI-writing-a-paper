@@ -7,7 +7,7 @@ def digest(value):
     return hashlib.sha256(raw).hexdigest()
 
 def blob(value):return security.put_blob(db.dumps(value).encode('utf-8'))
-def unblob(sha):return json.loads(security.safe_object(sha).read_text(encoding='utf-8'))
+def unblob(sha):return json.loads(security.read_blob(sha).decode('utf-8'))
 def fail(code,message,status=422,**details):raise HTTPException(status,{'code':code,'message':message,**details})
 TABLES={'repository':'repository_bindings','snapshot':'repository_snapshots','evidence':'evidence_items','claim':'claim_versions','core':'thesis_core_versions','contract':'section_contract_versions','session':'writing_sessions','profile':'writing_profiles','analysis':'document_analyses','diagnostic':'diagnostic_runs'}
 

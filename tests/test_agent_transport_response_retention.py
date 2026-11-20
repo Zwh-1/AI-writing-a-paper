@@ -12,7 +12,7 @@ def transport(monkeypatch,tmp_path,response):
     (tmp_path/'objects').mkdir()
     monkeypatch.setattr(security,'DATA',tmp_path)
     monkeypatch.setattr(official_api_policy,'assert_allowed',lambda cfg:None)
-    monkeypatch.setattr(provider_request,'prepare',lambda *a,**k:SimpleNamespace(path='chat/completions',body={}))
+    monkeypatch.setattr(provider_request,'prepare',lambda *a,**k:SimpleNamespace(path='chat/completions',body={},wire_hash='fixture-prepared-wire'))
     monkeypatch.setattr(provider_request,'prepared_scope',lambda prepared:nullcontext())
     monkeypatch.setattr(provider,'headers',lambda protocol:{'Content-Type':'application/json'})
     class Client:

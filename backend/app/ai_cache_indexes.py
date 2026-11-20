@@ -2,9 +2,16 @@
 import re
 
 INDEXES = {
+    'ai_cache_agent_frame': "CREATE INDEX IF NOT EXISTS ai_cache_agent_frame ON generation_runs(task_id,json_extract(manifest,'$.agent_frame_hash'),created_at DESC) WHERE json_valid(manifest)",
     'ai_cache_task_created': 'CREATE INDEX IF NOT EXISTS ai_cache_task_created ON generation_runs(task_id,created_at DESC)',
     'ai_cache_knowledge_key': "CREATE INDEX IF NOT EXISTS ai_cache_knowledge_key ON generation_runs(project_id,json_extract(manifest,'$.knowledge_cache_key'),created_at DESC) WHERE json_valid(manifest)",
     'ai_cache_outgoing_hash': "CREATE INDEX IF NOT EXISTS ai_cache_outgoing_hash ON generation_runs(project_id,json_extract(manifest,'$.outgoing_context_hash'),created_at DESC) WHERE json_valid(manifest)",
+    'ai_cache_project_task': 'CREATE INDEX IF NOT EXISTS ai_cache_project_task ON tasks(project_id,id)',
+    'ai_cache_task_parent_revision': "CREATE INDEX IF NOT EXISTS ai_cache_task_parent_revision ON tasks(project_id,json_extract(payload,'$.revision_source_task_id')) WHERE json_valid(payload)",
+    'ai_cache_task_parent_source': "CREATE INDEX IF NOT EXISTS ai_cache_task_parent_source ON tasks(project_id,json_extract(payload,'$.source_task_id')) WHERE json_valid(payload)",
+    'ai_cache_task_parent_writing': "CREATE INDEX IF NOT EXISTS ai_cache_task_parent_writing ON tasks(project_id,json_extract(payload,'$.writing_task_id')) WHERE json_valid(payload)",
+    'ai_cache_run_writing_parent': "CREATE INDEX IF NOT EXISTS ai_cache_run_writing_parent ON generation_runs(project_id,json_extract(manifest,'$.writing_task_id')) WHERE json_valid(manifest)",
+    'ai_cache_attempt_health': "CREATE INDEX IF NOT EXISTS ai_cache_attempt_health ON provider_attempts(json_extract(identity,'$.base_url'),json_extract(identity,'$.model'),json_extract(identity,'$.protocol'),json_extract(identity,'$.credential_hash'),updated_at DESC)",
 }
 
 
@@ -13,7 +20,7 @@ def _normalized(sql):
 
 
 def inspect(connection):
-    return {'indexes': [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='generation_runs' ORDER BY name")],
+    return {'indexes': [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name IN ('generation_runs','tasks','provider_attempts') ORDER BY name")],
             'response_cache_lookup_query_plan': [row[3] for row in connection.execute(
                 'EXPLAIN QUERY PLAN SELECT * FROM generation_runs WHERE task_id=? ORDER BY created_at DESC', ('cache-index-check',))],
             'user_version': connection.execute('PRAGMA user_version').fetchone()[0]}

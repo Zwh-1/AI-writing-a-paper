@@ -195,7 +195,7 @@ def test_rule_review_batches_cover_every_applicable_rule_without_truncation(env,
             {'rule_id':row['id'],'status':'satisfied','paragraph_indices':[0],
              'quote':paragraphs[0]['text'],'reason':'合成规则的适用条件保留。'} for row in payload['rule_applications']]})
     monkeypatch.setattr(provider,'generate',transport)
-    review=writing_flow._discourse(task,{},paragraphs,{'rules':'合成条款正文','rule_applications':applications},{})
+    review=writing_flow._discourse(task,{'id':env['sid']},paragraphs,{'rules':'合成条款正文','rule_applications':applications},{})
     assert [len(row['rule_applications']) for row in seen]==[25]
     assert all('rules' not in row for row in seen)
     assert [row['review_paragraph_organization'] for row in seen]==[True]
@@ -214,7 +214,7 @@ def test_rule_review_reuses_compact_candidate_context_after_first_batch(env,monk
             {'rule_id':row['id'],'status':'satisfied','paragraph_indices':[0],
              'quote':paragraphs[0]['text'],'reason':'合成规则的适用条件保留。'} for row in payload['rule_applications']]})
     monkeypatch.setattr(provider,'generate',transport)
-    review=writing_flow._discourse(task,{},paragraphs,
+    review=writing_flow._discourse(task,{'id':env['sid']},paragraphs,
         {'rules':'不应重复发送的完整规则包','rule_applications':applications,
          'paper_draft_sections':[{'text':'过往章节'*100}]},{})
     seen.sort(key=lambda row:row['rule_review_batch']['index'])
@@ -382,10 +382,12 @@ def test_preparation_model_request_timeout_uses_remaining_window(env,monkeypatch
     assert 0<cap<=12
 
 
-def test_provider_attempt_does_not_start_after_its_timeout_deadline():
+def test_provider_attempt_does_not_start_after_its_timeout_deadline(monkeypatch):
+    clock=[100.]
+    monkeypatch.setattr(provider.time,'monotonic',lambda:clock[0])
     with provider.attempt_budget(1) as budget:
         with provider.timeout_cap(.001):
-            time.sleep(.01)
+            clock[0]+=.01
             with pytest.raises(provider.ProviderError,match='时限已到'):
                 with provider._model_attempt():pass
         assert budget['used']==0

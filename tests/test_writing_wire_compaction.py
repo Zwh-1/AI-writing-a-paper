@@ -11,6 +11,15 @@ from app.writing_request import (compact_model_context,expand_model_context,
                                 pack,WIRE_FIELD)
 
 
+def text_reference(wire,value):
+    """Inspect either wire representation without weakening source assertions."""
+    if '_wtr' in value:
+        index,start,end=value['_wtr']
+        return wire[WIRE_FIELD]['text_sources'][index],start,end
+    record=value['_writing_text_ref']
+    return record['path'],record['value_start_cp'],record['value_end_cp']
+
+
 def context_fixture():
     first='只有在授权条件满足时才可使用该方法，不能据此证明本项目已运行。'*100
     second='未测量的区间不构成实验结果，必须保留否定及适用条件。'*80
@@ -43,7 +52,8 @@ def test_wire_view_is_fully_reversible_and_canonical_input_types_stay_intact():
     assert isinstance(original['knowledge_context']['graph']['assertions'][0]['proposition']['statement'],str)
     assert isinstance(original['knowledge_units'][0]['read_observations'][0]['text'],str)
     assert original['knowledge_units'][0]['text']==wire['knowledge_units'][0]['text']
-    assert wire[WIRE_FIELD]['text_references'] and wire[WIRE_FIELD]['json_strings']
+    assert wire[WIRE_FIELD].get('text_reference_count',wire[WIRE_FIELD].get('text_references'))
+    assert wire[WIRE_FIELD]['json_strings']
 
 
 def test_revision_secondary_views_reference_literal_manuscript_and_keep_rule_conditions():
@@ -65,9 +75,9 @@ def test_revision_secondary_views_reference_literal_manuscript_and_keep_rule_con
     for key in ('existing_text','instruction','rules','investigation','paper_draft_sections'):
         assert wire[key]==before[key]
     assert len(db.dumps(wire).encode())<len(db.dumps(context).encode())*.6
-    assert wire['existing_blocks'][0]['text']['_writing_text_ref']['path']=='/existing_text'
+    assert text_reference(wire,wire['existing_blocks'][0]['text'])[0]=='/existing_text'
     rule_view=wire['rule_applications'][0]
-    assert rule_view['statement']['_writing_text_ref']['path']=='/rules'
+    assert text_reference(wire,rule_view['statement'])[0]=='/rules'
     assert rule_view['conditions']==before['rule_applications'][0]['conditions']
     assert rule_view['modality']=='mandatory' and rule_view['applies_to']==['body']
 
@@ -127,10 +137,104 @@ def test_encoded_view_is_idempotent_and_does_not_overwrite_caller_reserved_data(
 
 def test_modified_wire_reference_cannot_restore_different_text():
     wire=compact_model_context(context_fixture())
-    target=wire['document_readings'][0]['passages'][0]['text']['_writing_text_ref']
-    target['value_end_cp']-=1
+    target=wire['document_readings'][0]['passages'][0]['text']
+    if '_wtr' in target:target['_wtr'][2]-=1
+    else:target['_writing_text_ref']['value_end_cp']-=1
     with pytest.raises(ValueError,match='hash does not match'):
         expand_model_context(wire)
+
+
+@pytest.mark.parametrize('mutation',['source','range','literal','index'])
+def test_compact_context_detects_tampering_of_any_reconstructed_value(mutation):
+    wire=compact_model_context(context_fixture())
+    assert wire[WIRE_FIELD]['schema']=='writing.wire.compact_text.v3'
+    if mutation=='source':wire[WIRE_FIELD]['text_sources'][0]='/rules'
+    elif mutation=='range':wire['document_readings'][0]['passages'][0]['text']['_wtr'][2]-=1
+    elif mutation=='index':wire['document_readings'][0]['passages'][0]['text']['_wtr'][0]=-1
+    else:wire['rules']+='删除了原始条件'
+    with pytest.raises(ValueError):expand_model_context(wire)
+
+
+def test_compact_literal_collision_is_preserved_in_walked_and_protected_fields():
+    context=context_fixture()
+    context['knowledge_context']['literal']={'_wtr':[0,1,2]}
+    context['claims'].append({'literal':{'_wtr':[0,1,2]}})
+    context['unwalked']={'literal':{'_wtr':['original-data',{'_wtr':[3,4,5]}]}}
+    wire=compact_model_context(context)
+    assert wire[WIRE_FIELD]['schema']=='writing.wire.compact_text.v3'
+    assert expand_model_context(wire)==context
+
+
+@pytest.mark.parametrize('schema',['writing.wire.exact_text.v1','writing.wire.exact_values.v2'])
+def test_legacy_wire_formats_still_decode_exactly(schema):
+    import hashlib
+    text='原文限定条件😀，不能据此推断本项目测试通过。'
+    wire={'rules':text,'document_readings':[{'text':{'_writing_text_ref':{
+        'path':'/rules','value_start_cp':0,'value_end_cp':len(text),
+        'sha256':hashlib.sha256(text.encode()).hexdigest()}}}],
+        WIRE_FIELD:{'schema':schema,'text_references':['/document_readings/0/text'],'json_strings':[]}}
+    expected={'rules':text,'document_readings':[{'text':text}]}
+    if schema.endswith('v2'):
+        condition={'scope_note':'完整保留适用例外'}
+        wire['rule_applications']=[{'conditions':{'_writing_value_ref':0}}]
+        wire[WIRE_FIELD].update(value_references={'conditions':[0]},shared_values=[{
+            'value':condition,'sha256':hashlib.sha256(db.dumps(condition).encode()).hexdigest()}])
+        expected['rule_applications']=[{'conditions':condition}]
+    assert expand_model_context(wire)==expected
+
+
+def applicability_context():
+    condition={'field':'operation','op':'in','value':['generate','revise','translate'],
+        'scope_note':'仅用于当前章节中的文献对比，不能把其他论文的正例当作本项目成果。',
+        'source_conditions':['原文的例外、否定和数量限制必须逐条保留。']}
+    targets=[{'kind':'literature_review','target':'本章适用内容'},
+             {'kind':'methodology','target':'本章相关技术部分'}]
+    return {'rules':'原始规则必须完整保留。'*60,'rule_applications':[
+        {'id':str(index),'source_id':'source-'+str(index),'modality':'mandatory' if index%2 else 'recommended',
+         'statement':'规则'+str(index),'conditions':deepcopy(condition),'applies_to':deepcopy(targets)}
+        for index in range(60)]}
+
+
+def test_repeated_rule_applicability_is_lossless_and_does_not_merge_authority():
+    context=applicability_context();context['rule_applications'][-1]['conditions']['scope_note']='只用于摘要，保留这项独有例外。'
+    original=deepcopy(context);wire=compact_model_context(context)
+    assert context==original and expand_model_context(wire)==original
+    assert wire['rules']==context['rules']
+    assert len(db.dumps(wire).encode())<len(db.dumps(context).encode())*.6
+    for before,after in zip(context['rule_applications'],wire['rule_applications']):
+        assert {k:after[k] for k in ('id','source_id','modality')}=={k:before[k] for k in ('id','source_id','modality')}
+    assert wire['rule_applications'][-1]['conditions']==context['rule_applications'][-1]['conditions']
+
+
+def test_changed_shared_rule_condition_or_invalid_index_is_rejected():
+    wire=compact_model_context(applicability_context())
+    altered=deepcopy(wire)
+    altered[WIRE_FIELD]['shared_values'][0]['value']['scope_note']='错误地删除了限制。'
+    with pytest.raises(ValueError,match='shared value hash'):
+        expand_model_context(altered)
+    wire['rule_applications'][0]['conditions']['_writing_value_ref']=-1
+    with pytest.raises(ValueError,match='reference index'):
+        expand_model_context(wire)
+
+
+def test_shared_rule_values_fit_without_dropping_selected_author_drafts():
+    context=applicability_context();text='这是作者旧稿的完整限定范围，不能据旧稿声称实际测试通过。'*100
+    context.update(references=[],sources=[],knowledge_units=[],document_readings=[],evidence_gaps=[],
+        paper_context={'complete':True},writing_examples=[{'file_id':'draft','reading_id':'question-bound',
+            'passages':[{'unit_id':'author-unit','text':text,'char_start':100,'char_end':100+len(text)}],
+            'semantic_context_status':'unassessed'}])
+    knowledge={'knowledge_units':[],'sources':[],'document_readings':[],
+        'selected_unit_ids':[],'knowledge_refs':[],'gaps':[]}
+    before=deepcopy(context);reserve=165888;output=12048
+    limit=len(db.dumps(compact_model_context(context)).encode())+reserve+output+4096
+    assert len(db.dumps(context).encode())+reserve+output>limit
+    report=pack(context,knowledge,'所有条件保持原样。',{'context_limit':limit,
+        'max_output_tokens':output,'reserved_followup_input':reserve})
+    assert report['input_upper_bound']+output+reserve<=limit
+    assert report['reserved_followup_input']==reserve and not report['deferred_documents']
+    assert context['writing_examples']==before['writing_examples']
+    assert context['rule_applications']==before['rule_applications']
+    assert expand_model_context(compact_model_context(context))==context
 
 
 def test_reference_contract_never_increases_a_small_request():
@@ -140,6 +244,43 @@ def test_reference_contract_never_increases_a_small_request():
     wire=compact_model_context(context)
     assert len(db.dumps(wire).encode())<=len(db.dumps(context).encode())
     assert expand_model_context(wire)==context
+
+
+def structured_context():
+    context=context_fixture()
+    context['existing_text']='完整正文及其限定条件必须原样保留。'*6000
+    locator={'page':7,'ranges':[{'start':index,'end':index+1,'x':index/100,
+        'y':0.3,'width':0.4,'height':0.05,'source_id':'original-source'} for index in range(24)]}
+    context['project_evidence']=[{'id':str(index),'locator':deepcopy(locator),
+        'text':'每条观察保留独立编号和同一原文定位。','status':'static_only'} for index in range(80)]
+    context['literal_markers']={'_pr':[0,{'_paper_review_value_ref':3}],
+        '_paper_review_value_ref':0}
+    return context
+
+
+def test_structured_writing_restores_objects_before_text_pointers_and_keeps_literals(monkeypatch):
+    from app import ai_cache_policy
+    monkeypatch.setattr(ai_cache_policy,'settings',lambda:dict(ai_cache_policy.DEFAULTS))
+    original=structured_context();before=deepcopy(original)
+    wire=compact_model_context(original)
+    assert wire[WIRE_FIELD]['schema']=='writing.wire.structured_text.v4'
+    assert expand_model_context(wire)==before and original==before
+    assert compact_model_context(wire)==wire
+    assert len(db.dumps(wire).encode())<len(db.dumps(before).encode())
+    from app import prompt_layout
+    task={'payload':{'prompt_layout_version':'cache_v2'}}
+    _,actual,_=prompt_layout.prepare(task,'全部规则',original,'draft')
+    assert expand_model_context(actual)==prompt_layout._ordered(original)
+
+
+@pytest.mark.parametrize('mutation',['record','text_metadata','order','literal'])
+def test_structured_writing_rejects_tampering_at_both_encoding_layers(mutation):
+    wire=compact_model_context(structured_context())
+    if mutation=='record':wire['_paper_review_wire']['values'][0]['sha256']='0'*64
+    elif mutation=='text_metadata':wire[WIRE_FIELD]['text_wire_metadata']['canonical_sha256']='0'*64
+    elif mutation=='order':wire[WIRE_FIELD]['restore_order'].reverse()
+    else:wire['existing_text']+='删除条件'
+    with pytest.raises(ValueError):expand_model_context(wire)
 
 
 def test_pack_uses_wire_size_without_dropping_mandatory_originals_or_navigation():

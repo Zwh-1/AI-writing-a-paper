@@ -14,7 +14,7 @@ lxml==6.1.1
 Pillow==12.3.0
 jieba==0.42.1
 numpy==2.5.4
-pandas==3.0.1
+pandas==3.0.6
 openpyxl==3.1.5
 matplotlib==3.11.2
 latex2mathml==3.81.1

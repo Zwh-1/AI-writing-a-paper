@@ -15,6 +15,7 @@ def wire(monkeypatch,handler):
         return handler(request)
     def connection(**kwargs):
         kwargs['transport']=httpx.MockTransport(handle)
+        kwargs['proxy']=None
         return original(**kwargs)
     monkeypatch.setattr(provider.httpx,'Client',connection)
     return sent

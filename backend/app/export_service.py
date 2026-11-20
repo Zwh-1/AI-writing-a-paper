@@ -7,6 +7,12 @@ from . import db, security
 
 
 def prepare(pid, options):
+    if options.get('reviewed_candidate_task_id'):
+        from .paper_candidate_preview_export import prepare as candidate_draft
+        return candidate_draft(pid,options,reviewed=True)
+    if options.get('candidate_preview_task_id'):
+        from .paper_candidate_preview_export import prepare as candidate_preview
+        return candidate_preview(pid,options)
     from . import reviews
     from .export_checks import freeze
     mode = options.get('mode', options.get('writing_policy', 'draft'))
@@ -54,7 +60,7 @@ def artifacts(identity):
     for path in sorted(folder.iterdir()):
         if not path.is_file() or path.name.endswith('.pending.pdf'):
             continue
-        role = 'archive' if path.suffix == '.zip' else 'report' if any(word in path.name for word in ('报告', '清单', 'warnings', 'manifest', '映射', 'trace')) else 'source' if path.suffix in ('.tex', '.bib') else 'document'
+        role = 'archive' if path.suffix == '.zip' else 'report' if any(word in path.name for word in ('报告', '清单', '回执', 'warnings', 'manifest', '映射', 'trace')) else 'source' if path.suffix in ('.tex', '.bib') else 'document'
         result.append({'name': path.name, 'role': role, 'media_type': mimetypes.guess_type(path.name)[0] or 'application/octet-stream',
             'download_url': f'/api/v1/exports/{identity}/files/{quote(path.name)}', 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
     return result
@@ -64,6 +70,7 @@ def describe(row):
     manifest = db.loads(row['manifest'], {})
     format_ = manifest.get('export_format') or ('latex' if row['filename'] == 'latex-project.zip' else 'markdown' if row['filename'] == 'document.md' else 'docx')
     return {**row, 'format': format_, 'mode': manifest.get('mode', 'draft'), 'snapshot_id': manifest.get('snapshot_id'),
+            'delivery_receipt': manifest.get('delivery_receipt'),
             'checks': manifest.get('checks', {'visual_verification': manifest.get('visual_check', 'not_run')}), 'artifacts': artifacts(row['id'])}
 
 
@@ -73,6 +80,16 @@ def history(pid):
 
 
 def generate(pid, options, task_id=None):
+    if options.get('reviewed_candidate_task_id'):
+        if options.get('mode','draft')!='draft' or options.get('include_submission_copy',False):
+            raise HTTPException(422,'模型审查草稿不能作为人工批准或提交副本导出')
+        options={**options,'mode':'draft','include_submission_copy':False,'preserve_template':False,
+                 'cover_note':'模型审查草稿：仍需作者复核，未作人工批准'}
+    if options.get('candidate_preview_task_id'):
+        from .paper_candidate_preview_export import NOTE
+        if options.get('mode','draft')!='draft' or options.get('include_submission_copy',False):
+            raise HTTPException(422,'候选预览不能作为已审稿或提交副本导出')
+        options={**options,'mode':'draft','include_submission_copy':False,'preserve_template':False,'cover_note':NOTE}
     format_ = options.get('format', 'docx')
     if format_ not in ('docx', 'latex', 'markdown'):
         raise HTTPException(422, '导出格式无效')
@@ -88,8 +105,21 @@ def generate(pid, options, task_id=None):
     row = db.one('SELECT * FROM exports WHERE id=?', (result['export_id'],))
     manifest = db.loads(row['manifest'], {})
     manifest.update(export_format=format_, mode=prepared['mode'], snapshot_id=prepared['snapshot_id'], checks=prepared['checks'])
+    if prepared.get('candidate_preview'):manifest['candidate_preview']=prepared['candidate_preview']
+    from .ai_contracts import digest
+    receipt={'schema':'paper.delivery.v1','export_id':row['id'],'snapshot_id':prepared['snapshot_id'],
+        'sections':[{'section_id':sid,'revision_id':revision['id']} for sid,revision in prepared['snapshot']['revisions'].items()],
+        'candidate_preview':prepared.get('candidate_preview'),
+        'mode':prepared['mode'],'human_approval_implied':False,
+        'review_report_hash':digest(prepared.get('writing_report')) if prepared.get('writing_report') else None,
+        'checks':prepared['checks'],'visual_verification':prepared['checks'].get('visual_verification','not_run'),
+        'artifacts':[{key:item[key] for key in ('name','sha256','media_type')} for item in artifacts(row['id']) if item['role'] in ('document','source')],
+        'created_at':db.now()}
+    manifest['delivery_receipt']=receipt
+    from .config import DATA
+    (DATA/'exports'/row['id']/'交付回执.json').write_text(db.dumps(receipt),encoding='utf-8')
     db.execute('UPDATE exports SET manifest=? WHERE id=?', (db.dumps(manifest), row['id']))
-    return {**result, **{key: value for key, value in describe({**row, 'manifest': db.dumps(manifest)}).items() if key in ('format', 'mode', 'snapshot_id', 'checks', 'artifacts')}}
+    return {**result, **{key: value for key, value in describe({**row, 'manifest': db.dumps(manifest)}).items() if key in ('format', 'mode', 'snapshot_id', 'checks', 'artifacts','delivery_receipt')}}
 
 
 def markdown(pid, prepared):

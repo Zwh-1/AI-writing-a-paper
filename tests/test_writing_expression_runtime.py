@@ -54,15 +54,15 @@ def test_discourse_cache_reuses_exact_candidate_and_rechecks_source_permissions(
         calls.append(db.loads(user))
         return response({'coverage_complete':True,'findings':[]})
     monkeypatch.setattr(provider,'generate',transport)
-    first=writing_flow._discourse(task,{},candidate(),context,manifest)
-    second=writing_flow._discourse(task,{},candidate(),context,manifest)
+    first=writing_flow._discourse(task,{'id':writing_project['sid']},candidate(),context,manifest)
+    second=writing_flow._discourse(task,{'id':writing_project['sid']},candidate(),context,manifest)
     assert len(calls)==1 and first['run_id']==second['run_id']
     updated=candidate();updated[1]['text']='随后解释权限的具体约束。'
-    third=writing_flow._discourse(task,{},updated,context,manifest)
+    third=writing_flow._discourse(task,{'id':writing_project['sid']},updated,context,manifest)
     assert len(calls)==2 and third['candidate_text_hash']!=first['candidate_text_hash']
     writing_project['client'].patch('/api/v1/files/'+writing_project['file']['id'],json={'egress':'local_only'})
     with pytest.raises((HTTPException,ValueError)):
-        writing_flow._discourse(task,{},candidate(),context,manifest)
+        writing_flow._discourse(task,{'id':writing_project['sid']},candidate(),context,manifest)
     assert len(calls)==2
 
 
@@ -96,12 +96,12 @@ def test_discourse_resolves_preserved_blocks_and_keeps_them_read_only(writing_pr
         return response({'coverage_complete':True,'findings':[{'paragraph_index':0,'kind':'style',
             'excerpt':'保留段落讨论授权。','message':'保留段的语言疑点只可报告。'}]})
     monkeypatch.setattr(provider,'generate',transport)
-    result=writing_flow._discourse(task,{},paragraphs,context,manifest)
+    result=writing_flow._discourse(task,{'id':writing_project['sid']},paragraphs,context,manifest)
     assert result['findings'][0]['repairable'] is False
     assert writing_flow._repairable(result['findings'])==[]
     context['existing_blocks']=[]
     monkeypatch.setattr(provider,'generate',lambda *args:pytest.fail('Missing retained text must not send'))
-    missing=writing_flow._discourse(task,{},paragraphs,context,manifest)
+    missing=writing_flow._discourse(task,{'id':writing_project['sid']},paragraphs,context,manifest)
     assert not missing['coverage_complete'] and missing['unresolved_paragraph_indices']==[0]
 
 

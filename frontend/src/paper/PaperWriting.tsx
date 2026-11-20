@@ -15,6 +15,7 @@ import DocumentPreview from "./DocumentPreview";
 import EvidenceTrace from "../writing/EvidenceTrace";
 import WritingFlowControls from "../writing/WritingFlowControls";
 import TaskAgentPanel from "../tasks/TaskAgentPanel";
+import PaperOperations from "./PaperOperations";
 import { ensureInvestigation, investigationRequest, useInvestigation } from "../investigationContext";
 
 type Row = Record<string, any>;
@@ -78,6 +79,7 @@ function PaperWorkspace({
   const [study, setStudy] = useState<Row | null>(null);
   const [instruction, setInstruction] = useState<string>(investigation?.data.topic || "");
   const [route, setRoute] = useState("primary");
+  const [deliveryMode, setDeliveryMode] = useState("one_day");
   const [budget, setBudget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -102,7 +104,7 @@ function PaperWorkspace({
     let active = true;
     setLoading(true);
     setError("");
-    api(`/projects/${pid}/paper-writing/preflight?provider_profile=${route}`)
+    api(`/projects/${pid}/paper-writing/preflight?provider_profile=${route}&delivery_mode=${deliveryMode}`)
       .then(async (data) => {
         if (!active) return;
         setPreview(data);
@@ -134,7 +136,7 @@ function PaperWorkspace({
     return () => {
       active = false;
     };
-  }, [pid, route]);
+  }, [pid, route, deliveryMode]);
 
   useEffect(() => {
     if (!task) return;
@@ -260,6 +262,7 @@ function PaperWorkspace({
           ...investigationRequest(session),
           instruction,
           provider_profile: route,
+          delivery_mode: deliveryMode,
           budget_limit: Number(budget),
           outline_revision: preview?.outline_revision,
           section_versions: preview?.section_versions,
@@ -272,6 +275,15 @@ function PaperWorkspace({
 
   const result = task?.result ?? {};
   const sections: Row[] = result.paper_sections ?? [];
+  const pipeline: Row | null = result.delivery_pipeline?.version === "paper.pipeline.v2"
+    ? result.delivery_pipeline : null;
+  const pipelineUnits: Row[] = Object.entries(pipeline?.units ?? {}).map(([name, unit]) => ({
+    ...(unit as Row), name,
+  }));
+  const activePipelineUnits = task?.status === "running"
+    ? pipelineUnits.filter((unit) => unit.state === "running") : [];
+  const pendingPipelineUnits = pipelineUnits.filter((unit) => task?.status === "running"
+    ? ["blocked", "outcome_unknown"].includes(unit.state) : unit.state !== "completed");
   const plan: Row[] =
     task?.payload?.snapshot?.sections ?? preview?.sections ?? [];
   const running = !!task && ["queued", "running"].includes(task.status);
@@ -468,6 +480,17 @@ function PaperWorkspace({
                 )}
                 <div className="paper-controls">
                   <label className="field">
+                    <span>写作模式</span>
+                    <select value={deliveryMode} onChange={(event) => {
+                      fresh.current = true;
+                      startKey.current = crypto.randomUUID();
+                      setDeliveryMode(event.target.value);
+                    }}>
+                      <option value="one_day">一天模式 V2：起草与核验流水线</option>
+                      <option value="standard">标准模式</option>
+                    </select>
+                  </label>
+                  <label className="field">
                     <span>写作模型</span>
                     <select
                       value={route}
@@ -493,6 +516,9 @@ function PaperWorkspace({
                     />
                   </label>
                 </div>
+                {deliveryMode === "one_day" && <p className="paper-note">
+                  新任务采用 V2 流水线，争取在8小时内完成正文、模型审查及导出，24小时截止持续计算。8小时是待实测的优化目标；材料、连接和预算条件会影响耗时，完整审查要求继续有效。
+                </p>}
                 {!!estimate && (
                   <p className="paper-note paper-estimate">
                     <span>
@@ -610,7 +636,15 @@ function PaperWorkspace({
                 {result.total_sections ?? plan.length} 章
               </span>
             </div>
+            {pipeline && <p className="paper-note" role="status">
+              正文已保存 {pipeline.drafted_sections ?? sections.length} / {pipeline.total_sections ?? plan.length} 章；
+              章节检查已完成 {pipeline.reviewed_sections ?? 0} / {pipeline.total_sections ?? plan.length} 章。
+              起草中 {activePipelineUnits.filter((unit) => unit.name.endsWith(":draft")).length}，
+              检查中 {activePipelineUnits.filter((unit) => unit.name.endsWith(":review")).length}，
+              待处理单元 {pendingPipelineUnits.length}。
+            </p>}
             <TaskAgentPanel task={task} />
+            <PaperOperations pid={pid} task={task} />
             {!!task.payload?.revision_source_task_id && (
               <p className="paper-note">
                 第 {task.payload.revision_number} 轮整篇修订：保留 {result.retained_sections ?? 0} 章，

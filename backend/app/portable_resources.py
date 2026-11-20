@@ -64,14 +64,15 @@ def _model_verified(model):
 
 
 def _browser():
-    from .controlled_execution import browser_status
+    from .controlled_execution import browser_status,node_runtime
     if browser_status()['ready']:
         return
     environment = os.environ.copy()
     environment['PLAYWRIGHT_BROWSERS_PATH'] = str(ROOT / '.runtime/browsers')
     environment['PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT'] = '60000'
-    node = ROOT / '.runtime/browser/node.exe'
-    cli = ROOT / '.runtime/browser/node_modules/playwright-core/cli.js'
+    node,module=node_runtime()
+    cli = Path(module).parent/'playwright-core/cli.js'
+    if not node or not cli.is_file():raise RuntimeError('截图浏览器运行库尚未安装，请先准备对应平台的组件')
     subprocess.run([str(node), str(cli), 'install', 'chromium', '--only-shell', '--no-progress'],
                    cwd=ROOT, env=environment, check=True, timeout=1800, stdout=sys.stdout, stderr=sys.stderr,
                    **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))

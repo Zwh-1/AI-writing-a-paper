@@ -160,11 +160,22 @@ def _bounded_revision_ancestors(pid,parent_id,paper_hash,budget_limit,child_id=N
         child_id=parent_id;parent_id=payload.get('revision_source_task_id');paper_hash=payload.get('source_paper_hash')
     if not ancestors:return []
     from .budget_usage import charge_tasks
-    ceiling=ancestors[-1][1]['budget_limit']
+    from .paper_work_budget import ceiling as work_ceiling
+    original_ceiling=ancestors[-1][1]['budget_limit']
+    ceiling=work_ceiling(pid,ancestors[-1][0],original_ceiling)
     if charge_tasks(pid,[identity for identity,_ in ancestors])+budget_limit>ceiling+1e-9:return []
     for index,(_,payload) in enumerate(ancestors[:-1]):
         older=[identity for identity,_ in ancestors[index+1:]]
-        if charge_tasks(pid,older)+payload['budget_limit']>ceiling+1e-9:return []
+        older_charge=charge_tasks(pid,older)
+        if older_charge+payload['budget_limit']>ceiling+1e-9:
+            # A native, explicitly amended work cap reallocates only the
+            # unused grant of a completed ancestor. Historical payloads and
+            # every charge remain intact; the actual union plus the new
+            # child's grant was bounded above before this loop.
+            amendment=db.setting('paper_work_budget:'+ancestors[-1][0],{})
+            if (ceiling==original_ceiling or ancestors[index][0] not in amendment.get('family_task_ids',[])
+                    or charge_tasks(pid,[ancestors[index][0]])>ceiling-older_charge+1e-9):return []
+            ancestors[index]=(ancestors[index][0],{**payload,'budget_limit':min(payload['budget_limit'],ceiling-older_charge)})
     return ancestors
 
 
@@ -173,7 +184,10 @@ def _approved_scope_unknowns(pid,scopes,cfg,credential_hash):
     for identity,payload in scopes:
         approved=set(payload.get('acknowledged_run_ids',[]))
         if not approved:continue
-        for run in db.rows("SELECT * FROM generation_runs WHERE project_id=? AND task_id=? AND status='outcome_unknown'",(pid,identity)):
+        # Resume consent also covers a returned invalid response whose price is
+        # unknown. Its full reservation stays charged, just like an interrupted
+        # request. Successful unpriced responses still require bill recovery.
+        for run in db.rows("SELECT * FROM generation_runs WHERE project_id=? AND task_id=? AND (status='outcome_unknown' OR (status='completed_invalid' AND cost IS NULL))",(pid,identity)):
             if run['id'] not in approved:continue
             projection=provider_identity.effective(run)
             if (projection['actual_known'] and projection['effective']['currency']==cfg.get('currency')
@@ -191,7 +205,8 @@ def acknowledged_unknown_runs(pid, task, cfg, credential_hash):
     scopes=[(task['id'],payload)]
     scopes.extend(_bounded_revision_ancestors(pid,payload.get('revision_source_task_id'),
         payload.get('source_paper_hash'),payload['budget_limit'],task['id']))
-    return _approved_scope_unknowns(pid,scopes,cfg,credential_hash)
+    from .manuscript_account_switch import acknowledged
+    return _approved_scope_unknowns(pid,scopes,cfg,credential_hash)|acknowledged(pid,task,payload,cfg,credential_hash)
 
 
 def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_run_id=None,manuscript_revision=None):

@@ -26,13 +26,16 @@ def writing_project(client, monkeypatch):
         sent.append((system, payload))
         if payload.get('operation')=='review_candidate_discourse':
             return response({'coverage_complete':True,'findings':[],
+                'point_reviews':[{'point_id':p['id'],'status':'complete','paragraph_indices':[0],
+                    'evidence_text':payload['candidate_paragraphs'][0]['text'],'reason':'合成夹具任务点正文依据。'}
+                    for p in payload.get('task_points',[])],
                 'rule_reviews':[{'rule_id':r['id'],'status':'satisfied','paragraph_indices':[0],
                     'quote':payload['candidate_paragraphs'][0]['text'],'reason':'合成夹具的规则边界已保留。'}
                     for r in payload.get('rule_applications',[])],
                 'summary':'夹具只核对给定连续正文。'})
         if 'claim_reviews' in system:
             sources = payload['actual_sources']
-            return response({'claim_reviews': [
+            return response({'coverage_complete':True,'claim_reviews': [
                 {'claim_id': claim['claim_id'], 'support': 'supported',
                  'source_quotes': [{'source_id': sources[0]['id'], 'quote': sources[0]['text']}],
                  'reason': '原文明确讨论模块职责与维护性，保留适用范围。'} for claim in payload['claims']],

@@ -142,6 +142,8 @@ def _before_http(request,configuration,key):
     if state is None or request.method not in ('POST','PUT','PATCH'):return
     value=state['active']
     if value is None:return
+    from .runtime_identity import assert_loaded_current
+    assert_loaded_current()
     from .task_transitions import assert_current
     assert_current(state['task'])
     from .task_scheduling import check_deadline
@@ -151,6 +153,10 @@ def _before_http(request,configuration,key):
     try:body=json.loads(request.content)
     except (TypeError,ValueError):body={}
     if isinstance(body,dict) and isinstance(body.get('model'),str):cfg['model']=body['model']
+    from .provider_health import assert_available
+    assert_available(cfg,key)
+    from .provider_health import assert_delivery_available
+    assert_delivery_available(state['task'],cfg,key)
     from .provider_request import _PREPARED
     prepared=_PREPARED.get()
     if prepared is not None:
@@ -209,10 +215,13 @@ def activity(semantic=False):
     except (InterruptedError,TimeoutError) as e:raise ProviderError(str(e)+'；远端执行仍可能继续',unknown=True) from e
     if now-value.get('activity_saved',0)>=1:
         db.execute('UPDATE provider_attempt_details SET last_transport_activity_at=? WHERE attempt_id=?',(now,value['id']))
-        if semantic:
-            from .task_scheduling import semantic as progress
-            progress(state['task'])
         value['activity_saved']=now
+    # SSE frame activity usually arrives immediately before its content delta.
+    # Sharing one throttle silently hid all semantic progress behind keepalive.
+    if semantic and now-value.get('semantic_saved',0)>=1:
+        from .task_scheduling import semantic as progress
+        progress(state['task'])
+        value['semantic_saved']=now
 
 
 def terminal(outcome):
@@ -226,6 +235,7 @@ def terminal(outcome):
 
 
 def response_received(response):
+    from .provider import response_request_id
     state=_SCOPE.get()
     if state is None or state['active'] is None:return
     value=state['active'];value['phase']='response_received'
@@ -234,4 +244,16 @@ def response_received(response):
         record(state['task'],state['manifest'].get('stage',state['task']['kind']),
                'provider_response_headers','completed',(time.perf_counter()-value['http_started'])*1000)
     _event(state,'response_received',{'http_status':response.status_code,
-           'provider_request_id':response.headers.get('x-request-id')},value['id'])
+           'provider_request_id':response_request_id(response)},value['id'])
+
+
+def archive_response_body(response):
+    """Preserve received bytes even when JSON decoding or normalization fails."""
+    state=_SCOPE.get()
+    value=(state or {}).get('active') or (state or {}).get('last')
+    if not value:return
+    from .security import put_blob
+    body=response.content
+    _event(state,'response_body_archived',{'body_blob':put_blob(body),
+        'http_status':response.status_code,'response_bytes':len(body),
+        'response_sha256':hashlib.sha256(body).hexdigest()},value['id'])

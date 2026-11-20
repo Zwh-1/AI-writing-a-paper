@@ -2,7 +2,7 @@ import os,json,asyncio,hashlib,re,zipfile,io,mimetypes,sqlite3,secrets
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
 from contextlib import asynccontextmanager
-from fastapi import FastAPI,Request,HTTPException,UploadFile,File,Form
+from fastapi import FastAPI,Request,HTTPException,UploadFile,File,Form,Query
 from fastapi.responses import FileResponse,JSONResponse,StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from .http_io import run as run_http_io
@@ -13,6 +13,7 @@ from . import model_routing
 from . import deepseek_pool
 from . import deepseek_profiles
 from .api.v2 import install as install_api_v2
+from .resource_contracts import FilePatch, PagePatch, FactPatch, MentorCreate, MentorPatch, FindingPatch, AnalysisRequest
 
 @asynccontextmanager
 async def lifespan(app):
@@ -205,23 +206,9 @@ def import_local(pid,body:dict):
             task=tasks.enqueue(pid,'parse',{'file_id':f['id']}) if new or f['status']!='ready' or material_quality.summary(f)['repair_needed'] else None;result.append({'file_id':f['id'],'name':path.name,'new':new,'task_id':task['id'] if task else None})
     return {'files':result}
 @app.patch('/api/v1/files/{fid}')
-def patch_file(fid,body:dict):
-    f=file_record(fid)
-    for key in ('role','egress','active'):
-        if key in body:
-            if key=='role' and body[key] not in ('rules','example','research','draft','data','supervisor'): raise HTTPException(422,'用途无效')
-            if key=='egress' and body[key] not in ('local_only','selected_content','allowed'): raise HTTPException(422,'策略无效')
-            db.execute(f'UPDATE files SET {key}=? WHERE id=?',(body[key],fid))
-    if 'role' in body and body['role']!=f['role']:
-        old_kind='example' if f['role']=='example' else 'rule_candidate' if f['role']=='rules' else 'commentary' if f['role'] in ('draft','supervisor') else 'evidence'
-        new_kind='example' if body['role']=='example' else 'rule_candidate' if body['role']=='rules' else 'commentary' if body['role'] in ('draft','supervisor') else 'evidence'
-        db.execute('UPDATE sources SET kind=? WHERE file_id=? AND kind=?',(new_kind,fid,old_kind))
-    from .reference_knowledge import sync_document
-    sync_document(fid)
-    from .knowledge_lineage import changed as knowledge_changed,access_changed
-    if any(key in body and body[key]!=f[key] for key in ('role','active')):knowledge_changed(f['project_id'],'file',fid,'原件用途或有效状态变化')
-    if 'egress' in body and body['egress']!=f['egress']:access_changed(f['project_id'],fid)
-    documents.fact_changed(f['project_id'],fid);return file_record(fid)
+def patch_file(fid,body:FilePatch):
+    from .resource_mutations import patch_file as update
+    return update(fid,body.model_dump(exclude_unset=True))
 @app.get('/api/v1/files/{fid}/download')
 def download_file(fid):
     f=file_record(fid);return FileResponse(security.safe_object(f['sha256']),filename=f['name'])
@@ -249,21 +236,9 @@ def page_detail(page_id):
     if not p: raise HTTPException(404,'页面不存在')
     p['images']=db.loads(p['images'],[]);p['sources']=db.rows('SELECT * FROM sources WHERE page_id=?',(page_id,));p['extraction']=next((x for x in material_quality.summary(file_record(p['file_id']),True)['page_states'] if x['id']==page_id),{});return p
 @app.patch('/api/v1/pages/{page_id}')
-def review_page(page_id,body:dict):
-    p=page_detail(page_id);state=body.get('review_state',p['review_state'])
-    if state not in ('unreviewed','reviewed','not_applicable'): raise HTTPException(422,'核对状态无效')
-    if state=='not_applicable' and not body.get('review_note'): raise HTTPException(422,'排除页面需要填写理由')
-    if 'transcript' in body and body['transcript'].strip():
-        text=str(body['transcript']);sid=db.uid()
-        db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,p['file_id'],page_id,db.dumps({'kind':'manual_transcript','page':p['page_number']}),text,text,'rule_candidate' if file_record(p['file_id'])['role']=='rules' else 'example' if file_record(p['file_id'])['role']=='example' else 'evidence','manual',1))
-        db.execute('INSERT INTO source_fts VALUES(?,?)',(sid,parsers.tokens(text)))
-        db.execute('UPDATE pages SET text=text||? WHERE id=?',('\n[人工核对转录]\n'+text,page_id))
-    db.execute('UPDATE pages SET review_state=?,review_note=? WHERE id=?',(state,body.get('review_note',''),page_id));db.execute('UPDATE sources SET verified=? WHERE page_id=?',(int(state=='reviewed'),page_id))
-    from .reference_knowledge import sync_document
-    sync_document(p['file_id'])
-    if body.get('transcript') or state=='not_applicable' or p['review_state']=='not_applicable':
-        from .knowledge_lineage import changed as knowledge_changed
-        knowledge_changed(p['project_id'],'file',p['file_id'],'原页转录或适用范围变化')
+def review_page(page_id,body:PagePatch):
+    from .resource_mutations import review_page as update
+    update(page_id,body.model_dump(exclude_unset=True))
     return page_detail(page_id)
 @app.post('/api/v1/pages/{page_id}/ocr')
 def ocr_page(page_id):
@@ -488,29 +463,15 @@ def accept(sid,body:dict,request:Request=None):
 @app.get('/api/v1/projects/{pid}/facts')
 def facts(pid): body_project(pid);return db.rows('SELECT * FROM facts WHERE project_id=? ORDER BY created_at',(pid,))
 @app.post('/api/v1/projects/{pid}/facts')
-def add_fact(pid,body:dict):
-    body_project(pid);fid=db.uid();stamp=db.now()
-    if body.get('artifact_id') and not db.one('SELECT id FROM artifacts WHERE id=? AND project_id=?',(body['artifact_id'],pid)):raise HTTPException(422,'研究产物不属于当前项目')
-    for source_id in body.get('source_ids',[]):
-        if source(source_id)['project_id']!=pid: raise HTTPException(422,'来源不属于项目')
-    db.execute('INSERT INTO facts(id,project_id,label,statement,status,verification,source_ids,artifact_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(fid,pid,body.get('label','研究事实'),body.get('statement',''),body.get('status','planned'),body.get('verification','unverified'),db.dumps(body.get('source_ids',[])),body.get('artifact_id'),stamp,stamp))
-    from .writing_agent.evidence import sync_fact
-    sync_fact(pid,fid);documents.fact_changed(pid,fid);return db.one('SELECT * FROM facts WHERE id=?',(fid,))
+def add_fact(pid,body:FactPatch):
+    from .resource_mutations import save_fact
+    return save_fact(pid,body.model_dump())
 @app.patch('/api/v1/facts/{fid}')
-def patch_fact(fid,body:dict):
+def patch_fact(fid,body:FactPatch):
     f=db.one('SELECT * FROM facts WHERE id=?',(fid,))
     if not f: raise HTTPException(404,'事实不存在')
-    if body.get('artifact_id') and not db.one('SELECT id FROM artifacts WHERE id=? AND project_id=?',(body['artifact_id'],f['project_id'])):raise HTTPException(422,'研究产物不属于当前项目')
-    for source_id in body.get('source_ids',[]):
-        if source(source_id)['project_id']!=f['project_id']: raise HTTPException(422,'来源不属于项目')
-    db.execute('INSERT INTO fact_revisions VALUES(?,?,?,?)',(db.uid(),fid,db.dumps(f),db.now()))
-    for key in ('label','statement','status','verification','source_ids','artifact_id'):
-        if key in body: db.execute(f'UPDATE facts SET {key}=?,revision=revision+1,updated_at=? WHERE id=?',(db.dumps(body[key]) if key=='source_ids' else body[key],db.now(),fid))
-    from .writing_agent.evidence import sync_fact
-    sync_fact(f['project_id'],fid);documents.fact_changed(f['project_id'],fid)
-    from .knowledge_lineage import changed
-    changed(f['project_id'],'fact',fid,'研究事实已修改，复用内容需复查')
-    return db.one('SELECT * FROM facts WHERE id=?',(fid,))
+    from .resource_mutations import save_fact
+    return save_fact(f['project_id'],body.model_dump(exclude_unset=True),fid)
 @app.get('/api/v1/projects/{pid}/references')
 def references(pid): body_project(pid);return db.rows("SELECT * FROM bibliography WHERE project_id=? AND COALESCE(json_extract(metadata,'$._studio_deleted'),0)=0",(pid,))
 @app.post('/api/v1/projects/{pid}/references')
@@ -527,15 +488,19 @@ def patch_reference(rid,body:dict):
 @app.get('/api/v1/projects/{pid}/mentor-tasks')
 def mentor_tasks(pid): body_project(pid);return db.rows('SELECT * FROM mentor_tasks WHERE project_id=?',(pid,))
 @app.post('/api/v1/projects/{pid}/mentor-tasks')
-def add_mentor(pid,body:dict):
+@db.atomic
+def add_mentor(pid,body:MentorCreate):
+    body=body.model_dump()
     body_project(pid);sid=body.get('section_id') or None
     if sid and security.require_section(sid)['project_id']!=pid: raise HTTPException(422,'章节不属于项目')
     rid=db.uid();db.execute('INSERT INTO mentor_tasks VALUES(?,?,?,?,?,?,?)',(rid,pid,sid,body['comment'],'open','',db.now()));return {'id':rid}
 @app.patch('/api/v1/mentor-tasks/{tid}')
-def patch_mentor(tid,body:dict):
+@db.atomic
+def patch_mentor(tid,body:MentorPatch):
     task=db.one('SELECT * FROM mentor_tasks WHERE id=?',(tid,))
     if not task: raise HTTPException(404,'意见不存在')
-    db.execute('UPDATE mentor_tasks SET status=?,resolution=? WHERE id=?',(body['status'],body.get('resolution',''),tid))
+    values=body.model_dump(exclude_unset=True)
+    db.execute('UPDATE mentor_tasks SET status=?,resolution=? WHERE id=?',(values.get('status',task['status']),values.get('resolution',task['resolution']),tid))
     from .knowledge_lineage import changed
     changed(task['project_id'],'mentor_task',tid,'修改意见已更新，复用内容需复查')
     return {'ok':True}
@@ -573,11 +538,14 @@ def add_artifact(pid:str,file:UploadFile=File(...),kind:str=Form('figure'),metad
     if egress not in ('local_only','selected_content','allowed'):raise HTTPException(422,'研究产物外发策略无效')
     sha=security.put_blob(data);aid=db.uid();db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,file.filename or '研究资源',kind,sha,db.dumps({**db.loads(metadata,{}),'egress':egress}),db.now()));return {'id':aid,'sha256':sha}
 @app.post('/api/v1/projects/{pid}/analysis')
-def analysis(pid,body:dict):
+def analysis(pid,body:AnalysisRequest):
+    body=body.model_dump()
     body_project(pid);f=file_record(body['file_id'])
     if f['project_id']!=pid or f['extension'] not in ('.csv','.xlsx'): raise HTTPException(422,'请选择本项目CSV或XLSX数据')
     import pandas as pd
-    path=security.safe_object(f['sha256']);frame=pd.read_excel(path,engine='openpyxl') if f['extension']=='.xlsx' else pd.read_csv(path)
+    path=security.safe_object(f['sha256'])
+    from .csv_reading import read_registered_frame
+    frame=pd.read_excel(path,engine='openpyxl',sheet_name=body['sheet_name']) if f['extension']=='.xlsx' else read_registered_frame(f,body.get('csv_options'))[0]
     numeric=frame.select_dtypes(include='number');stats=db.loads(numeric.describe().to_json(force_ascii=False),{}) if len(numeric.columns) else {}
     result={'source_file_id':f['id'],'source_hash':f['sha256'],'operation':'descriptive_statistics','rows':len(frame),'columns':list(frame.columns),'missing':frame.isna().sum().to_dict(),'statistics':stats,'actual_execution':True,'timestamp':db.now()};aid=db.uid();sha=security.put_blob(db.dumps(result).encode());db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,'描述性统计结果','analysis',sha,db.dumps(result),db.now()));return {'artifact_id':aid,**result}
 @app.post('/api/v1/projects/{pid}/reviews')
@@ -585,7 +553,9 @@ def review_project(pid): body_project(pid);return tasks.enqueue(pid,'review',{})
 @app.get('/api/v1/projects/{pid}/findings')
 def get_findings(pid): body_project(pid);return db.rows("SELECT * FROM findings WHERE project_id=? AND status!='superseded' ORDER BY severity,created_at",(pid,))
 @app.patch('/api/v1/findings/{fid}')
-def resolve_finding(fid,body:dict): db.execute('UPDATE findings SET status=? WHERE id=?',(body['status'],fid));return {'ok':True}
+def resolve_finding(fid,body:FindingPatch):
+    if not db.one('SELECT id FROM findings WHERE id=?',(fid,)):raise HTTPException(404,'检查结果不存在')
+    db.execute('UPDATE findings SET status=? WHERE id=?',(body.status,fid));return {'ok':True}
 @app.get('/api/v1/projects/{pid}/format')
 def format_profile(pid): body_project(pid);return {'config':exports.format_config(pid),'template_sha256':db.setting('template:'+pid),'renderer_available':bool(exports.renderer())}
 @app.put('/api/v1/projects/{pid}/format')
@@ -633,22 +603,13 @@ def download_backup(bid):
     if not b: raise HTTPException(404,'备份不存在')
     return FileResponse(DATA/'backups'/b['filename'],filename='论文工作台备份.zip')
 @app.post('/api/v1/backups/restore')
-def restore_backup(file:UploadFile=File(...)): return exports.restore_backup(file.file.read(2_000_000_001))
+def restore_backup(file:UploadFile=File(...)): return exports.restore_backup(file.file)
 @app.get('/api/v1/tasks')
-def task_list(project_id:str|None=None,summary:bool=False,active_only:bool=False):
-    fields='id,project_id,kind,status,phase,progress,error,cancel_requested,attempt,created_at,updated_at,json_extract(payload,\'$.acknowledged_at\') AS acknowledged_at,json_extract(payload,\'$.acknowledged_note\') AS acknowledged_note' if summary else '*'
-    clauses=[];args=[]
-    if project_id:clauses.append('project_id=?');args.append(project_id)
-    if summary and active_only:
-        unknown_since=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
-        recent_since=(datetime.now(timezone.utc)-timedelta(hours=6)).isoformat()
-        clauses.append("(status IN ('queued','running') OR (status='outcome_unknown' AND updated_at>=?) OR (status IN ('failed','budget_blocked','incomplete') AND updated_at>=?))")
-        args.extend([unknown_since,recent_since])
-    where=(' WHERE '+' AND '.join(clauses)) if clauses else ''
-    rows=db.rows('SELECT '+fields+' FROM tasks'+where+' ORDER BY created_at DESC LIMIT 100',tuple(args))
-    if summary:return [{**t,'error':provider.readable_error(t['error'])} for t in rows]
-    from .rule_review_receipts import receipt
-    return [{**t,'error':provider.readable_error(t['error']),**({'review_receipt':receipt(t)} if t['kind']=='rules_ai' else {})} for t in rows]
+def task_list(project_id:str|None=None,summary:bool=False,active_only:bool=False,
+              limit:int=Query(100,ge=1,le=500),cursor:str|None=None,paginate:bool=False,request:Request=None):
+    from .task_queries import page
+    result=page(project_id,summary,active_only,limit,cursor)
+    return result if paginate or cursor or request and getattr(request.state,'api_version',None)=='v2' else result['items']
 @app.get('/api/v1/tasks/{tid}')
 def task(tid):
     t=db.one('SELECT * FROM tasks WHERE id=?',(tid,))

@@ -16,18 +16,23 @@ class WorkUnitYield(Exception):
 
 def initialize(task):
     from .optimization import for_task
-    if not task['project_id'] or not for_task(task):return
+    from .paper_delivery_policy import policy as delivery_policy
+    delivery=delivery_policy(task)
+    if not task['project_id'] or not for_task(task) and not delivery:return
     policy={'version':'task.deadline.v1','work_unit_seconds':30,'task_deadline_at':None,
             'transport_idle_seconds':900,'background_max_wait_seconds':120,'task_class':'interactive' if task['kind'] in INTERACTIVE else 'background'}
     settings=db.setting('task_execution_policy',{})
     for key in ('work_unit_seconds','transport_idle_seconds','background_max_wait_seconds'):
         if key in settings:policy[key]=settings[key]
     if settings.get('total_timeout_seconds') is not None:policy['task_deadline_at']=time.time()+settings['total_timeout_seconds']
+    if delivery:policy['task_deadline_at']=min(policy['task_deadline_at'] or float('inf'),delivery['deadline_at'])
     db.execute('INSERT OR IGNORE INTO ai_task_execution(task_id,project_id,policy_blob,policy_hash,task_class,task_deadline_at,updated_at) VALUES(?,?,?,?,?,?,?)',
         (task['id'],task['project_id'],canonical(policy),digest(policy),policy['task_class'],policy['task_deadline_at'],db.now()))
 
 
 def check_deadline(task,not_before=None):
+    from .paper_delivery_policy import check
+    check(task, max(time.time(),not_before or 0))
     row=db.one('SELECT task_deadline_at FROM ai_task_execution WHERE task_id=?',(task['id'],))
     if row and row['task_deadline_at'] is not None and max(time.time(),not_before or 0)>=row['task_deadline_at']:
         error=TimeoutError('任务总时限已到；已保存检查点')
@@ -52,6 +57,13 @@ def boundary(task,cursor=None):
     if time.monotonic()-state['started']>=state['policy'].get('work_unit_seconds',30):
         update(task,work_cursor_blob=canonical(cursor or {}))
         raise WorkUnitYield()
+
+
+def waiting_at_boundary(task):
+    """A pipeline drains at durable boundaries only when another task is waiting."""
+    state=_UNIT.get()
+    if not state or time.monotonic()-state['started']<state['policy'].get('work_unit_seconds',30):return False
+    return bool(db.one("SELECT id FROM tasks WHERE status='queued' AND id<>? LIMIT 1",(task['id'],)))
 
 
 def update(task,**values):

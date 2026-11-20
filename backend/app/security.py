@@ -7,6 +7,7 @@ from .config import DATA
 from . import db
 SESSION_TOKEN=secrets.token_urlsafe(32)
 BOOTSTRAP_TOKEN=secrets.token_urlsafe(32)
+_BLOB_LOCKS=tuple(threading.Lock() for _ in range(64))
 
 class Blob(ctypes.Structure):
     _fields_=[('cbData',wintypes.DWORD),('pbData',ctypes.POINTER(ctypes.c_ubyte))]
@@ -88,8 +89,35 @@ def safe_object(sha):
 
 def put_blob(data):
     sha=hashlib.sha256(data).hexdigest(); path=safe_object(sha)
-    if not path.exists(): path.write_bytes(data)
+    if path.exists():return sha
+    import tempfile
+    from filelock import FileLock
+    stripe=int(sha[:2],16)%len(_BLOB_LOCKS)
+    # No SQL or provider operations occur under these locks. All processes
+    # publish the first immutable name once, preventing Windows rename/read
+    # sharing conflicts when several reviews return identical response bytes.
+    with _BLOB_LOCKS[stripe]:
+        lock_directory=DATA/'tmp'/'object-publication-locks';lock_directory.mkdir(parents=True,exist_ok=True)
+        with FileLock(str(lock_directory/(str(stripe)+'.lock')),timeout=20):
+            if path.exists():return sha
+            with tempfile.NamedTemporaryFile(prefix='.blob-',suffix='.pending',dir=path.parent,delete=False) as stream:
+                temporary=Path(stream.name)
+                try:
+                    stream.write(data);stream.flush();os.fsync(stream.fileno())
+                except BaseException:
+                    stream.close();temporary.unlink(missing_ok=True);raise
+            try:
+                try:os.replace(temporary,path)
+                except OSError:
+                    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=sha:raise
+            finally:temporary.unlink(missing_ok=True)
     return sha
+
+
+def read_blob(sha):
+    data=safe_object(sha).read_bytes()
+    if hashlib.sha256(data).hexdigest()!=sha:raise ValueError('已保存资源的内容哈希不匹配')
+    return data
 
 def require_project(pid):
     project=db.one('SELECT * FROM projects WHERE id=?',(pid,))

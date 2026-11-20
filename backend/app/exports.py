@@ -1,5 +1,6 @@
 import io,re,hashlib,zipfile,shutil,subprocess,sqlite3
 from pathlib import Path
+from datetime import datetime,timezone
 from docx import Document
 from docx.shared import Pt,Mm,Inches
 from docx.oxml import OxmlElement
@@ -9,6 +10,22 @@ from .config import DATA,DB_PATH
 from .security import safe_object,require_project
 from .docx_references import citation_link,bookmark_reference,paragraph_runs,navigation_report
 DEFAULT_FORMAT={'font':'宋体','latin_font':'Times New Roman','font_size':12,'line_spacing':1.5,'line_spacing_points':None,'alignment':'justify','first_line_chars':2,'margin_top':25,'margin_bottom':25,'margin_left':30,'margin_right':25,'heading_font':'黑体','reference_superscript':True}
+
+def cover_title_text(title,lines=None):
+    if lines is None:return title
+    if (not isinstance(lines,list) or not 1<=len(lines)<=3
+            or any(not isinstance(x,str) or not x or re.search(r'[\x00-\x1f\x7f]',x) for x in lines)
+            or ''.join(lines)!=title):
+        raise ValueError('封面分行须逐字保留完整题名，最多三行')
+    return '\n'.join(lines)
+
+def keyword_soft_wrap(text,terms_per_line):
+    if type(terms_per_line) is not int or not 1<=terms_per_line<=8:raise ValueError('关键词每行项数应为1至8')
+    parts=re.split(r'([；;])',text)
+    for count,index in enumerate(range(1,len(parts),2),1):
+        if count%terms_per_line==0 and ''.join(parts[index+1:]).strip() and not parts[index+1].startswith('\n'):
+            parts[index]+='\n'
+    return ''.join(parts)
 def format_config(pid):
     from .paper_format import resolve
     return resolve(pid)['config']
@@ -35,6 +52,10 @@ def renderer():
     from .office_renderer import capabilities
     return 'office-com' if capabilities()['registered_com'] and capabilities()['powershell'] else None
 def export_project(pid,options,tid=None,prepared=None):
+    cover_supervisor=options.get('cover_supervisor')
+    if cover_supervisor is not None and (not isinstance(cover_supervisor,str) or
+            not 1<=len(cover_supervisor)<=120 or re.search(r'[\x00-\x1f\x7f]',cover_supervisor)):
+        raise ValueError('封面指导教师须为不超过120字的单行纯文本')
     from .export_service import prepare
     prepared=prepared or prepare(pid,options)
     from .export_checks import freeze,check_docx,markdown_document
@@ -102,10 +123,19 @@ def export_project(pid,options,tid=None,prepared=None):
     generated_cover=frontmatter_policy['cover_enabled'] and not frontmatter_policy.get('cover')
     separate_generated_cover=generated_cover and bool(frontmatter_originals)
     preserve=bool(options.get('preserve_template'))
+    if cover_supervisor is not None and (preserve or not generated_cover):
+        raise ValueError('指导教师字段覆写仅适用于主程序生成的封面')
     if preserve and (not frontmatter_policy['cover_enabled'] or frontmatter_originals):
         raise ValueError('完整模板模式保留模板自带的封面与声明；使用独立文件或关闭封面时，请取消“保留模板”后导出')
     if preserve and not template:raise ValueError('请先上传带正文占位符的学校DOCX模板')
     doc=Document(str(safe_object(template))) if template and not preserve and safe_object(template).exists() else Document()
+    # A new paper inherits visual styles, not the template author's identity
+    # or python-docx's fixture dates. The frozen project owns its metadata.
+    if not preserve:
+        doc.core_properties.title=str(p.get('title') or '')[:255]
+        doc.core_properties.author=str(db.loads(p.get('brief'),{}).get('author') or '')[:255]
+        doc.core_properties.last_modified_by='砚台论文工作台'
+        doc.core_properties.created=doc.core_properties.modified=datetime.now(timezone.utc)
     if template and not preserve:
         # Keep template styles, section setup and headers, remove example body text.
         body=doc.element.body
@@ -195,9 +225,10 @@ def export_project(pid,options,tid=None,prepared=None):
     apply_component(doc.styles['TOC Heading'],'toc_title',style=True)
     if not template:apply_component(doc.styles['Title'],'title',style=True)
     if not preserve and generated_cover:
-        title_paragraph=doc.add_heading(p['title'],0)
+        title_paragraph=doc.add_heading(cover_title_text(p['title'],options.get('cover_title_lines')),0)
         for old in list(title_paragraph._p.get_or_add_pPr().findall(qn('w:pBdr'))):title_paragraph._p.get_or_add_pPr().remove(old)
         brief=db.loads(p['brief'],{})
+        if cover_supervisor is not None:brief['supervisor']=cover_supervisor
         for label,key in [('作者','author'),('学校','school'),('专业','major'),('指导教师','supervisor')]:
             if brief.get(key):apply_component(doc.add_paragraph(label+'：'+str(brief[key])),'cover_fields')
         cover_note=options.get('cover_note')
@@ -330,6 +361,10 @@ def export_project(pid,options,tid=None,prepared=None):
                     label='【Keywords】' if section_kind=='abstract_en' else '【关键词】'
                     first.text=label if component_styles[key].get('label_brackets') else match[0]
                     apply_component(paragraph,key,runs=[first])
+                    if section_kind=='abstract' and options.get('chinese_keyword_terms_per_line') is not None and len(paragraph.runs)==2:
+                        remainder=paragraph.runs[1]
+                        remainder.text=keyword_soft_wrap(remainder.text,options['chinese_keyword_terms_per_line'])
+                        if 'alignment' not in component_styles[key]:paragraph.paragraph_format.alignment=0
     def block(node,list_style=None,keep_next=False):
         nonlocal fig_count,table_count
         typ=node['type'];attrs=node.get('attrs',{})
@@ -552,7 +587,10 @@ def export_project(pid,options,tid=None,prepared=None):
     report={'project_title':p['title'],'created_at':db.now(),'findings':findings,'visual_check':'not_run','template_preservation':preservation,'citation_style':citation_style,'footnotes':len(footnotes),'field_update':'请在目标Word软件更新目录、图表目录、交叉引用和页码','format_profile':fmt,'figure_checks':figure_report,'figure_numbering':figure_policy['numbering']}
     report['format_resolution']=format_resolution
     report['frontmatter']={'policy':frontmatter_policy,'generated_cover':generated_cover and not preserve,**frontmatter_report}
+    if cover_supervisor is not None:
+        report['frontmatter']['export_metadata_overrides']={'supervisor':cover_supervisor}
     report['figure_delivery']=figure_delivery_results
+    report['layout_overrides']={key:options[key] for key in ('cover_title_lines','chinese_keyword_terms_per_line') if key in options}
     report['effective_component_styles']=component_styles;report['effective_document_policy']=document_policy
     pdf=False;tool=renderer()
     needs_field_update=has_directory or bool(figure_rows) or preserve or citation_style=='author_year' or footnotes or document_policy.get('frontmatter_numbering') or document_policy.get('chapter_headers') or any(n.get('attrs',{}).get('omml') for item in snapshots for n in documents.nodes(item['document']))
@@ -599,6 +637,7 @@ def export_project(pid,options,tid=None,prepared=None):
     manifest={'project':p,'rule_package':package,'sections':[{'id':x['section']['id'],'revision_id':x['revision']['id']} for x in snapshots],'references':refs,'format':fmt,'template_sha256':template,'created_at':db.now(),'mode':options.get('mode','draft'),'visual_check':'not_run','pdf':pdf,'research_facts':frozen['facts'],'file_versions':frozen['file_versions'],'docx_property_checks':report['docx_property_checks'],'snapshot_at':frozen['created_at']}
     manifest['academic_standards']=frozen['settings']['academic_standards:'+pid]
     manifest['frontmatter']=report['frontmatter']
+    manifest['layout_overrides']=report['layout_overrides']
     report['bibliography']=prepared['checks']['bibliography']
     (folder/'参考文献格式核对.json').write_text(db.dumps(report['bibliography']),encoding='utf-8')
     (folder/'版本清单.json').write_text(db.dumps(manifest),encoding='utf-8')
@@ -683,29 +722,5 @@ def backup():
     db.execute('INSERT INTO backups VALUES(?,?,?,?)',(bid,path.name,db.dumps(manifest),db.now()))
     return {'id':bid,'filename':path.name,'credentials_included':False}
 def restore_backup(data):
-    rid=db.uid();target=DATA/'restored'/rid
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        if sum(i.file_size for i in z.infolist())>2_000_000_000: raise ValueError('备份解压体积超过上限')
-        manifest=db.loads(z.read('manifest.json'),{})
-        if not manifest.get('files') or 'workbench.sqlite3' not in manifest['files']: raise ValueError('备份缺少清单或数据库')
-        checked=[]
-        for name,expected in manifest['files'].items():
-            dest=(target/name).resolve()
-            if not dest.is_relative_to(target.resolve()) or name not in z.namelist(): raise ValueError('备份路径无效')
-            raw=z.read(name)
-            if hashlib.sha256(raw).hexdigest()!=expected: raise ValueError('备份哈希校验失败')
-            checked.append((dest,raw))
-        for dest,raw in checked: dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(raw)
-    if manifest.get('knowledge_resources'):
-        restored=sqlite3.connect(target/'workbench.sqlite3')
-        try:
-            for identity,entry in manifest['knowledge_resources'].items():
-                resource=target/entry['root'];new=resource if entry['directory'] else next(resource.iterdir())
-                row=restored.execute('SELECT manifest_json FROM knowledge_artifacts WHERE id=?',(identity,)).fetchone()
-                if row:
-                    meta=db.loads(row[0],{});meta.get('packet',{}).update(folder=str(new))
-                    restored.execute('UPDATE knowledge_artifacts SET path=?,manifest_json=? WHERE id=?',(str(new),db.dumps(meta),identity))
-            restored.commit()
-        finally:restored.close()
-    # Preserve database layout expected by the launcher.
-    return {'restored_data_directory':str(target),'files_verified':len(checked),'message':'已恢复隔离副本。使用启动脚本 -DataDirectory 指向此目录，不覆盖当前项目。'}
+    from .backup_restore import restore
+    return restore(data,DATA)

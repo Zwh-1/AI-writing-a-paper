@@ -1,5 +1,6 @@
 """Whole-paper corrections must change source-reading preparation, not only prose."""
 from copy import deepcopy
+import pytest
 from test_workbench import client
 from app import project_understanding as understanding
 
@@ -38,3 +39,21 @@ def test_ordinary_generation_keeps_the_prior_request_and_cache_identity():
     after=understanding._base_request(task,section,{**context,'paper_revision':None},grounding,[])
     assert before==after and before['instruction']=='原有写作要求。'
     assert 'revision_findings' not in before
+
+
+def test_task_scoped_original_pin_enters_actual_understanding_request(monkeypatch):
+    section={'id':'implementation','kind':'implementation'}
+    context={'operation':'revise','project_grounding':{'snapshot_id':'snapshot','readings':[{'evidence_id':'head'}]},
+             'project_evidence':[{'id':'head','payload':{'text':'声明'}},
+                                 {'id':'pinned-body','payload':{'text':'实际完整方法'}},
+                                 {'id':'navigation-only','payload':{'text':'未选择导航'}}]}
+    observed=[]
+    def capture(task,section,context,grounding,originals):
+        observed.extend(originals)
+        raise RuntimeError('stop before any provider call')
+    monkeypatch.setattr(understanding,'_base_request',capture)
+    with pytest.raises(RuntimeError,match='stop before'):
+        understanding.prepare({'id':'task','project_id':'project'},section,context,
+                              {'task_scoped_recovery_evidence_ids':['pinned-body']},'system')
+    assert [row['id'] for row in observed]==['head','pinned-body']
+    assert observed[1]['payload']['text']=='实际完整方法'

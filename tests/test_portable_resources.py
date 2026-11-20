@@ -64,6 +64,13 @@ def test_duplicate_preparation_does_not_overwrite_active_progress(tmp_path, monk
 def test_browser_installer_uses_the_bundled_node_and_downloads_headless_only(tmp_path, monkeypatch):
     from app import controlled_execution
     monkeypatch.setattr(resources, 'ROOT', tmp_path)
+    monkeypatch.setattr(controlled_execution,'ROOT',tmp_path)
+    browser=tmp_path/'.runtime/browser'
+    (browser/'node_modules/playwright').mkdir(parents=True)
+    (browser/'node_modules/playwright-core').mkdir(parents=True)
+    (browser/'node.exe').write_bytes(b'synthetic node executable')
+    (browser/'node_modules/playwright/package.json').write_text('{}')
+    (browser/'node_modules/playwright-core/cli.js').write_text('// synthetic installer')
     ready = []
     monkeypatch.setattr(controlled_execution, 'browser_status', lambda: {'ready': bool(ready)})
 

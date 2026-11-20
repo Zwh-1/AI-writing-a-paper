@@ -20,6 +20,9 @@ SCHEMA = 'runtime.build.v1'
 _LOADED = {}
 _GUARD = threading.RLock()
 CAPABILITIES = {
+    'paper_pipeline_v2':'backend/app/paper_unit_scheduler.py',
+    'paper_review_locators_v2':'backend/app/paper_review_compact.py',
+    'paper_check_obligations_v2':'backend/app/paper_review_obligations.py',
     'core_research_v1':'backend/app/core_research.py',
     'deepagents_research_v1':'backend/app/deepagent_runtime/runner.py',
     'mcp_host_v1':'backend/app/mcp_integration/client.py',
@@ -173,14 +176,33 @@ def is_draining():
     return db.setting('runtime_drain', False) is True
 
 
+def assert_loaded_current():
+    """Fence new work when this process still holds an older source build."""
+    from .provider import ProviderError
+    # Embedders and unit tests which have not started a runtime have no loaded
+    # process identity. Production startup captures server/worker before work.
+    identities = list(_LOADED.values())
+    if not identities:
+        return
+    current = packaged_manifest() or build_manifest(include_frontend=False)
+    if any(value['source_fingerprint'] != current['source_fingerprint'] for value in identities):
+        error = ProviderError('运行进程尚未加载当前修复，已保留检查点；请完成服务与工作进程更新后继续')
+        error.code = 'RUNTIME_BUILD_MISMATCH'
+        error.failure_phase = 'policy_before_http'
+        raise error
+
+
 def drain_status():
     from . import db
     counts = {row['status']: row['n'] for row in db.rows(
         "SELECT status,COUNT(*) n FROM tasks WHERE status IN ('queued','running') GROUP BY status")}
     unresolved = db.one("SELECT COUNT(*) n FROM generation_runs WHERE status IN ('pending','sent','outcome_unknown')")['n']
+    inflight = db.one("SELECT COUNT(*) n FROM generation_runs WHERE status IN ('pending','sent')")['n']
     active = counts.get('running', 0)
     return {'enabled': is_draining(), 'active_tasks': active, 'queued_tasks': counts.get('queued', 0),
             'unresolved_requests': unresolved, 'can_restart': active == 0 and unresolved == 0,
+            'inflight_requests':inflight,'historical_unknown_requests':unresolved-inflight,
+            'can_reload_preserving_unknowns':active==0 and counts.get('queued',0)==0 and inflight==0,
             'scope': '仅控制新任务与队列领取；在途请求和已保存检查点继续保留。'}
 
 

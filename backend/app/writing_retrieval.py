@@ -59,10 +59,12 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     _, section = _section(pid, sid)
     query = _query(query, limit)
     if channels is not None and (not isinstance(channels, (list, tuple, set)) or len(channels) > len(CHANNELS) or any(not isinstance(c, str) for c in channels)):
-        raise HTTPException(422, '写作素材检索通道无效')
+        raise HTTPException(422, {'code':'INVALID_TOOL_ARGUMENTS','message':'写作素材检索通道无效；请按allowed_channels修正channels_json，不改变原检索问题。',
+                                  'field':'channels_json','allowed_channels':sorted(CHANNELS)})
     channels = set(CHANNELS if channels is None else channels)
     if not channels <= CHANNELS:
-        raise HTTPException(422, '写作素材检索通道无效')
+        raise HTTPException(422, {'code':'INVALID_TOOL_ARGUMENTS','message':'写作素材检索通道无效；请按allowed_channels修正channels_json，不改变原检索问题。',
+                                  'field':'channels_json','allowed_channels':sorted(CHANNELS)})
     from .quality_experiments import scoped_refs
     experiment_scope=scoped_refs(pid)
     if experiment_scope is not None:

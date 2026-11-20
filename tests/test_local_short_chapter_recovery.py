@@ -76,3 +76,20 @@ def test_translation_does_not_enter_the_local_chapter_generation_route(recovery,
     def fail(*args,**kwargs):pytest.fail('Translation entered a local generation recovery')
     monkeypatch.setattr(writing_flow,'_local_argument_unit_recovery',fail)
     assert generate(env) is expected
+
+
+@pytest.mark.parametrize('recorded_version',['writing-model-view.v2','wrong-version'])
+def test_local_binding_uses_same_frozen_model_view_as_native_requests(recovery,monkeypatch,recorded_version):
+    env=recovery;item=short(env)
+    payload=db.loads(env['task']['payload'],{})
+    payload['model_view_version']='writing-model-view.v2'
+    env['task']['payload']=db.dumps(payload)
+    db.execute('UPDATE tasks SET payload=? WHERE id=?',(env['task']['payload'],env['task']['id']))
+    item['input_manifest']['model_view_version']=recorded_version
+    install(env,{'0':item});no_old_route(monkeypatch)
+    if recorded_version=='wrong-version':
+        with pytest.raises(HTTPException) as raised:generate(env)
+        assert raised.value.detail['code']=='LOCAL_ARGUMENT_UNIT_RECOVERY_INVALID'
+    else:
+        result=generate(env)
+        assert result['run_id'] is None and result['local_recovery_blob']==item['candidate_blob']

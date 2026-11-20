@@ -15,8 +15,9 @@ SETTING_PREFIXES=('rule_source_precedence:','research_policy:','format:','templa
 MAX_RAW=2_000_000_000
 
 
-def project_setting(key,pid):
-    return any(key==prefix+pid for prefix in (*SETTING_PREFIXES,'memory_policy:','context_archives:','csv_reading:','frontmatter:')) or key.startswith('writing_retrieval_receipt:'+pid+':')
+def project_setting(key,pid,value=None,tables=None):
+    from .project_state_registry import owner_kind
+    return owner_kind(key,pid,value,tables) is not None
 MAX_ZIP=1_200_000_000
 
 def encode(value):
@@ -149,12 +150,15 @@ def export(pid,task_id=None):
         tables,specs=collect(connection,pid);secret_check(tables)
         from .resource_registry import validate_relations
         validate_relations(pid,tables)
-        settings={r['key']:db.loads(r['value']) for r in connection.execute('SELECT key,value FROM settings') if project_setting(r['key'],pid)}
+        from .project_state_registry import collect as collect_settings,describe,VERSION as state_version
+        settings=collect_settings(connection,pid,tables)
+        secret_check({'project_settings':[{'value':db.dumps(value)} for value in settings.values()]})
         sourceids={r['id'] for r in tables.get('sources',[])}
         supersessions=connection.execute("SELECT value FROM settings WHERE key='document_observation_supersessions'").fetchone()
         if supersessions:settings['document_observation_supersessions']={k:v for k,v in db.loads(supersessions[0],{}).items() if k in sourceids}
         manifest={'format':FORMAT,'schema':connection.execute('PRAGMA user_version').fetchone()[0],'project_id':pid,'created_at':db.now(),
-                  'tables':{},'files':{},'settings':settings,'artifacts':{},'credentials_included':False,'original_histories_preserved':True}
+                  'tables':{},'files':{},'settings':settings,'project_state_registry':{'version':state_version,'entries':describe(settings,pid,tables)},
+                  'artifacts':{},'credentials_included':False,'original_histories_preserved':True}
         total=0
         with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as archive:
             for name,rows in tables.items():
@@ -245,7 +249,7 @@ def validate(raw):
                 tables[table]=rows
         if len(tables.get('projects',[]))!=1 or tables['projects'][0]['id']!=manifest['project_id']:raise ValueError('项目对象不完整')
         for key,value in manifest.get('settings',{}).items():
-            if key!='document_observation_supersessions' and not project_setting(key,manifest['project_id']):raise ValueError('知识包不能携带全局配置或密钥')
+            if key!='document_observation_supersessions' and not project_setting(key,manifest['project_id'],value,tables):raise ValueError('知识包不能携带全局配置或密钥')
         for identity,resource in manifest.get('artifacts',{}).items():
             if identity not in {r['id'] for r in tables.get('knowledge_artifacts',[])}:raise ValueError('资源清单指向外部产物')
             if any(not entry.startswith('resources/'+identity+'/') or entry not in manifest['files'] for entry in resource.get('entries',[])):raise ValueError('产物资源路径或所属无效')
@@ -304,7 +308,9 @@ def restore(raw,body):
             for r in connection.execute('SELECT key,value FROM settings'):
                 if r['key']=='document_observation_supersessions':
                     db.set_setting(r['key'],{**db.setting(r['key'],{}),**db.loads(r['value'],{})})
-                elif project_setting(r['key'],detail['project_id']):db.set_setting(r['key'],db.loads(r['value']))
+                elif project_setting(r['key'],detail['project_id'],db.loads(r['value']),imported):
+                    from .project_state_registry import restored
+                    db.set_setting(r['key'],restored(r['key'],db.loads(r['value'])))
             db.set_setting('sharing:'+detail['project_id'],False)
             for sha in (stage/'objects').iterdir():
                 if sha.is_file():security.put_blob(sha.read_bytes())

@@ -78,4 +78,5 @@ def prepare(system,user,cfg,images=None,*,streaming=False,key=None):
     kind='agent' if agent else 'vision' if images else 'text'
     return PreparedAttemptV1(request_kind=kind,path=path,body=body,wire_hash=digest({'path':path,'body':body}),
         endpoint_identity=cap['identity'],capability_fingerprint=cap['fingerprint'],
-        stage_limits={k:cfg[k] for k in ('max_output_tokens','context_limit','timeout_seconds') if k in cfg},options=choice)
+        stage_limits={k:cfg[k] for k in ('max_output_tokens','context_limit','timeout_seconds',
+            'connect_timeout_seconds','read_timeout_seconds','write_timeout_seconds','pool_timeout_seconds') if k in cfg},options=choice)

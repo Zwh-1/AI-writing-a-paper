@@ -11,7 +11,8 @@ from app import db,security,documents,provider,research_records as records,resea
 
 def test_account_balance_and_request_statistics_have_separate_contracts():
     base='https://api.x5m5x.com/v1/'
-    assert provider.usage_endpoint(base).endswith('/v1/dashboard/billing/subscription')
+    assert provider.usage_endpoint(base)=='https://api.x5m5x.com/v1/usage'
+    assert provider.usage_endpoint('https://new.x5m5x.com/v1/').endswith('/v1/dashboard/billing/subscription')
     assert provider.usage_statistics_endpoint(base)=='https://api.x5m5x.com/v1/usage'
     assert provider.usage_statistics_endpoint('https://relay.example/v1///')=='https://relay.example/v1/usage'
 

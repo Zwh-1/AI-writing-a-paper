@@ -25,7 +25,7 @@ def sync(awaitable):
     global _loop, _thread
     if threading.current_thread() is _thread:
         _reject(awaitable, 'Cannot synchronously wait on the MCP event loop itself')
-    if db._ACTIVE.get() is not None:
+    if db.transaction_active():
         _reject(awaitable, 'Finish the SQLite transaction before dispatching MCP work')
     with _lock:
         if _closing:
