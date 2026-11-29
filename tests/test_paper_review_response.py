@@ -90,3 +90,38 @@ def test_large_cross_receipt_brevity_does_not_change_paid_leaf_prompt():
     assert coverage_note('paper_cross_passages',12)==COVERAGE_NOTE
     assert '8至15' in coverage_note('paper_cross_passages',115)
     assert '不得合并或省略' in coverage_note('paper_cross_passages',115)
+
+
+def test_null_optional_finding_locations_keep_verdict_and_do_not_request_repair():
+    from copy import deepcopy
+    from app.writing_agent.review_response import verification_with_severity_repair
+    value={'findings':[{'node_id':None,'sentence_id':None,'severity':'blocker','kind':'argument',
+            'message':'章节整体仍有实质矛盾','evidence_ids':['original']}],
+           'coverage_complete':False,'summary':'范围尚未读完'}
+    before=deepcopy(value)
+    def repair(_):raise AssertionError('Optional empty locations require no paid repair')
+    parsed,receipt=verification_with_severity_repair(value,repair)
+    assert value==before and receipt is None
+    finding=parsed['findings'][0]
+    assert finding['node_id']==finding['sentence_id']==''
+    assert finding['severity']=='blocker' and finding['message']==before['findings'][0]['message']
+    assert finding['evidence_ids']==['original'] and parsed['coverage_complete'] is False
+
+
+@pytest.mark.parametrize('location',[4,[],{}])
+def test_non_string_optional_finding_locations_are_still_rejected(location):
+    value=response([{'node_id':'p1','read':True,'reason':'实际核对'}])
+    value['findings'][0]['node_id']=location
+    with pytest.raises(ValueError):validate_receipts(value,{'p1'})
+
+
+def test_null_required_receipt_identity_does_not_gain_coverage():
+    value=response([{'node_id':None,'read':True,'reason':'没有合法实际位置'}])
+    value['findings'][0].update(node_id=None,sentence_id=None)
+    with pytest.raises(ValueError):validate_receipts(value,{'p1'})
+
+
+def test_null_optional_locations_do_not_relax_unread_receipts():
+    value=response([{'node_id':'p1','read':False,'reason':'仍未读取'}])
+    value['findings'][0].update(node_id=None,sentence_id=None)
+    with pytest.raises(ValueError):validate_receipts(value,{'p1'})

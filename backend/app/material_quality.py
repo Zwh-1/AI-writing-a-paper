@@ -1,6 +1,6 @@
 """Local extraction diagnostics; extraction and human approval are independent."""
 from . import db
-PARSER_VERSION = "0.4.0-pdf-layout"
+PARSER_VERSION = "0.6.0-literature-regions"
 
 def key(fid): return "material_parse:" + fid
 
@@ -22,6 +22,12 @@ def summary(file, include_pages=False):
         if "ocr_state" not in state:
             state["ocr_state"] = "legacy_ocr" if page["id"] in ocr_pages else "pending" if page["has_visual"] else "not_needed"
         state.setdefault("errors", [])
+        if state['ocr_state']=='not_needed' and page['review_state']=='unreviewed' and (state.get('native_issues') or any(r.get('kind') in ('figure','formula') for r in state.get('visual_regions',[]))):
+            state['ocr_state']='pending';state['ocr_requirement_changed']=True
+        from .local_ocr import OCR_VERSION,recognition_runtime
+        if state['ocr_state'] in ('complete','no_text') and page['review_state']=='unreviewed':
+            signature=recognition_runtime(state.get('language','zh-Hans-CN'))['fingerprint']
+            if state.get('ocr_version')!=OCR_VERSION or state.get('runtime',{}).get('fingerprint')!=signature:state['ocr_state']='legacy_ocr'
         state["machine_ocr_state"] = state["ocr_state"]
         if page["review_state"] in ("reviewed", "not_applicable") and state["ocr_state"] not in ("complete", "no_text", "not_needed"):
             state["ocr_state"] = "reviewed" if page["review_state"] == "reviewed" else "excluded"
@@ -38,5 +44,13 @@ def summary(file, include_pages=False):
     else: state = "extracted"
     labels = {"queued":"等待解析", "parsing":"正在解析", "failed":"解析失败", "ocr_pending":"待补图片识别", "partial":"解析有缺项", "extracted":"内容已提取"}
     result = {"state":state, "label":labels[state], "pages":len(pages), "ocr_pending_pages":pending, "ocr_failed_pages":failed, "ocr_completed_pages":completed, "reviewed_pages":reviewed, "excluded_pages":excluded, "unreviewed_pages":len(pages)-reviewed-excluded, "sparse_pages":sum(p["chars"] < 40 for p in details), "parser_version":stored.get("parser_version", "legacy"), "repair_needed":state in ("failed", "ocr_pending", "partial") or (file["extension"] in (".pptx", ".pdf", ".docx") and stored.get("native_version") != PARSER_VERSION), "external_requests":False, "updated_at":stored.get("updated_at")}
+    head=db.one('SELECT p.id,p.engine,p.strategy FROM knowledge_heads h JOIN knowledge_parses p ON p.id=h.parse_id WHERE h.file_id=?',(file['id'],))
+    from .document_structure import ENGINE
+    native_old=bool(head and str(head['engine']).startswith('native-') and head['engine']!=ENGINE)
+    result['repair_needed']=result['repair_needed'] or native_old
+    result['repair_reasons']=[reason for condition,reason in [(native_old,'结构解析版本待迁移'),(stored.get('native_version')!=PARSER_VERSION,'原生提取版本待更新'),(pending>0,'存在待识别页面'),(failed>0,'存在提取失败或缺项')] if condition]
+    result['quality_dimensions']={'text':state,'version':'migration_required' if result['repair_needed'] else 'current','reading_order':'reviewed' if reviewed+excluded==len(pages) and pages else 'needs_review','tables_and_formulas':'needs_original_review' if any(p.get('visual_regions') or p.get('warnings') for p in details) else 'not_assessed','semantic_support':'claim_specific_check_required'}
+    result['warning_pages']=sum(bool(p.get('warnings')) for p in details)
+    result['current_parse_id']=head['id'] if head else None
     if include_pages: result["page_states"] = details
     return result

@@ -19,6 +19,13 @@ from app.writing_brief import build as build_brief, ARGUMENT_CHECKPOINTS
 
 @pytest.fixture
 def manuscript(client, monkeypatch):
+    # Keep this source-free historical corpus on its original serial protocol.
+    # Ordinary concurrent generation is exercised with source-backed fixtures.
+    from app.ai_runtime import policy as runtime_policy
+    original_protocol=runtime_policy.new_protocol
+    def historical(*args,**kwargs):
+        value=original_protocol(*args,**kwargs);value.pop('paper_generation_version',None);return value
+    monkeypatch.setattr(runtime_policy,'new_protocol',historical)
     pid = project(client)
     db.set_setting('expense_policy:'+pid,{'require_pricing_basis':False,'block_on_unresolved':False})
     manual_package(client, pid)
@@ -31,9 +38,11 @@ def manuscript(client, monkeypatch):
     from app import guidance_preparation
     monkeypatch.setattr(guidance_preparation, 'prepare', lambda *a, **k: {
         'examples': [], 'readings': [], 'gaps': [], 'file_ids': []})
+    # This source-free corpus tests review/adoption gates; code-backed implementation
+    # assertions are covered separately by the evidence-policy suites.
     created = []
     for title, kind in [('摘要', 'abstract'), ('Abstract', 'abstract_en'), ('第一章 绪论', 'introduction'),
-                        ('第二章 实现', 'implementation'), ('结论', 'conclusion')]:
+                        ('第二章 论述', 'body'), ('结论', 'conclusion')]:
         response = client.post(f'/api/v1/projects/{pid}/sections', json={'title': title, 'kind': kind})
         assert response.status_code == 200, response.text
         created.append(response.json())

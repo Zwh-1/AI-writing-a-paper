@@ -14,14 +14,26 @@ def run(task, output, payload):
     from .ai_runtime.parallel import session, _scope
     from .ai_runtime.policy import frozen
     maximum=frozen(task)['max_parallel_checks']
+    from .paper_generation_policy import enabled as generation_pipeline
+    generation=generation_pipeline(task)
     pending={};errors=[];started=monotonic();draining=False
     telemetry=output.setdefault('delivery_pipeline',{'version':'paper.pipeline.v2','units':{},'completed_units':0})
     sections={row['id']:security.require_section(row['id']) for row in payload['snapshot']['sections']}
     order=payload['generation_order']
+    from .paper_plan_runtime import from_task,readiness
+    accepted_plan=from_task(task)
+    plan_ready=readiness(task['project_id'],accepted_plan) if accepted_plan else None
+    blocked_sections=set()
 
     def current():return {row['section_id']:row for row in output['paper_sections']}
 
     def reviewed(item):return (item.get('delivery_review') or {}).get('status') not in ('pending','incomplete')
+
+    def complete(item):return reviewed(item) and item.get('manifest',{}).get('paper_plan_coverage',{}).get('complete',True)
+
+    def remaining(sid,items,state):
+        checked=set(items.get(sid,{}).get('manifest',{}).get('paper_plan_coverage',{}).get('task_ids',[]))
+        return [t['id'] for t in (state or {}).get('tasks',[]) if t['section_id']==sid and t['ready'] and t['id'] not in checked]
 
     def progress(message):
         items=current()
@@ -41,7 +53,7 @@ def run(task, output, payload):
             needed.add(chinese_abstract(task['project_id'],sections[sid])['id'])
         return needed
 
-    def invoke(sid,kind,identity,seed,item):
+    def invoke(sid,kind,identity,seed,item,selected=None,plan_seed=None):
         # Copied contexts must not share SQLite sessions or a mutable timing book.
         read_token=db.detach_read_session()
         timing_token=paper._WORKFLOW_TIMINGS.set(None)
@@ -58,13 +70,17 @@ def run(task, output, payload):
                 return tasks.writing(task,{'section_id':sid,'base_revision_id':section['current_revision_id'],
                     'rule_package_id':payload['snapshot']['rule_package_id'],
                     'operation':'revise' if payload.get('revision_source_task_id') else 'generate',
-                    'instruction':payload['instruction'],'target_node_ids':[]})
+                    'instruction':payload['instruction'],'target_node_ids':[],
+                    **({'paper_plan_task_ids':selected} if selected else {}),
+                    **({'paper_plan_seed_execution':plan_seed,'paper_plan_continue':True} if plan_seed else {})})
             def validate(value):
-                if not isinstance(value,dict) or not value.get('document') or not documents.plain(value['document']).strip():
+                from .paper_plan_runtime import is_container
+                if (not isinstance(value,dict) or not value.get('document') or not documents.plain(value['document']).strip()) and not is_container(value,task['project_id']):
                     raise ValueError('单元未形成有效正文，已保留其检查点与原始响应')
                 paper.validate_item(task['project_id'],value)
             with db.read_session():
-                return execute(task,sid,kind,identity,seed,operation,validate)
+                return execute(task,sid,kind,identity,seed,operation,validate,
+                    draft_sections=list(item.values()) if generation and kind=='draft' else None)
         finally:
             paper._WORKFLOW_TIMINGS.reset(timing_token)
             db.restore_read_session(read_token)
@@ -104,34 +120,50 @@ def run(task, output, payload):
             from .task_scheduling import waiting_at_boundary, boundary
             draining=draining or waiting_at_boundary(task)
             items=current();active={(row[0],row[1]) for row in pending.values()}
+            if accepted_plan:
+                plan_ready=readiness(task['project_id'],accepted_plan,candidates=items)
+                blocked_sections={sid for sid in order if not remaining(sid,items,plan_ready) and (sid not in items or not complete(items[sid]))}
             candidates=[]
             for sid in order:
                 if sid in items and not reviewed(items[sid]) and (sid,'review') not in active:
                     candidates.append((sid,'review'))
             for sid in order:
-                if sid in items or (sid,'draft') in active:continue
+                if sid in items and (complete(items[sid]) or not reviewed(items[sid])) or (sid,'draft') in active or sid in blocked_sections:continue
                 needed=dependencies(sid)
-                if all(identity in items and reviewed(items[identity]) for identity in needed):
+                if all(identity in items and complete(items[identity]) for identity in needed):
                     candidates.append((sid,'draft'))
+            if generation:
+                # Start available body drafts before optional independent review
+                # work; dependencies still wait for reviewed upstream chapters.
+                candidates.sort(key=lambda row:row[1]!='draft')
             if not errors and not draining:
                 for sid,kind in candidates[:max(0,maximum-len(pending))]:
-                    item=deepcopy(items[sid] if kind=='review' else items)
-                    identity=digest([payload['snapshot_hash'],payload.get('generation_intent_revision',0),
+                    selected=remaining(sid,items,plan_ready) if accepted_plan and kind=='draft' else None
+                    plan_seed=items.get(sid,{}).get('manifest',{}).get('paper_plan_coverage',{}).get('execution_id') if accepted_plan and kind=='draft' else None
+                    if generation and kind=='draft':
+                        from .paper_generation_policy import draft_context
+                        item=deepcopy(draft_context(task,output,sid,items,dependencies(sid)))
+                    else:item=deepcopy(items[sid] if kind=='review' else items)
+                    identity=digest([selected,plan_seed,payload['snapshot_hash'],payload.get('generation_intent_revision',0),
                         sections[sid],payload['instruction'],payload.get('revision_instruction'),
                         digest(item['document']) if kind=='review' else
-                        {identity:digest(items[identity]['document']) for identity in sorted(dependencies(sid))}])
+                        {identity:digest(item[identity]['document']) for identity in sorted(item)
+                         if generation or identity in dependencies(sid)}])
                     seed=checkpoint_seed(output,sid)
-                    future=pool.submit(copy_context().run,invoke,sid,kind,identity,seed,item)
+                    future=pool.submit(copy_context().run,invoke,sid,kind,identity,seed,item,selected,plan_seed)
                     pending[future]=(sid,kind,identity,monotonic())
                     telemetry['units'][sid+':'+kind]={'state':'running','unit_key':key(task,sid,kind,identity),
                                                      'input_hash':identity}
                     progress(('正在起草：' if kind=='draft' else '正在检查：')+sections[sid]['title'])
             if not pending:
                 if errors:break
-                if all(sid in items and reviewed(items[sid]) for sid in order):return
+                if all(sid in items and complete(items[sid]) for sid in order):return
                 if draining:
                     paper.checkpoint(task['id'],output)
                     boundary(task,{'completed_sections':len(items),'pipeline':'paper.pipeline.v2'})
+                if blocked_sections:
+                    from .writing_agent.common import fail
+                    fail('PLAN_MATERIAL_MISSING','已保留准备充分章节的成果，剩余任务等待材料或其上游',409,readiness=plan_ready)
                 raise ValueError('写作单元依赖尚未满足，已保留结果，未把未审查内容计为完成')
             completed,_=wait(pending,return_when=FIRST_COMPLETED,timeout=.25)
             for future in completed:

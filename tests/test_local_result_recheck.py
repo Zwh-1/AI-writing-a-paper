@@ -3,7 +3,8 @@ import pytest
 from app import documents
 from app.local_result_recheck import recheck
 from test_workbench import client
-from test_paper_writing import manuscript, finish
+from test_paper_writing import finish
+from test_paper_review_coverage import manuscript,base_manuscript
 from app import db, paper_writing
 
 

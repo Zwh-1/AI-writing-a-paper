@@ -8,7 +8,7 @@ def digest(value):return hashlib.sha256(db.dumps(value).encode()).hexdigest()
 
 def enrich(pid,items):
     prefix=f'ai_autopilot:{pid}:rule:'
-    receipts={r['key'][len(prefix):]:r for r in db.rows("SELECT key,json_extract(value,'$.purpose') AS purpose,json_extract(value,'$.verified_excerpt_source_id') AS excerpt_id,json_extract(value,'$.state') AS review_state,json_extract(value,'$.completed') AS completed,json_extract(value,'$.fingerprint') AS fingerprint,json_extract(value,'$.confidence') AS confidence,json_extract(value,'$.required_confidence') AS required_confidence FROM settings WHERE key LIKE ? AND json_valid(value)",(prefix+'%',))}
+    receipts={r['key'][len(prefix):]:r for r in db.rows("SELECT key,json_extract(value,'$.purpose') AS purpose,json_extract(value,'$.verified_excerpt_source_id') AS excerpt_id,json_extract(value,'$.state') AS review_state,json_extract(value,'$.completed') AS completed,json_extract(value,'$.fingerprint') AS fingerprint,json_extract(value,'$.confidence') AS confidence,json_extract(value,'$.required_confidence') AS required_confidence FROM settings WHERE key IN (SELECT ? || value FROM json_each(?)) AND json_valid(value)",(prefix,db.dumps([r['id'] for r in items])))}
     verified={s['id']:s for s in db.rows("SELECT s.* FROM sources s JOIN files f ON f.id=s.file_id WHERE f.project_id=? AND s.method='assistant_visual_excerpt'",(pid,))}
     originals={}
     for row in db.rows("SELECT json_extract(detail,'$.before.id') AS rid,json_extract(detail,'$.before.statement') AS statement FROM audit WHERE project_id=? AND action IN ('visual_rule_excerpt_adopted','visual_reference_source_synchronized') ORDER BY id",(pid,)):
@@ -16,6 +16,7 @@ def enrich(pid,items):
     policy=db.setting('rule_source_policy:'+pid,{})
     from .ai_autopilot import rule_signature
     superseded=db.setting('document_observation_supersessions',{})
+    source_authorities=db.setting('rule_source_authority:'+pid,{})
     for rule in items:
         loc=db.loads(rule.get('origin_locator'),{});rec=receipts.get(rule['id'],{});purpose=rec.get('purpose')
         excerpt=verified.get(receipts.get(rule['id'],{}).get('excerpt_id'))
@@ -33,9 +34,13 @@ def enrich(pid,items):
         reasons=[]
         source={'id':rule.get('source_id'),'file_id':rule.get('source_file_id'),'text':rule.get('origin_text') or '',
             'method':rule.get('origin_method'),'file_sha256':rule.get('source_file_hash'),'role':rule.get('source_role'),
-            'active':rule.get('source_active'),'egress':rule.get('source_egress')}
+            'active':rule.get('source_active'),'egress':rule.get('source_egress'),
+            'locator':rule.get('origin_locator'),'page_id':rule.get('source_page_id'),'page_text':rule.get('origin_page_text'),
+            'images':rule.get('context_images'),'notes':rule.get('origin_page_notes'),'review_state':rule.get('source_review_state'),'source_kind':rule.get('source_kind')}
         if not rule.get('source_id'):
             source={'id':'manual:'+rule['id'],'file_id':None,'text':rule['statement'],'method':'manual','active':1,'egress':'selected_content'}
+        from .rule_semantics import authority_override
+        source['_authority_override']=authority_override(source_authorities,source,rule)
         condition={'expression':rule['condition_expression']} if rule.get('condition_expression') is not None else None
         review_current=bool(rec.get('fingerprint') and rec['fingerprint']==rule_signature(rule,source,condition,policy))
         if rule.get('source_id') and (not rule.get('source_active') or rule.get('source_status')!='ready' or rule.get('source_review_state')=='not_applicable'):reasons.append('来源已停用、未就绪或原页已排除')

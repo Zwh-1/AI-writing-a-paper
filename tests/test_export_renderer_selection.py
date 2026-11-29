@@ -29,9 +29,10 @@ def test_toc_uses_document_com_when_available_without_using_ppt_registration(
 
     def render_path(source, destination, kind, updated_docx=None):
         calls.append('office-com')
-        assert kind == 'docx' and updated_docx is not None
-        assert Path(source).resolve() != Path(updated_docx).resolve()
-        shutil.copyfile(source, updated_docx)
+        assert kind == 'docx'
+        if updated_docx is not None:
+            assert Path(source).resolve() != Path(updated_docx).resolve()
+            shutil.copyfile(source, updated_docx)
         Path(destination).write_bytes(b'synthetic PDF; no real renderer')
         return {'engine': registered[0], 'source_readonly': True,
                 'updated_docx_written': True, 'actual_pdf_pages': 1}
@@ -46,10 +47,15 @@ def test_toc_uses_document_com_when_available_without_using_ppt_registration(
     monkeypatch.setattr(office_renderer, 'render_path', render_path)
     monkeypatch.setattr(exports.subprocess, 'run', convert)
     result = exports.export_project(pid, {'mode': 'draft', 'pdf': True, 'include_toc': True})
-    assert calls == [expected]
+    # Draft exports also normalise structure now, and resolving the directory
+    # page numbers costs one extra LibreOffice pass; the renderer contract is
+    # about which engine is chosen first, not about the total call count.
+    assert calls and calls[0] == expected
     folder = exports.DATA / 'exports' / result['export_id']
     report = json.loads((folder / '检查报告.json').read_text(encoding='utf-8'))
-    assert result['pdf'] is True and report['pdf_status'] == 'generated'
+    assert result['pdf'] is True and report['pdf_status'] == 'generated_from_final_docx'
+    import hashlib
+    assert report['pdf_source_sha256']==hashlib.sha256((folder/'论文.docx').read_bytes()).hexdigest()
     if expected == 'office-com':
         assert report['office_render']['updated_docx_written'] is True
         assert '本次Office渲染中更新' in report['field_update']

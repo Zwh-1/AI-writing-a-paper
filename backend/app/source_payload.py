@@ -2,7 +2,7 @@
 import hashlib
 from . import db
 
-LOCATOR_FIELDS=('kind','page','slide','page_number','slide_number','char_start','char_end','paragraph','part','read_scope','transcription_scope','extraction_origin')
+LOCATOR_FIELDS=('kind','page','slide','page_number','slide_number','char_start','char_end','paragraph','part','read_scope','transcription_scope','extraction_origin','parent_unit_id','parent_char_start','parent_char_end','object_id','evidence_asset_sha256')
 
 
 def compact_locator(value):

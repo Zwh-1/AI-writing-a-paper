@@ -30,7 +30,7 @@ def test_manifest_hashes_a_shared_original_once_per_preflight(client, monkeypatc
     hashes = []
     original_rows = db.rows
     def counted(sql, args=()):
-        if sql.startswith('SELECT id,text,method,locator FROM sources WHERE file_id=?'):
+        if sql.startswith('SELECT id,text,method FROM sources WHERE file_id=?'):
             hashes.append(args[0])
         return original_rows(sql, args)
     monkeypatch.setattr(db, 'rows', counted)
@@ -93,7 +93,7 @@ def test_model_phase_hashes_each_original_once_and_closes_its_scope(client, monk
     hashes = []
     original_rows = db.rows
     def counted(sql, args=()):
-        if sql.startswith('SELECT id,text,method,locator FROM sources WHERE file_id=?'):
+        if sql.startswith('SELECT id,text,method FROM sources WHERE file_id=?'):
             hashes.append(args[0])
         return original_rows(sql, args)
     monkeypatch.setattr(db, 'rows', counted)
@@ -163,3 +163,8 @@ def test_metered_validation_ends_before_budget_events_and_transport_and_rechecks
     assert run['status'] == ('rejected' if change else 'completed')
     assert provider._CLIENT_REQUEST_ID.get() is None
     scope_closed()
+
+
+@pytest.mark.parametrize('value',[{'中文':['原文',True,None,23]},[{'text':'\"\\\n原样条件','count':2**63}],{'value':1.25},{1:'非字符串键'},{'large':2**80}])
+def test_fast_input_digest_keeps_legacy_json_fingerprint(value):
+    assert units.input_digest(value)==units.digest(value)

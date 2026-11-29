@@ -15,6 +15,8 @@ def _prepare(pid,sid,query,max_chars):
     if section['project_id']!=pid:raise HTTPException(404,'章节不属于当前项目')
     examples=[];readings=[];gaps=[];file_ids=set();remaining=max_chars
     sessions=db.rows("SELECT id,file_id FROM document_readings WHERE project_id=? AND section_id=? AND intent='guidance' ORDER BY (question=?) DESC,updated_at DESC",(pid,sid,query))
+    from .writing_isolation import enabled as independent_writing
+    if independent_writing(project_id=pid):sessions=[]
     stale_files=set();complete_files=set()
     for row in sessions:
         try:reading=reader.context(pid,row['id'],remote=True)
@@ -49,13 +51,22 @@ def _prepare(pid,sid,query,max_chars):
                 # The directory has exact parsed character counts. Reject an
                 # indivisible oversized example before decorating every page.
                 if sum(u['characters'] for u in directory['units'])>remaining+reclaimed:
-                    gaps.append({'file_id':fid,'reason':'完整指导原件超过本次预算，已延后；未截取正反例或教学条件'})
-                    continue
-                passages=[{'unit_id':u['id'],'unit_hash':u['content_hash'],'parse_id':u['parse_id'],'char_start':0,'char_end':len(u['text']),'text':u['text'],'locator':u['locator']} for u in (units.get(pid,r['unit_id'],remote=True,intent='guidance') for r in directory['units'] if r['review_state']!='excluded')]
+                    from .question_materials import read as read_question
+                    selected,trace=read_question(pid,directory,query,candidates,remaining,intent='guidance')
+                    if not selected:
+                        gaps.append({'file_id':fid,'kind':'material_reading_required','query':query,
+                            'reason':'完整指导原件超过预算，相关的完整示例与条件仍无法装入；未截取正反例或教学条件'})
+                        continue
+                    passages=[{'unit_id':u['id'],'unit_hash':u['content_hash'],'parse_id':u['parse_id'],
+                        'char_start':0,'char_end':len(u['text']),'text':u['text'],'locator':u['locator']} for u in selected]
+                    gaps.append({'file_id':fid,'kind':'semantic_assessment_required','reading_scope':trace,
+                        'reason':'已按问题读取完整指导单元；适用范围与正反例仍须核验，未读范围不计全文覆盖'})
+                else:
+                    passages=[{'unit_id':u['id'],'unit_hash':u['content_hash'],'parse_id':u['parse_id'],'char_start':0,'char_end':len(u['text']),'text':u['text'],'locator':u['locator']} for u in (units.get(pid,r['unit_id'],remote=True,intent='guidance') for r in directory['units'] if r['review_state']!='excluded')]
             size=sum(len(p['text']) for p in passages)
             if not size or size>remaining+reclaimed:continue
             examples[:]=[e for e in examples if e.get('file_id')!=fid]
             remaining+=reclaimed-size;file_ids.add(fid)
             examples.append({'file_id':fid,'name':original['name'],'passages':passages,'material_use':policy.source_context(original,'guidance'),
-                'scope':'whole_parsed_example_document','semantic_context_status':'unassessed','instruction':'只参考完整资料的组织与写法，不能作为本项目结果或研究事实'})
+                'scope':'question_bound_complete_units' if any(g.get('file_id')==fid and g.get('reading_scope') for g in gaps) else 'whole_parsed_example_document','semantic_context_status':'unassessed','instruction':'只参考本次实际提供的完整原文单元与正反例，未读范围不计覆盖；不能作为本项目结果或研究事实'})
     return {'examples':examples,'readings':readings,'gaps':gaps,'file_ids':sorted(file_ids)}

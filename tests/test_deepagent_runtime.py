@@ -50,6 +50,35 @@ def test_worker_native_sdk_specialists_files_and_replay(env,monkeypatch):
     count=len(calls);assert runner.run(task,adapter)==result;assert len(calls)==count
     row=db.one('SELECT * FROM deepagent_runs WHERE id=?',(result['run_id'],))
     checkpoints.validate_image(__import__('app.security',fromlist=['safe_object']).safe_object(row['checkpoint_blob']).read_bytes(),24*1024*1024)
+    # Capacity is reported against the frozen limit so a nearly-full ancestor
+    # closure can be warned about before it hits the hard rejection.
+    metrics=db.loads(row['metrics_json'],{});limit=policy.selected(task)['checkpoint_snapshot_bytes']
+    assert metrics['checkpoint_raw_bytes']>0 and limit==96*1024*1024
+    assert 0<metrics['checkpoint_capacity_fraction']<=1
+    assert metrics['checkpoint_capacity_warning']==(metrics['checkpoint_raw_bytes']>limit*.75)
+
+def test_summary_maintenance_exhaustion_falls_back_instead_of_ending_the_run(env,monkeypatch):
+    policy.save(env['pid'],{'depth':'deep','max_summary_calls':1})
+    task=running_task(env);adapter=Adapter(env)
+    monkeypatch.setattr(runner,'DATA',env['path'])
+    monkeypatch.setattr(model_bridge,'call_frame',lambda *args,**kwargs:{'text':'合成会话摘要','run_id':None})
+    frozen=policy.selected(task);run=runner.ensure_run(task,adapter,'chapter_research','summary-quota',frozen)
+
+    def packet(index,path='root'):
+        return {'type':'model.generate','rpc_version':'deepagent.rpc.v1','run_id':run['id'],
+                'execution_path':path,'operation_index':index,'resume_segment':run['resume_segment'],
+                'payload':{'purpose':'summary','role':'coordinator','messages':[{'role':'user','content':'压缩会话'}],'tools':[]}}
+
+    first=runner.dispatch(task,run,adapter,packet(0),frozen)
+    assert isinstance(first,dict) and '_maintenance_exhausted' not in first
+    # A second summary reaches the configured ceiling. This must stay a
+    # deterministic navigation fallback, not terminate the whole research.
+    second=runner.dispatch(task,run,adapter,packet(1),frozen)
+    assert second['_maintenance_exhausted'] is True and second['safe_before_send'] is True
+    assert second['fallback']=='protected_original_anchors_and_history_index'
+    # Only the fallback attempt is settled; the run itself is not stopped.
+    assert db.one('SELECT status FROM deepagent_runs WHERE id=?',(run['id'],))['status'] not in ('cancelled','failed','limited','stale')
+
 
 def test_worker_resume_from_host_snapshot_after_yield(env,monkeypatch):
     task,adapter,calls=setup(env,monkeypatch)

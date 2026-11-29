@@ -59,6 +59,12 @@ def save_tree(pid,body:dict):
     merged=[{**mapping[n['id']],**{k:v for k,v in n.items() if k in ('id','parent_id','position','title','kind','target_words','goal','dependencies')}} for n in incoming];validate_outline(merged)
     merged=flatten_tree(merged)
     for index,n in enumerate(merged,1):n['position']=index
+    from .paper_plan_edits import propose_tree
+    from .paper_plans import head as plan_head
+    if plan_head(pid):
+        if body.get('version')!=security.require_project(pid)['outline_revision']:raise HTTPException(409,'提纲已更新，请刷新后重试')
+        proposed=propose_tree(pid,merged)
+        return {**outline_tree(pid),'planning_change_pending':True,'plan_candidate_id':proposed['id']}
     with db.transaction() as c:
         p=c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone()
         if not p:raise HTTPException(404,'项目不存在')
@@ -92,10 +98,11 @@ def restore_section(sid):
 
 @router.get('/projects/{pid}/rule-execution')
 def executable_rules(pid):
-    security.require_project(pid);items=db.rows('SELECT * FROM rules WHERE project_id=? ORDER BY created_at',(pid,))
-    for r in items:
-        c=db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(r['id'],));r['conditions']=db.loads(c['expression'],{}) if c else {};r['operations']=db.loads(r['operations']);r['value']=db.loads(r['value'])
-    return {'rules':items,'checkers':sorted(rule_engine.CHECKERS),'format_keys':sorted(rule_engine.FORMAT_KEYS)}
+    security.require_project(pid)
+    from .rule_workspace import entries
+    items=entries(pid)
+    for r in items:r['operations']=db.loads(r['operations'],[]);r['value']=db.loads(r['value'])
+    return {'rules':items,'view':'current','checkers':sorted(rule_engine.CHECKERS),'format_keys':sorted(rule_engine.FORMAT_KEYS)}
 
 
 @router.get('/rules/{rid}/evidence')
@@ -110,9 +117,13 @@ def rule_evidence(rid):
     return {'rule_id':rid,'integrity':integrity.summary(info),'context':info['context'],'source_text':source['text'] if source else '', 'source_file':source['source_file'] if source else None,'page_number':source['page_number'] if source else None,'source_method':source['method'] if source else None,'before_statement':record.get('before',{}).get('statement'),'repaired_at':repairs[-1]['created_at'] if repairs else None,'visual_correction':any(r['action']=='correct_rule_visual_transcription' for r in repairs)}
 
 @router.put('/rules/{rid}/execution')
+@db.atomic
 def save_execution(rid,body:dict):
     old=db.one('SELECT * FROM rules WHERE id=?',(rid,))
     if not old:raise HTTPException(404,'规则不存在')
+    from .rule_lifecycle import check_edit,validate_scope
+    check_edit(old,body)
+    if 'scope' in body:validate_scope(body['scope'],old['project_id'])
     from .rule_workspace import validate_rule
     condition=db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(rid,))
     base={**old,'operations':db.loads(old['operations']),'value':db.loads(old['value']),'conditions':db.loads(condition['expression'],{}) if condition else {},**body}
@@ -126,6 +137,9 @@ def save_execution(rid,body:dict):
         c.execute('UPDATE rules SET checker=?,value=?,operations=?,scope=?,rule_key=? WHERE id=?',(checker,db.dumps(value),db.dumps(operations),base['scope'],base.get('rule_key',''),rid))
         c.execute('INSERT INTO rule_conditions VALUES(?,?) ON CONFLICT(rule_id) DO UPDATE SET expression=excluded.expression',(rid,db.dumps(base['conditions'])))
         c.execute('INSERT INTO project_revisions VALUES(?,?,?,?,?)',(db.uid(),old['project_id'],'rule_execution',db.dumps({'before':old,'after':base}),db.now()))
+    from .rule_lifecycle import record_human
+    record_human(old,db.one('SELECT * FROM rules WHERE id=?',(rid,)))
+    db.audit(old['project_id'],'rule_execution_changed',{'rule_id':rid,'before':old,'changes':body})
     return {'saved':True,'requires_republish':True}
 
 @router.post('/rules/{rid}/infer')
@@ -137,12 +151,24 @@ def infer_execution(rid,body:dict={}):
     return rule_engine.infer(body.get('statement',r['statement']),body.get('scope',r['scope']))
 
 @router.post('/findings/{fid}/review')
+@db.atomic
 def manual_review(fid,body:dict):
     f=db.one('SELECT * FROM findings WHERE id=?',(fid,))
     if not f or not f['rule_id'] or f['method']!='human':raise HTTPException(422,'仅人工判断规则可以登记人工核对；程序失败项应修正后重查')
     result=body.get('result');note=str(body.get('note','')).strip()
     if result not in ('pass','fail','unknown','not_applicable') or len(note)<3:raise HTTPException(422,'请选择判断结果并填写核对依据')
-    p=security.require_project(f['project_id']);fingerprint=rule_engine.project_input_fingerprint(p['id'],[f['section_id']]);rid=db.uid()
+    p=security.require_project(f['project_id'])
+    if f.get('status')=='superseded':raise HTTPException(409,'此核对意见已经失效，请重新检查当前正文')
+    if f.get('section_id'):
+        current=security.require_section(f['section_id'])
+        if current['current_revision_id']!=f['revision_id']:raise HTTPException(409,'正文已变化，旧检查意见不能认证当前版本')
+    package=db.one('SELECT rules FROM rule_packages WHERE id=? AND project_id=?',(p['rule_package_id'],p['id']))
+    if not package or f['rule_id'] not in {r['id'] for r in db.loads(package['rules'],[])}:raise HTTPException(409,'规则包已变化，请重新检查')
+    basis=db.setting('rule_finding_basis:'+fid,{})
+    if basis and (basis.get('package_id')!=p['rule_package_id'] or basis.get('input_fingerprint')!=rule_engine.project_input_fingerprint(p['id'],[f.get('section_id')])):raise HTTPException(409,'此检查意见的来源或规则版本已变化，请重新检查')
+    latest=db.one('SELECT id,created_at FROM rule_packages WHERE id=?',(p['rule_package_id'],))
+    if latest and f['created_at']<latest['created_at']:raise HTTPException(409,'此意见早于当前规则包，请重新检查')
+    fingerprint=rule_engine.project_input_fingerprint(p['id'],[f['section_id']]);rid=db.uid()
     db.execute('INSERT INTO manual_rule_reviews VALUES(?,?,?,?,?,?,?,?)',(rid,p['id'],f['rule_id'],p['rule_package_id'],fingerprint,result,note,db.now()));db.audit(p['id'],'manual_rule_review',{'rule_id':f['rule_id'],'result':result,'note':note,'input_fingerprint':fingerprint})
     from .reviews import run
     return run(p['id'])
@@ -158,19 +184,14 @@ def mark_reviewed(sid,body:dict):
 
 @router.get('/projects/{pid}/format/rules')
 def format_rule_preview(pid):
-    p=security.require_project(pid);pkg=db.one('SELECT * FROM rule_packages WHERE id=?',(p['rule_package_id'],)) if p['rule_package_id'] else None;updates={};conflicts=[];source=[]
-    for rule in db.loads(pkg['rules'],[]) if pkg else []:
-        if rule['checker']!='format_value' or rule['modality']!='mandatory':continue
-        value=db.loads(rule['value'],{});key=value.get('key')
-        if key not in rule_engine.FORMAT_KEYS:continue
-        expected=value['expected']
-        if key in updates and updates[key]!=expected:conflicts.append(key)
-        updates[key]=expected;source.append({'rule_id':rule['id'],'key':key,'expected':expected})
+    p=security.require_project(pid)
+    package=db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?',(p['rule_package_id'],pid)) if p['rule_package_id'] else None
     from .paper_format import resolve
-    resolution=resolve(pid)
-    for key,value in resolution.get('components',{}).get('body',{}).items():updates.setdefault(key,value)
-    return {'package_id':pkg['id'] if pkg else None,'current':resolution['config'],'updates':updates,'conflicts':sorted(set(conflicts))+resolution['conflicts'],'sources':source,
-            'components':resolution.get('components',{}),'component_sources':resolution.get('component_sources',{}),'manual_rules':resolution.get('manual_rules',[])}
+    resolution=resolve(pid,package=package,project=p,settings=db.setting('format:'+pid,{}) or {})
+    updates={key:resolution['config'][key] for key in resolution['rule_ids']}
+    source=[{'rule_id':identity,'key':key,'expected':updates[key]} for key,ids in resolution['rule_ids'].items() for identity in ids]
+    return {'package_id':package['id'] if package else None,'current':resolution['config'],'updates':updates,'conflicts':resolution['conflicts'],'sources':source,
+        'components':resolution['components'],'component_sources':resolution['component_sources'],'manual_rules':resolution['manual_rules'],'configuration_overrides':resolution['configuration_overrides']}
 
 @router.post('/projects/{pid}/format/apply-rules')
 def apply_format_rules(pid,body:dict):
@@ -232,13 +253,13 @@ def local_ocr_capabilities():
 def local_page_ocr(page_id,body:dict):
     p=db.one('SELECT f.project_id FROM pages p JOIN files f ON f.id=p.file_id WHERE p.id=?',(page_id,))
     if not p:raise HTTPException(404,'页面不存在')
-    return tasks.enqueue(p['project_id'],'ocr_local',{'page_id':page_id,'language':body.get('language','zh-Hans-CN')})
+    return tasks.enqueue(p['project_id'],'ocr_local',{'page_id':page_id,'language':body.get('language'),'force':bool(body.get('force',False))})
 @router.post('/files/{file_id}/ocr-local')
 def local_file_ocr(file_id,body:dict):
     f=db.one('SELECT * FROM files WHERE id=? AND active=1',(file_id,))
     if not f:raise HTTPException(404,'资料不存在')
     if f['status']!='ready':raise HTTPException(422,'请先完成解析')
-    return tasks.enqueue(f['project_id'],'ocr_local_batch',{'file_id':file_id,'language':body.get('language','zh-Hans-CN')})
+    return tasks.enqueue(f['project_id'],'ocr_local_batch',{'file_id':file_id,'language':body.get('language'),'force':bool(body.get('force',False))})
 @router.get('/projects/{pid}/rules/ai-sources')
 def ai_source_plan(pid,file_id:str=''):
     from .rule_ai import source_scope
@@ -361,7 +382,8 @@ def resolve_rule_conflict(pid,body:dict):
         before=[db.one('SELECT * FROM rules WHERE id=?',(r['id'],)) for r in group['rules']]
         for rule in before:
             if rule['id']==rid:db.execute("UPDATE rules SET state='confirmed',decision_note=? WHERE id=?",('用户在冲突组中选择采用此条款',rid))
-            else:db.execute("UPDATE rules SET state='rejected',decision_note=? WHERE id=?",('用户在冲突组中选择其他条款：'+rid,rule['id']))
+            elif __import__('app.rule_constraints',fromlist=['incompatible']).incompatible(rule,next(r for r in group['rules'] if r['id']==rid)):
+                db.execute("UPDATE rules SET state='rejected',decision_note=? WHERE id=?",('用户在实际冲突边中选择其他条款：'+rid,rule['id']))
         db.audit(pid,'resolve_rule_conflict',{'selected_rule_id':rid,'before':before})
     return {'selected':rid,'resolved':len(before)}
 

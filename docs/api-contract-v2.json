@@ -253,6 +253,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/rule-library/import-preview",
+      "legacy_path": "/api/v1/rule-library/import-preview",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/model-profiles/gpt-fallback",
       "legacy_path": "/api/v1/gpt-fallback/settings",
@@ -478,6 +487,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/rule-library/imports",
+      "legacy_path": "/api/v1/rule-library/imports",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/ai-runtime/inventory",
       "legacy_path": "/api/v1/ai-runtime/inventory",
@@ -523,6 +541,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/runtime/cooperation",
+      "legacy_path": "/api/v1/runtime/cooperation",
+      "canonical": true,
+      "domain": "runtime",
+      "owner": "app.runtime_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/runtime/cooperation",
+      "legacy_path": "/api/v1/runtime/cooperation",
+      "canonical": true,
+      "domain": "runtime",
+      "owner": "app.runtime_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/gpt-fallback/models",
       "legacy_path": "/api/v1/gpt-fallback/models",
@@ -556,6 +592,15 @@
       "canonical": true,
       "domain": "studio",
       "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/runtime/read-cache",
+      "legacy_path": "/api/v1/runtime/read-cache",
+      "canonical": true,
+      "domain": "runtime",
+      "owner": "app.main",
       "transport": "json"
     },
     {
@@ -682,6 +727,15 @@
       "canonical": true,
       "domain": "system",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/rule-library",
+      "legacy_path": "/api/v1/rule-library",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
       "transport": "json"
     },
     {
@@ -893,6 +947,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/model-assessments/preview",
+      "legacy_path": "/api/v1/projects/{pid}/memory/model-assessments/preview",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/ai-runtime/projects/{project_id}/provider-capabilities",
       "legacy_path": "/api/v1/ai-runtime/projects/{pid}/provider-capabilities",
       "canonical": true,
@@ -961,6 +1024,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/vocabulary",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/vocabulary",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
       "transport": "json"
     },
     {
@@ -1072,6 +1144,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rule-library/adoption-preview",
+      "legacy_path": "/api/v1/projects/{pid}/rule-library/adoption-preview",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/core-research/rule-precedence",
       "legacy_path": "/api/v1/projects/{pid}/core-research/rule-precedence",
@@ -1123,6 +1204,15 @@
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/consolidations/preview",
+      "legacy_path": "/api/v1/projects/{pid}/memory/consolidations/preview",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -1180,12 +1270,30 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rule-library/publish-preview",
+      "legacy_path": "/api/v1/projects/{pid}/rule-library/publish-preview",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
       "method": "PUT",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/storage-key",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/storage-key",
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/migrate-understanding",
+      "legacy_path": "/api/v1/projects/{pid}/memory/migrate-understanding",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
       "transport": "json"
     },
     {
@@ -1213,6 +1321,24 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.reference_knowledge",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/context",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/context",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/cooperation-implementations",
+      "legacy_path": "/api/v1/projects/{pid}/cooperation-implementations",
+      "canonical": true,
+      "domain": "cooperation-implementations",
+      "owner": "app.runtime_api",
       "transport": "json"
     },
     {
@@ -1280,6 +1406,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/status",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/status",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rules/audit-import/preview",
+      "legacy_path": "/api/v1/projects/{pid}/rules/audit-import/preview",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/providers",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/providers",
       "canonical": true,
@@ -1334,6 +1478,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/index",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/index",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/match",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/match",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/materials/resume-summaries",
       "legacy_path": "/api/v1/projects/{pid}/materials/resume-summaries",
       "canonical": true,
@@ -1357,6 +1519,15 @@
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/validation-options",
+      "legacy_path": "/api/v1/projects/{pid}/memory/validation-options",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -1420,6 +1591,15 @@
       "canonical": true,
       "domain": "materials",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rules/audit-import/apply",
+      "legacy_path": "/api/v1/projects/{pid}/rules/audit-import/apply",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
       "transport": "json"
     },
     {
@@ -1487,6 +1667,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/model-assessments",
+      "legacy_path": "/api/v1/projects/{pid}/memory/model-assessments",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/model-assessments",
+      "legacy_path": "/api/v1/projects/{pid}/memory/model-assessments",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/parsing/providers/health",
       "legacy_path": "/api/v1/projects/{pid}/studio/parsing/health",
       "canonical": true,
@@ -1501,6 +1699,24 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-retrieval-policy",
+      "legacy_path": "/api/v1/projects/{pid}/project-retrieval-policy",
+      "canonical": true,
+      "domain": "project-retrieval-policy",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/project-retrieval-policy",
+      "legacy_path": "/api/v1/projects/{pid}/project-retrieval-policy",
+      "canonical": true,
+      "domain": "project-retrieval-policy",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -1609,6 +1825,24 @@
       "canonical": true,
       "domain": "outline",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/migration-preview",
+      "legacy_path": "/api/v1/projects/{pid}/rules/migration-preview",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rules/restore-migration",
+      "legacy_path": "/api/v1/projects/{pid}/rules/restore-migration",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
       "transport": "json"
     },
     {
@@ -1811,6 +2045,42 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rules/application-plan",
+      "legacy_path": "/api/v1/projects/{pid}/rules/application-plan",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/source-workspace",
+      "legacy_path": "/api/v1/projects/{pid}/rules/source-workspace",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/rule-library/releases/{resource_id}/download",
+      "legacy_path": "/api/v1/rule-library/releases/{identity}/download",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "file"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/rule-library/releases/{resource_id}/withdraw",
+      "legacy_path": "/api/v1/rule-library/releases/{identity}/withdraw",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/visuals/actions/render",
       "legacy_path": "/api/v1/projects/{pid}/visual-actions/render",
       "canonical": true,
@@ -1843,6 +2113,24 @@
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/learning-policy",
+      "legacy_path": "/api/v1/projects/{pid}/memory/learning-policy",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/memory/learning-policy",
+      "legacy_path": "/api/v1/projects/{pid}/memory/learning-policy",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -2000,6 +2288,51 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rules/apply-migration",
+      "legacy_path": "/api/v1/projects/{pid}/rules/apply-migration",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/source-supports",
+      "legacy_path": "/api/v1/projects/{pid}/rules/source-supports",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/interpretations",
+      "legacy_path": "/api/v1/projects/{pid}/rules/interpretations",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rule-library/releases",
+      "legacy_path": "/api/v1/projects/{pid}/rule-library/releases",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/paper-plans/catalogue",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/catalogue",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/visuals/actions/tasks",
       "legacy_path": "/api/v1/projects/{pid}/visual-actions/tasks",
       "canonical": true,
@@ -2050,6 +2383,15 @@
       "canonical": true,
       "domain": "skills",
       "owner": "app.skill_runtime",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/consolidations",
+      "legacy_path": "/api/v1/projects/{pid}/memory/consolidations",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -2198,6 +2540,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rule-library/binding",
+      "legacy_path": "/api/v1/projects/{pid}/rule-library/binding",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/core-research/matrix",
       "legacy_path": "/api/v1/projects/{pid}/core-research/matrix",
       "canonical": true,
@@ -2216,11 +2567,29 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/episodes/scan",
+      "legacy_path": "/api/v1/projects/{pid}/memory/episodes/scan",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{pid}/context-maintenance/archive",
       "legacy_path": "/api/v1/projects/{pid}/context-maintenance/archive",
       "canonical": false,
       "domain": "context-maintenance",
       "owner": "app.context_maintenance",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/studio/parsing-batch",
+      "legacy_path": "/api/v1/projects/{pid}/studio/parsing-batch",
+      "canonical": true,
+      "domain": "studio",
+      "owner": "app.research_api",
       "transport": "json"
     },
     {
@@ -2287,6 +2656,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/format-profiles/{profile}/actions/activate",
       "legacy_path": "/api/v1/format-profiles/{profile}/activate",
@@ -2296,12 +2674,39 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory-files/export",
+      "legacy_path": "/api/v1/projects/{pid}/memory-files/export",
+      "canonical": true,
+      "domain": "memory-files",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory-files/import",
+      "legacy_path": "/api/v1/projects/{pid}/memory-files/import",
+      "canonical": true,
+      "domain": "memory-files",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/context-maintenance",
       "legacy_path": "/api/v1/projects/{pid}/context-maintenance",
       "canonical": true,
       "domain": "context-maintenance",
       "owner": "app.context_maintenance",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/cooperation-metrics",
+      "legacy_path": "/api/v1/projects/{pid}/cooperation-metrics",
+      "canonical": true,
+      "domain": "cooperation-metrics",
+      "owner": "app.runtime_api",
       "transport": "json"
     },
     {
@@ -2440,6 +2845,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/rule-library/adopt",
+      "legacy_path": "/api/v1/projects/{pid}/rule-library/adopt",
+      "canonical": true,
+      "domain": "rule-library",
+      "owner": "app.school_rule_library",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/academic-standards",
       "legacy_path": "/api/v1/projects/{pid}/academic-standards",
@@ -2455,6 +2869,15 @@
       "canonical": true,
       "domain": "academic-standards",
       "owner": "app.academic_standards",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/experiments",
+      "legacy_path": "/api/v1/projects/{pid}/memory/experiments",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -2674,6 +3097,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/cost-stages",
+      "legacy_path": "/api/v1/projects/{pid}/rules/cost-stages",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory-files/read",
+      "legacy_path": "/api/v1/projects/{pid}/memory-files/read",
+      "canonical": true,
+      "domain": "memory-files",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/workspace-intents",
       "legacy_path": "/api/v1/projects/{pid}/workspace-intents",
@@ -2761,6 +3202,15 @@
       "canonical": false,
       "domain": "studio",
       "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-retrieval",
+      "legacy_path": "/api/v1/projects/{pid}/project-retrieval",
+      "canonical": true,
+      "domain": "project-retrieval",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -2932,6 +3382,24 @@
       "canonical": true,
       "domain": "brief-generation",
       "owner": "app.project_brief",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/artifacts",
+      "legacy_path": "/api/v1/projects/{pid}/memory/artifacts",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/proposals",
+      "legacy_path": "/api/v1/projects/{pid}/memory/proposals",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -3247,6 +3715,24 @@
       "canonical": true,
       "domain": "context-preview",
       "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/context-bundles",
+      "legacy_path": "/api/v1/projects/{pid}/context-bundles",
+      "canonical": true,
+      "domain": "context-bundles",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/learning",
+      "legacy_path": "/api/v1/projects/{pid}/memory/learning",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -3736,6 +4222,33 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/derive",
+      "legacy_path": "/api/v1/projects/{pid}/memory/derive",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/events",
+      "legacy_path": "/api/v1/projects/{pid}/memory/events",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/search",
+      "legacy_path": "/api/v1/projects/{pid}/memory/search",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/asset-library",
       "legacy_path": "/api/v1/projects/{pid}/studio/assets",
@@ -3908,6 +4421,33 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/health",
+      "legacy_path": "/api/v1/projects/{pid}/rules/health",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/rules/{rule_id}/context-candidates",
+      "legacy_path": "/api/v1/rules/{rid}/context-candidates",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory-files",
+      "legacy_path": "/api/v1/projects/{pid}/memory-files",
+      "canonical": true,
+      "domain": "memory-files",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/capabilities",
       "legacy_path": "/api/v1/projects/{pid}/capabilities",
       "canonical": true,
@@ -4048,6 +4588,33 @@
       "canonical": true,
       "domain": "research-map",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/rules/{rule_id}/rebase-candidates",
+      "legacy_path": "/api/v1/rules/{rid}/rebase-candidates",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/paper-plans",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -4301,6 +4868,33 @@
       "domain": "artifacts",
       "owner": "app.extras",
       "transport": "file"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/rules/{rule_id}/reset-semantics",
+      "legacy_path": "/api/v1/rules/{rid}/reset-semantics",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/rules/{rule_id}/source-supports",
+      "legacy_path": "/api/v1/rules/{rid}/source-supports",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/rules/{rule_id}/verify-original",
+      "legacy_path": "/api/v1/rules/{rid}/verify-original",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
+      "transport": "json"
     },
     {
       "method": "POST",
@@ -5284,6 +5878,24 @@
       "transport": "json"
     },
     {
+      "method": "PUT",
+      "path": "/api/v2/rules/{rule_id}/semantics",
+      "legacy_path": "/api/v1/rules/{rid}/semantics",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/rules/{rule_id}/authority",
+      "legacy_path": "/api/v1/rules/{rid}/authority",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/source-units/{section_id}",
       "legacy_path": "/api/v1/source-units/{sid}",
@@ -5434,6 +6046,15 @@
       "canonical": true,
       "domain": "citations",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/rules/{rule_id}/rebase",
+      "legacy_path": "/api/v1/rules/{rid}/rebase",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_management",
       "transport": "json"
     },
     {
@@ -5798,6 +6419,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/core-research/documents/{file_id}/bibliography-check",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/documents/{fid}/bibliography-check",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/actions/disable",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/actions/disable",
       "canonical": true,
@@ -5897,6 +6527,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/refresh-candidate-visuals",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-candidate-visuals",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/core-research/documents/{file_id}/research-record",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/documents/{fid}/research-record",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/actions/test",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/actions/test",
       "canonical": true,
@@ -5917,6 +6565,15 @@
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/recover-completed-stream",
       "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/append-candidate-visuals",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/append-candidate-visuals",
       "canonical": true,
       "domain": "writing",
       "owner": "app.paper_writing",
@@ -6031,6 +6688,15 @@
       "transport": "json"
     },
     {
+      "method": "DELETE",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/{capability_id}/annotation",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/{capability_id}/annotation",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}/cost-receipts",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/cost-receipts",
@@ -6088,6 +6754,15 @@
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/documents/{file_id}/versions",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/documents/{fid}/versions",
+      "canonical": true,
+      "domain": "knowledge",
+      "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}/assess-claim",
+      "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/assess-claim",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_units",
@@ -6190,6 +6865,15 @@
       "canonical": true,
       "domain": "ai-runtime",
       "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/repositories/{repository_id}/source-identity",
+      "legacy_path": "/api/v1/projects/{pid}/repositories/{rid}/source-identity",
+      "canonical": true,
+      "domain": "repositories",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -6320,6 +7004,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/tasks/{task_id}/actions/resume",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/tasks/{task_id}/resume",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/thesis-core/{candidate_id}/actions/publish",
       "legacy_path": "/api/v1/projects/{pid}/thesis-core/{cid}/publish",
       "canonical": true,
@@ -6397,6 +7090,15 @@
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/execution-preview",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/execution-preview",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -6508,6 +7210,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/experiments/{resource_id}/assess",
+      "legacy_path": "/api/v1/projects/{pid}/memory/experiments/{identity}/assess",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/reading/webpages/{resource_id}/download",
       "legacy_path": "/api/v1/projects/{pid}/studio/webpages/{identity}/download",
@@ -6523,6 +7234,15 @@
       "canonical": true,
       "domain": "research-records",
       "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/snapshots/{snapshot_id}/retrieval-index",
+      "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/retrieval-index",
+      "canonical": true,
+      "domain": "snapshots",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -6671,6 +7391,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/refresh-candidate-visuals",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/refresh-candidate-visuals",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}/read",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/read",
       "canonical": true,
@@ -6721,6 +7450,15 @@
       "canonical": true,
       "domain": "visuals",
       "owner": "app.image_generation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/actions/accept",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/accept",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -6781,6 +7519,15 @@
       "method": "POST",
       "path": "/api/v2/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
       "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/append-candidate-visuals",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/append-candidate-visuals",
       "canonical": false,
       "domain": "paper-writing",
       "owner": "app.paper_writing",
@@ -6886,6 +7633,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/snapshots/{snapshot_id}/symbols-page",
+      "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/symbols-page",
+      "canonical": true,
+      "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/writing/sessions/{section_id}/revise",
       "legacy_path": "/api/v1/projects/{pid}/writing-sessions/{sid}/revise",
@@ -6940,6 +7696,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/evidence-knowledge/units/{uid}/assess-claim",
+      "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/assess-claim",
+      "canonical": false,
+      "domain": "evidence-knowledge",
+      "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/observations/{resource_id}",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/observations/{identity}",
@@ -6964,6 +7729,24 @@
       "canonical": false,
       "domain": "document-reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/{capability_id}",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/{capability_id}",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/capability-catalogue/{capability_id}",
+      "legacy_path": "/api/v1/projects/{pid}/capability-catalogue/{capability_id}",
+      "canonical": true,
+      "domain": "capability-catalogue",
+      "owner": "app.capability_api",
       "transport": "json"
     },
     {
@@ -7093,6 +7876,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/snapshots/{snapshot_id}/files-page",
+      "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/files-page",
+      "canonical": true,
+      "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/snapshots/{snapshot_id}/read-range",
+      "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/read-range",
+      "canonical": true,
+      "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/writing/joint-reviews/{jid}/review",
       "legacy_path": "/api/v1/projects/{pid}/writing-joint-reviews/{jid}/review",
@@ -7162,6 +7963,15 @@
       "canonical": true,
       "domain": "sections",
       "owner": "app.image_generation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/check-body",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/check-body",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -7283,6 +8093,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/experiments/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/memory/experiments/{identity}",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/ai-runtime/projects/{project_id}/tasks/{task_id}/trace",
       "legacy_path": "/api/v1/ai-runtime/projects/{pid}/tasks/{tid}/trace",
       "canonical": true,
@@ -7378,6 +8197,24 @@
       "canonical": false,
       "domain": "document-reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/validate",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/validate",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/validation",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/validation",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -7534,12 +8371,48 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/changes",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/changes",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/prepare",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/prepare",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs/{job_id}",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs/{job_id}",
       "canonical": true,
       "domain": "integrations",
       "owner": "app.mcp_integration.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/artifacts/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/memory/artifacts/{identity}",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/configure",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/configure",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -7733,6 +8606,33 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/context-bundles/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/context-bundles/{identity}",
+      "canonical": true,
+      "domain": "context-bundles",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/validate",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/validate",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/evaluate",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/evaluate",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/charts/{artifact_id}/download",
       "legacy_path": "/api/v1/projects/{pid}/charts/{aid}/download",
       "canonical": true,
@@ -7822,6 +8722,24 @@
       "transport": "json"
     },
     {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/files/{file_id}/rule-profile",
+      "legacy_path": "/api/v1/projects/{pid}/files/{fid}/rule-profile",
+      "canonical": true,
+      "domain": "files",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/files/{file_id}/rule-objects",
+      "legacy_path": "/api/v1/projects/{pid}/files/{fid}/rule-objects",
+      "canonical": true,
+      "domain": "files",
+      "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/investigations/{resource_id}",
       "legacy_path": "/api/v1/projects/{pid}/investigations/{identity}",
@@ -7837,6 +8755,33 @@
       "canonical": true,
       "domain": "investigations",
       "owner": "app.investigations",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/rebase-task/{task_id}",
+      "legacy_path": "/api/v1/projects/{pid}/memory/rebase-task/{task_id}",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/episode",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/episode",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/retract",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/retract",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -7894,6 +8839,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-plans/tasks/{task_id}/resume",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/tasks/{task_id}/resume",
+      "canonical": false,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/download",
       "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/download",
@@ -7901,6 +8855,33 @@
       "domain": "frontmatter",
       "owner": "app.paper_frontmatter",
       "transport": "file"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/export",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/export",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/expand",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/expand",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/replay",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/replay",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
     },
     {
       "method": "PUT",
@@ -7976,6 +8957,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/usage",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/usage",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/reading/parallel/{file_id}",
       "legacy_path": "/api/v1/projects/{pid}/studio/reader/{fid}",
       "canonical": true,
@@ -8044,6 +9034,15 @@
       "canonical": true,
       "domain": "sections",
       "owner": "app.figure_standards",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/memory/{resource_id}/read",
+      "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/read",
+      "canonical": true,
+      "domain": "memory",
+      "owner": "app.memory_learning_api",
       "transport": "json"
     },
     {
@@ -8224,6 +9223,24 @@
       "canonical": false,
       "domain": "evidence-knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-plans/{revision}/accept",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/accept",
+      "canonical": false,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -8830,12 +9847,57 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/preparations/{preparation_id}/complete",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/preparations/{preparation_id}/complete",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/core-research/parse-results/{resource_id}/images/{sha256}",
+      "legacy_path": "/api/v1/projects/{pid}/core-research/parse-results/{identity}/images/{sha}",
+      "canonical": true,
+      "domain": "core-research",
+      "owner": "app.core_research",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rule-packages/{package_id}/source-context/{source_id}",
+      "legacy_path": "/api/v1/projects/{pid}/rule-packages/{package_id}/source-context/{source_id}",
+      "canonical": true,
+      "domain": "rule-packages",
+      "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/ai-runtime/projects/{project_id}/tasks/{task_id}/receipts/{resource_id}",
       "legacy_path": "/api/v1/ai-runtime/projects/{pid}/tasks/{tid}/receipts/{identity}",
       "canonical": true,
       "domain": "ai-runtime",
       "owner": "app.ai_runtime.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/reading/documents/{file_id}/assets/{sha256}/image",
+      "legacy_path": "/api/v1/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
+      "canonical": true,
+      "domain": "reading",
+      "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/visuals/{visual_id}/check",
+      "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/visuals/{visual_id}/check",
+      "canonical": true,
+      "domain": "paper-plans",
+      "owner": "app.paper_plan_api",
       "transport": "json"
     },
     {
@@ -8872,6 +9934,15 @@
       "canonical": false,
       "domain": "evidence-knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
+      "legacy_path": "/api/v1/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
+      "canonical": false,
+      "domain": "document-reading",
+      "owner": "app.document_reading",
       "transport": "json"
     },
     {

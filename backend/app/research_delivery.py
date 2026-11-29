@@ -124,11 +124,21 @@ def latex_project(pid,body,prepared=None):
               '\\IfFileExists{booktabs.sty}{\\usepackage{booktabs}}{\\newcommand{\\toprule}{\\hline}\\newcommand{\\bottomrule}{\\hline}\\newcommand{\\midrule}{\\hline}}',
               '\\IfFileExists{ulem.sty}{\\usepackage[normalem]{ulem}}{\\newcommand{\\sout}[1]{\\textit{[deleted: #1]}}}',
               '\\geometry{margin=25mm}','\\title{'+tex(project['title'])+'}','\\author{'+tex(brief.get('author',''))+'}','\\date{}','\\begin{document}','\\maketitle']
+    from .paper_format import resolve as formatting_plan
+    from .rule_latex import preamble_for_plan
+    formatting=formatting_plan(pid,package=frozen['package'],settings=frozen['settings'].get('format:'+pid) or {},project=project)
+    preamble=[line for line in preamble if not line.startswith('\\geometry{')]
+    point=preamble.index('\\begin{document}')
+    preamble[point:point]=preamble_for_plan(formatting,language)
     source='\n'.join(preamble+sections+(['\\begin{thebibliography}{99}',*bibliography,'\\end{thebibliography}'] if bibliography else [])+['\\end{document}',''])
     identity=db.uid();folder=DATA/'exports'/identity;folder.mkdir(parents=True,exist_ok=True)
     guide='# LaTeX 工程\n\n'+('中文模板：使用 XeLaTeX 和已安装的 CTeX 字体。\n\n```\nxelatex -interaction=nonstopmode main.tex\nxelatex -interaction=nonstopmode main.tex\n```' if language=='zh' else '英文模板：使用 pdfLaTeX 或 XeLaTeX。\n\n```\npdflatex -interaction=nonstopmode main.tex\npdflatex -interaction=nonstopmode main.tex\n```')+'\n\n参考文献已嵌入 main.tex；references.bib 供后续改用 BibTeX 使用。目录中的图片使用相对路径。请检查 warnings.json 和原件；生成工程不代表已编译或人工验收。\n'
     files={'main.tex':source.encode(),'references.bib':'\n\n'.join(bib).encode(),'document.md':'\n'.join(markdown).encode(),'HOW_TO_COMPILE.md':guide.encode(),'warnings.json':db.dumps(warnings).encode(),**image_files}
     files['research-trace.json']=db.dumps(frozen.get('research_trace',{})).encode()
+    from .rule_compliance import output_capabilities
+    capabilities=output_capabilities('latex',formatting,frozen['package'])
+    files['rule-capabilities.json']=db.dumps(capabilities).encode()
+    if prepared['mode']=='strict' and any(c['status']=='unsupported' for c in capabilities['components']):raise HTTPException(409,{'code':'RULE_OUTPUT_UNSUPPORTED','message':'LaTeX模板尚不能执行全部强制版式，请使用DOCX或先补齐对应模板','report':capabilities})
     files['academic-standards.json']=db.dumps(prepared['checks']['bibliography']).encode()
     files['knowledge-trace.json']=db.dumps(frozen.get('graph_wiki',{})).encode()
     manifest={'export_format':'latex','snapshot_id':prepared['snapshot_id'],'mode':prepared['mode'],'checks':prepared['checks'],'project_id':pid,'language':language,'sections':manifest_sections,'created_at':db.now(),'warnings':warnings,'compiled':False,'files':{name:hashlib.sha256(raw).hexdigest() for name,raw in files.items()}}

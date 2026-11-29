@@ -4,6 +4,7 @@ import logging
 
 from starlette.responses import JSONResponse
 from .contracts import failure, request_id, success
+from ...http_io import run as run_io
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +54,7 @@ class ApiContractMiddleware:
                 return
             raw = b"".join(chunks)
             try:
-                data = json.loads(raw)
-                payload = failure(data, started["status"], rid, self.registry.service) if started["status"] >= 400 else success(data, rid, self.registry.service, self.registry)
-                raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                raw = await run_io(_encode_contract, raw, started["status"], rid, self.registry, lane='serialization')
                 headers = [(k, v) for k, v in started["headers"] if k.lower() not in (b"content-type", b"content-length", b"etag", b"content-md5")]
                 headers += [(b"content-type", b"application/json; charset=utf-8"), (b"content-length", str(len(raw)).encode())]
                 started["headers"] = headers
@@ -75,3 +74,10 @@ class ApiContractMiddleware:
             response = JSONResponse(failure({"detail": "本机服务处理失败，请凭请求编号查看日志", "outcome_unknown": scope.get("method") not in ("GET", "HEAD", "OPTIONS")}, 500, rid, self.registry.service), status_code=500,
                                     headers={"X-Request-Id": rid, "X-API-Version": "v2"})
             await response(original_scope, receive, send)
+
+
+def _encode_contract(raw,status,rid,registry):
+    data=json.loads(raw)
+    payload=(failure(data,status,rid,registry.service) if status>=400
+             else success(data,rid,registry.service,registry))
+    return json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode('utf-8')

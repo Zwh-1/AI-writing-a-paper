@@ -20,13 +20,8 @@ def original_page(path, sha, extension, number, modified_ns, size):
         page = next(p for p in pptx_pages(data) if p['number'] == number)
         return page['text'] + ('\n[备注]\n' + page['notes'] if page.get('notes') else '')
     if extension == '.pdf':
-        import pypdfium2 as pdfium
-        pdf=pdfium.PdfDocument(data)
-        try:
-            page=pdf[number-1];text=page.get_textpage()
-            try:return text.get_text_bounded()
-            finally:text.close();page.close()
-        finally:pdf.close()
+        from services.pdfium_runtime import page_text
+        return page_text(data,number-1)
     raise ValueError('不支持的原件复核类型')
 
 

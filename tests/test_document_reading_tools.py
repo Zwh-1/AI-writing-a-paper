@@ -74,7 +74,10 @@ def test_budget_packing_handles_document_and_unit_origins_without_clipping():
     manifest={'stage':'investigate','source_evidence':{'reading-evidence':{'reading_id':'reading','file_id':'file','title':'研究文献'}},'evidence_versions':{'reading-evidence':'version'}}
     cfg={'context_limit':32000,'max_output_tokens':2048}
     fit(payload,manifest,'研究上下文',cfg)
-    assert payload['evidence']==[] and payload['references']==[]
+    assert payload['evidence']==[]
+    assert [row['id'] for row in payload['references']]==['ref']
+    assert payload['references'][0]['in_context_evidence'] is False
+    assert manifest['provided_evidence_ids']==[]
     assert payload['available_sources'][0]['reading_id']=='reading'
     assert manifest['source_selection']['no_original_text_clipped']
     assert estimate(payload,manifest,'研究上下文',cfg)+2048<=32000

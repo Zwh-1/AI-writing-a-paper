@@ -14,7 +14,9 @@ def setup(client):
     context={'project':{'title':'相同项目'},'thesis_core':{'question':'具体机制'}}
     grounding={'snapshot_id':'snapshot','questions':[{'id':'mechanism','question':'机制如何实现？'}]}
     originals=[{'id':'e','payload':{'text':'源码只说明静态分支。','version':1}}]
-    understanding={'observations':[{'question_id':'mechanism','status':'partial',
+    # This fixture answers its static mechanism question completely. Lack of
+    # runtime acceptance is a limitation, not an unanswered source question.
+    understanding={'observations':[{'question_id':'mechanism','status':'observed',
         'summary':'仅静态实现','evidence_ids':['e'],'limitations':['未验证运行效果']}],
         'workflows':[{'name':'流程','steps':[{'description':'静态分支','evidence_ids':['e']}]}],
         'run_ids':['old-run'],'identity_gaps':['尚缺运行记录']}

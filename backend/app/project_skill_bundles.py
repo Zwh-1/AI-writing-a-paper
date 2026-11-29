@@ -56,7 +56,8 @@ def _records(resources,prefix,items,record_paths=None):
         pages.append(path)
     for index,item in enumerate(items):
         raw=json.dumps(item,ensure_ascii=False,indent=2)
-        if len(raw.encode())>RESOURCE_LIMIT-500:
+        envelope=json.dumps({'kind':'derived_navigation','evidence':False,'items':[item]},ensure_ascii=False,indent=2)
+        if len(envelope.encode())>RESOURCE_LIMIT:
             parts=[]
             for n,part in enumerate(_text_parts(raw,RESOURCE_LIMIT-500),1):
                 path=f'references/{prefix}-record-{index+1:03d}-part-{n:03d}.txt'
@@ -104,6 +105,13 @@ def _rule_data(pid):
                 current['source_id']!=saved.get('source_id') or current.get('page_review_state')=='not_applicable'):continue
         original=_original(current['file_id'],pid) if current.get('source_id') else None
         if current.get('source_id') and not original:continue
+        bindings=(saved.get('semantics') or {}).get('context_bindings',[])
+        required=[]
+        for binding in bindings:
+            dependency=_original(binding['file_id'],pid)
+            if dependency:required.append(dependency)
+        if len(required)!=len(bindings):continue
+        for dependency in required:sources[dependency['id']]=_manifest_file(dependency)
         if original:sources[original['id']]=_manifest_file(original)
         effective.append({**saved,'rule_id':saved['id'],'source_file':current.get('source_file'),'file_id':current.get('file_id'),'page':current.get('page_number')})
     for row in items:
@@ -146,19 +154,19 @@ def _literature_data(pid):
                     if error.status_code!=422:raise
                     unavailable_reason='当前模型配置无法验证导读版本，请回原件阅读；未发起重读。'
             data=db.loads(row['data'],{}) if row and current else {}
-            cards=research_cards.current(pid,original['id'],remote=True) if current else None
+            cards=research_cards.current(pid,original['id'],remote=True)
             excluded={r['page_number'] for r in db.rows("SELECT page_number FROM pages WHERE file_id=? AND review_state='not_applicable'",(original['id'],))}
             if cards:cards['items']=[c for c in cards['items'] if c['page'] not in excluded]
             # The stored summary can mention excluded pages. Expose only its
             # current navigation when no original page has been withdrawn.
             if excluded:
-                data={};cards=None;current=False
+                data={};current=False
                 unavailable_reason='原件有停用页，整篇导读未作为当前导航输出。'
             items.append({'id':original['id'],'reference_id':book.get('id'),'catalog_number':meta.get('catalog_number'),
                 'title':meta.get('title') or original['name'],'category':meta.get('category','未分类'),
                 'file_name':original['name'],'metadata':meta,'verification':book.get('verification','unverified'),
                 'summary_current':current,'summary_note':unavailable_reason or (None if current else '导读缺失或版本过期，请回原件阅读。'),
-                'source_hash':row['input_hash'] if row and current else None,
+                'source_hash':cards.get('source_hash') if cards else row['input_hash'] if row and current else None,'native_cards_current':bool(cards),
                 'overview':data.get('overview'),'key_points':data.get('key_points',[]),'topics':data.get('topics',[]),
                 'quote_checks':data.get('quote_checks',{}),'reading_gaps':data.get('reading_gaps',[]),
                 'cards':cards.get('items',[]) if cards else [],'card_gaps':cards.get('gaps',[]) if cards else [],
@@ -184,8 +192,13 @@ def _bundle(pid,identity,resources,details,rule_summary=None):
     manifest={'schema':VERSION,'project_id':pid,'project_title':project['title'],'skill_id':identity,**details}
     source_resources=_records(resources,'sources',manifest['sources'])
     manifest['source_version']=digest([manifest,resources])
-    resources['references/manifest.json']=json.dumps({k:v for k,v in manifest.items() if k!='sources'}|
-        {'source_resources':source_resources},ensure_ascii=False,indent=2)
+    public_manifest={k:v for k,v in manifest.items() if k!='sources'}|{'source_resources':source_resources}
+    manifest_text=json.dumps(public_manifest,ensure_ascii=False,indent=2)
+    if len(manifest_text.encode())>RESOURCE_LIMIT:
+        manifest_pages=_records(resources,'manifest',[public_manifest])
+        manifest_text=json.dumps({'schema':VERSION,'project_id':pid,'skill_id':identity,'source_version':manifest['source_version'],
+            'manifest_resources':manifest_pages,'read_scope':'通过manifest_resources按顺序读取完整清单；来源权限检查仍使用宿主冻结清单'},ensure_ascii=False,indent=2)
+    resources['references/manifest.json']=manifest_text
     meta['description']+=' 仅用于项目“'+project['title']+'”（'+pid+'）。'
     return {'id':identity,'frontmatter':meta,'body':body,'resources':resources,'manifest':manifest}
 
@@ -228,13 +241,17 @@ def build(pid):
     summary=None
     from . import rule_skill_summaries
     current_summary=rule_skill_summaries.status(pid)['summary']
-    rule_details={**rule_details,'ai_summary_status':'current' if current_summary else 'missing_or_stale',
+    ai_summary=bool(current_summary)
+    if not current_summary:
+        from .rule_guidance import deterministic_summary
+        current_summary=deterministic_summary(effective,rule_details)
+    rule_details={**rule_details,'ai_summary_status':'current' if ai_summary else 'literal_fallback','guidance_available':bool(current_summary),'guidance_kind':'ai_source_checked' if ai_summary else 'literal_original',
         'ai_summary_model':current_summary.get('model') if current_summary else None,
         'ai_summary_created_at':current_summary.get('created_at') if current_summary else None,
         'ai_summary_rule_count':current_summary.get('rule_count',0) if current_summary else 0}
     if current_summary:
         summary=current_summary
-        guide_index=['# 章节写作指南','',f"基于已发布规则包 v{rule_details['package_version']} 的AI归纳；生成模型：{summary['model']}。", '',
+        guide_index=['# 章节写作指南','',f"基于已发布规则包 v{rule_details['package_version']} 的来源导读；生成方式：{summary['model']}。", '',
             '按章节读取。每条指南都关联原始规则编号；判断性质、适用范围及条件时，以对应原始条款为准。', '', '| 章节 | 指南资源 |', '| --- | --- |']
         grouped=defaultdict(list)
         rule_by_id={r['id']:r for r in effective}
@@ -244,6 +261,7 @@ def build(pid):
                     grouped[chunk['scope']].append({'kind':kind,'text':item['text'],
                         'rule_ids':item['rule_ids'],
                         'modalities':{identity:rule_by_id[identity]['modality'] for identity in item['rule_ids']},
+                        'applications':{identity:{key:rule_by_id[identity].get(key) for key in ('scope','operations','conditions','semantics')} for identity in item['rule_ids']},
                         'rule_resources':{identity:rule_resources[identity] for identity in item['rule_ids'] if identity in rule_resources},
                         'scope':chunk['scope']})
         guide_resources=[]
@@ -254,10 +272,10 @@ def build(pid):
                 guide_index.append(f"| {scope} | [{path}]({PurePosixPath(path).name}) |")
         rule_details['guide_resources']=guide_resources
         _index(resources,'references/writing-guide/index.md',guide_index)
-        lines[3:3]=['','[AI章节写作指南](writing-guide/index.md)；每条指南链接对应的原始规则。']
+        lines[3:3]=['','[章节写作指南](writing-guide/index.md)；每条指南链接对应的原始规则。']
     else:
         rule_details['guide_resources']=[]
-    lines+=['','章节范围：abstract中文摘要；abstract_en英文摘要；introduction绪论；literature_review综述；methodology相关技术与方法；system_design需求与设计；implementation实现；testing测试；conclusion结论；reference书目；global通用。',
+    lines+=['','章节范围：abstract中文摘要；abstract_en英文摘要；introduction绪论；literature_review综述；methodology相关技术与方法；requirements需求分析；system_design系统设计；implementation实现；testing测试；conclusion结论；reference书目；global通用。',
         '',f"当前可见状态计数：{json.dumps(rule_details['visible_state_counts'],ensure_ascii=False)}。完整待核内容通过规则工作区与原件阅读工具查看。",'',
         '同源或同级建议冲突时保留原来源：独立综述/整篇论文、开题/检索练习、约数字数/严格门槛、设计实现分章/合章、字体正文/摘要、链上记录/链下真实性须分别判断。']
     _index(resources,'references/index.md',lines)
@@ -296,9 +314,27 @@ def catalogue(pid):
     if not enabled(pid):return []
     entries=[]
     for bundle in build(pid):
+        source_by_rule={}
+        for resource_text in bundle['resources'].values():
+            for item in db.loads(resource_text,{}).get('items',[]) if resource_text.lstrip().startswith('{') else []:
+                if isinstance(item,dict) and (item.get('id') or item.get('rule_id')) and 'file_id' in item:source_by_rule[item.get('id') or item.get('rule_id')]=item['file_id']
         body=bundle['body'].encode();meta=bundle['frontmatter']['metadata'];resources=[]
         for path,text in sorted(bundle['resources'].items()):
-            raw=text.encode();resources.append({'path':path,'hash':hashlib.sha256(raw).hexdigest(),'blob':security.put_blob(raw)})
+            raw=text.encode();file_ids=[source['id'] for source in bundle['manifest'].get('sources',[]) if source['id'] in text]
+            if '/writing-guide/' in path:
+                data=db.loads(text,{})
+                file_ids=list(dict.fromkeys([*file_ids,*[source_by_rule[rid] for item in data.get('items',[]) for rid in item.get('rule_ids',[]) if source_by_rule.get(rid)]]))
+                if any(rid not in source_by_rule for item in data.get('items',[]) for rid in item.get('rule_ids',[])):file_ids=[s['id'] for s in bundle['manifest'].get('sources',[])]
+            if (PurePosixPath(path).name.startswith('index') and path.endswith('.md')) or path in ('references/index.md','references/manifest.json') or '/sources-' in path or '/manifest-' in path:file_ids=[s['id'] for s in bundle['manifest'].get('sources',[])]
+            if '-part-' in path:
+                prefix=path.split('-part-',1)[0]
+                joined=''.join(t for p,t in bundle['resources'].items() if p.startswith(prefix+'-part-'))
+                file_ids=[s['id'] for s in bundle['manifest'].get('sources',[]) if s['id'] in joined]
+            if '/papers/' in path:
+                prefix='/'.join(path.split('/')[:3])+'/'
+                context=''.join(t for p,t in bundle['resources'].items() if p.startswith(prefix) and '/overview-' in p)
+                file_ids=list(dict.fromkeys([*file_ids,*[s['id'] for s in bundle['manifest'].get('sources',[]) if s['id'] in context]]))
+            resources.append({'path':path,'hash':hashlib.sha256(raw).hexdigest(),'blob':security.put_blob(raw),'file_ids':file_ids})
         entry={'id':bundle['id'],'description':bundle['frontmatter']['description'],'instructions_hash':hashlib.sha256(body).hexdigest(),
             'instructions_blob':security.put_blob(body),'resources':resources,'allowed_tools':meta['tools'],'operations':meta['operations'],
             'standards':[],'contracts':meta['contracts'],'validators':{},'resource_operations':{},
@@ -318,11 +354,17 @@ def resource_index(entry,text):
 
 
 @db.read_session()
-def validate_access(entry):
+def validate_access(entry,resource=None):
     manifest=entry.get('project_bundle')
     if not manifest:return
     pid=manifest['project_id'];security.require_project(pid)
+    selected=None
+    if resource is None:selected=set()  # The instructions contain navigation, not original source text.
+    else:
+        item=next((r for r in entry.get('resources',[]) if r['path']==resource),None)
+        if item and 'file_ids' in item:selected=set(item['file_ids'])
     for saved in manifest['sources']:
+        if selected is not None and saved['id'] not in selected:continue
         original=_original(saved['id'],pid)
         if not original or _manifest_file(original)!=saved:
             raise HTTPException(409,'技能来源或外发权限已变化，请使用当前资料建立新任务或重新导出技能')
@@ -334,7 +376,7 @@ def export(pid,destination,require_rule_summary=False):
     destination_path=Path(destination)
     if destination_path.is_symlink():raise ValueError('技能导出目录不能是符号链接')
     bundles=build(pid);root=destination_path.resolve()
-    if require_rule_summary and bundles[0]['manifest'].get('ai_summary_status')!='current':
+    if require_rule_summary and not bundles[0]['manifest'].get('guidance_available'):
         raise ValueError('当前规则包没有可用的AI写作指南，请重新生成后导出')
     if root.exists():raise ValueError('技能导出目录已存在，请选择新目录保留旧版本')
     root.parent.mkdir(parents=True,exist_ok=True)

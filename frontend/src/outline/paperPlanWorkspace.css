@@ -1,0 +1,312 @@
+.paper-plan-workspace {
+  min-width: 0;
+  margin: 24px 0 32px;
+  padding: 24px;
+  border: 1px solid var(--border, #dce3e5);
+  border-radius: 16px;
+  background: var(--panel, var(--surface, #fff));
+  color: inherit;
+  scroll-margin-top: 24px;
+}
+.paper-plan-workspace .thesis-plan-heading {
+  flex-direction: row;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 20px;
+}
+.paper-plan-workspace .thesis-plan-heading h2 {
+  font-size: 24px;
+  margin: 6px 0 10px;
+}
+.paper-plan-workspace .thesis-plan-heading p,
+.paper-plan-workspace .thesis-plan-help {
+  color: var(--text-muted, #65747b);
+  line-height: 1.7;
+  font-size: 13px;
+}
+.paper-plan-workspace .thesis-plan-eyebrow {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--text-muted, #65747b);
+}
+.paper-plan-workspace .thesis-plan-state {
+  display: inline-block;
+  flex-shrink: 0;
+  padding: 5px 9px;
+  border-radius: 20px;
+  background: var(--surface-alt, #edf3f2);
+  font-size: 12px;
+}
+.paper-plan-workspace .thesis-plan-generate {
+  margin-top: 18px;
+  padding: 16px;
+  background: var(--surface-alt, #f5f8f7);
+  border-radius: 10px;
+}
+.paper-plan-workspace .thesis-plan-generate summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.paper-plan-workspace label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 12px 0;
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+}
+.paper-plan-workspace input,
+.paper-plan-workspace textarea,
+.paper-plan-workspace select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border: 1px solid var(--border, #dce3e5);
+  border-radius: 7px;
+  background: var(--input-bg, var(--panel, #fff));
+  color: inherit;
+  font: inherit;
+  line-height: 1.65;
+}
+.paper-plan-workspace textarea {
+  resize: vertical;
+}
+.paper-plan-workspace select[multiple] {
+  min-height: 110px;
+}
+.paper-plan-workspace .thesis-plan-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.paper-plan-workspace .thesis-plan-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+.paper-plan-workspace .thesis-plan-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px;
+  border: 1px solid var(--border, #dce3e5);
+  border-radius: 10px;
+}
+.paper-plan-workspace .thesis-plan-metrics strong {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+.paper-plan-workspace .thesis-plan-metrics span {
+  font-size: 12px;
+  color: var(--text-muted, #65747b);
+}
+.paper-plan-workspace .thesis-plan-actions {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.paper-plan-workspace .thesis-plan-actions label {
+  max-width: 300px;
+}
+.paper-plan-workspace .thesis-plan-tabs {
+  flex-direction: row;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border, #dce3e5);
+  margin-top: 16px;
+}
+.paper-plan-workspace .thesis-plan-tabs button {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 14px 12px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.paper-plan-workspace .thesis-plan-tabs button.active {
+  border-bottom-color: var(--accent, #27665d);
+  font-weight: 600;
+  color: var(--accent, #27665d);
+}
+.paper-plan-workspace .thesis-plan-layout {
+  display: grid;
+  grid-template-columns: minmax(170px, 24%) minmax(0, 1fr);
+  gap: 24px;
+}
+.paper-plan-workspace .thesis-plan-tree {
+  padding-top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-self: start;
+  min-width: 0;
+}
+.paper-plan-workspace .thesis-plan-tree button {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  padding: 11px 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.paper-plan-workspace .thesis-plan-tree button.selected {
+  background: var(--surface-alt, #edf3f2);
+  color: var(--accent, #27665d);
+}
+.paper-plan-workspace .thesis-plan-tree small {
+  font-size: 11px;
+  color: var(--text-muted, #65747b);
+}
+.paper-plan-workspace .thesis-plan-content {
+  padding: 18px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.paper-plan-workspace .thesis-plan-content h3 {
+  font-size: 16px;
+  margin: 6px 0 12px;
+}
+.paper-plan-workspace .thesis-plan-task {
+  border: 1px solid var(--border, #dce3e5);
+  border-radius: 10px;
+  padding: 16px;
+  margin: 14px 0;
+  min-width: 0;
+}
+.paper-plan-workspace .thesis-plan-task p {
+  font-size: 13px;
+  line-height: 1.8;
+}
+.paper-plan-workspace .thesis-plan-task-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  align-items: center;
+}
+.paper-plan-workspace .thesis-plan-task-heading strong {
+  font-size: 14px;
+}
+.paper-plan-workspace .thesis-plan-task-links {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-muted, #65747b);
+  line-height: 1.7;
+}
+.paper-plan-workspace .thesis-plan-alert,
+.paper-plan-workspace .thesis-plan-notice {
+  padding: 12px 14px;
+  border-radius: 8px;
+  line-height: 1.7;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.paper-plan-workspace .thesis-plan-alert {
+  background: var(--warning-bg, #fff3e8);
+  color: var(--warning-text, #8b4c1b);
+}
+.paper-plan-workspace .thesis-plan-notice {
+  background: var(--surface-alt, #edf3f2);
+}
+.paper-plan-workspace .thesis-plan-job {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-bottom: 1px solid var(--border, #dce3e5);
+  padding: 11px 0;
+  font-size: 12px;
+}
+.paper-plan-workspace .thesis-plan-job p {
+  width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.paper-plan-workspace .thesis-plan-json {
+  font-family: ui-monospace, monospace !important;
+  font-size: 12px !important;
+}
+.paper-plan-workspace .btn {
+  white-space: normal;
+}
+.paper-plan-workspace .thesis-plan-content ul {
+  padding-inline-start: 22px;
+  line-height: 1.8;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .paper-plan-workspace {
+    padding: 15px;
+  }
+  .paper-plan-workspace .thesis-plan-layout {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .paper-plan-workspace .thesis-plan-tree {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .paper-plan-workspace .thesis-plan-tree button {
+    min-width: 170px;
+  }
+  .paper-plan-workspace .thesis-plan-heading {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .paper-plan-workspace .thesis-plan-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .paper-plan-workspace .thesis-plan-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .paper-plan-workspace .thesis-plan-actions {
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .paper-plan-workspace .thesis-plan-actions label {
+    max-width: none;
+    width: 100%;
+  }
+  .paper-plan-workspace .thesis-plan-actions .btn {
+    flex: 1 1 140px;
+  }
+  .paper-plan-workspace .thesis-plan-tabs button {
+    padding: 12px 9px;
+  }
+  .paper-plan-workspace .thesis-plan-task {
+    padding: 12px;
+  }
+}
+
+.paper-plan-workspace .thesis-plan-editor-guard {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.paper-plan-workspace .thesis-plan-tabs button {
+  width: auto;
+  max-width: none;
+  flex: 0 0 auto;
+}
+.paper-plan-workspace .thesis-plan-tabs button { font-size: 13px !important; line-height: 1.6; min-height: 42px; }
+.paper-plan-workspace .thesis-plan-tree button span { display: block !important; font-size: 13px !important; visibility: visible; }

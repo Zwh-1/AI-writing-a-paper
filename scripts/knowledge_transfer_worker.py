@@ -159,6 +159,10 @@ def main():
                         row['state']='needs_review';row['cancel_requested']=1
                     if table=='tasks' and row['status'] in ('queued','running'):row['status']='incomplete';row['error']='从完整知识包恢复，未自动重复执行'
                     if table=='knowledge_maintenance_items' and row['status']=='running':row['status']='queued'
+                    if table=='memory_derivations' and row['state']=='running':row.update(state='queued',lease_epoch=row['lease_epoch']+1,lease_until=None)
+                    if mode=='fork' and table=='context_artifacts':row['state']='stale'
+                    if mode=='fork' and table=='memory_events':
+                        row['idempotency_key']='forked:'+old_pid+':'+row['idempotency_key'];row['actor']='imported'
                     if table=='knowledge_artifacts':
                         info=manifest.get('artifacts',{}).get(original['id'],{});resource=config.DATA/'knowledge'/'imported'/row['id']
                         if info.get('available'):

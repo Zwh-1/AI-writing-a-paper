@@ -10,6 +10,22 @@ def coverage(pid):
         rows.append({'section_id':s['id'],'title':s['title'],'revision_id':s['current_revision_id'],'stale':bool(s['stale']),'analysis_id':analysis['id'] if analysis else None,'analysis_state':analysis['state'] if analysis else 'not_analyzed','coverage':sentences.get(pid,analysis['id'])['coverage'] if analysis else None,'review_runs':len(runs)})
     return {'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],'target_snapshot_id':head['target_snapshot_id'],'sections':rows,'scope_complete':bool(rows and all(x['analysis_id'] and not x['stale'] for x in rows)),'guarantee':'coverage_is_not_a_truth_probability'}
 
+def candidate_coverage(pid,candidates):
+    """Describe current candidates without loading historical sentence analyses."""
+    head=state(pid);by_id={row['section_id']:row for row in candidates};rows=[]
+    for section in db.rows("SELECT id,title FROM sections WHERE project_id=? AND state!='archived' ORDER BY position",(pid,)):
+        candidate=by_id.get(section['id'])
+        rows.append({'section_id':section['id'],'title':section['title'],
+            'revision_id':'candidate:'+digest(candidate['document'])[:24] if candidate else None,
+            'stale':False,'analysis_id':None,'analysis_state':'unadopted_candidate',
+            'coverage':None,'review_runs':0})
+    return {'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],
+        'target_snapshot_id':head['target_snapshot_id'],'sections':rows,
+        'scope_complete':bool(rows and all(row['revision_id'] for row in rows)),
+        'scope_source':'current_candidates','historical_analyses_read':False,
+        'guarantee':'coverage_is_not_a_truth_probability'}
+
+
 def review(task,body):
     from .paper_pipeline import review as bounded_review
     return bounded_review(task,body)

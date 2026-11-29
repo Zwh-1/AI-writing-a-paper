@@ -8,6 +8,10 @@ from .contracts import ResearchStop
 MAGIC=b'DAZ1'
 
 def decode_image(data,maximum):
+    if data.startswith(b'{'):
+        from .checkpoint_storage import load
+        import hashlib
+        return load(hashlib.sha256(data).hexdigest(),maximum)
     if data.startswith(MAGIC):
         stream=zlib.decompressobj()
         try:raw=stream.decompress(data[len(MAGIC):],maximum+1)
@@ -35,15 +39,30 @@ def validate_image(data,maximum):
 def commit(task,run,payload,policy):
     started=time.perf_counter();transport=base64.b64decode(payload['image'],validate=True)
     data=decode_image(transport,policy['checkpoint_snapshot_bytes']);validate_image(data,policy['checkpoint_snapshot_bytes'])
-    stored=transport if transport.startswith(MAGIC) else MAGIC+zlib.compress(data,3)
+    from . import checkpoint_storage
+    chunked=policy.get('version')=='research.policy.v3'
+    if chunked:
+        allowed={run.get(key) for key in ('source_manifest_blob','question_manifest_blob','policy_blob','result_blob') if run.get(key)}
+        for table,column in (('deepagent_operations','result_blob'),('deepagent_artifacts','content_blob')):
+            allowed.update(row[column] for row in db.rows('SELECT '+column+' FROM '+table+' WHERE run_id=?',(run['id'],)) if row[column])
+        source_manifest=payload.get('_host_manifest') or {}
+        for identity in source_manifest.get('evidence_versions',{}):
+            row=db.one('SELECT payload_hash FROM evidence_items WHERE id=? AND project_id=?',(identity,task['project_id']))
+            if row:allowed.add(row['payload_hash'])
+        ref,chunk_manifest=checkpoint_storage.save(data,allowed)
+        stored=security.read_blob(ref)
+    else:stored=transport if transport.startswith(MAGIC) else MAGIC+zlib.compress(data,3)
     metrics=db.loads(db.one('SELECT metrics_json FROM deepagent_runs WHERE id=?',(run['id'],))['metrics_json'],{})
     metrics.update(checkpoint_raw_bytes=len(data),checkpoint_transport_bytes=len(transport),checkpoint_stored_bytes=len(stored),checkpoint_validation_seconds=time.perf_counter()-started,
-        checkpoint_snapshot_seconds=payload.get('snapshot_seconds'),checkpoint_encoding='sqlite.zlib.v1')
+        checkpoint_snapshot_seconds=payload.get('snapshot_seconds'),checkpoint_encoding='sqlite.chunks.v1' if chunked else 'sqlite.zlib.v1',
+        checkpoint_capacity_fraction=round(len(data)/policy['checkpoint_snapshot_bytes'],4),
+        checkpoint_capacity_warning=len(data)>policy['checkpoint_snapshot_bytes']*.75)
     with db.transaction():
         current=journal.fence(task,run)
         if payload['previous_sequence']!=current['checkpoint_sequence']:raise ResearchStop('stale','检查点顺序冲突')
         if db.one("SELECT id FROM deepagent_operations WHERE run_id=? AND state IN ('sending','running','outcome_unknown','awaiting_input')",(run['id'],)):raise ResearchStop('outcome_unknown','外部操作尚未完成，不能提交检查点')
-        ref=security.put_blob(stored);sequence=current['checkpoint_sequence']+1;segment=current['resume_segment']+1
+        if not chunked:ref=security.put_blob(stored)
+        sequence=current['checkpoint_sequence']+1;segment=current['resume_segment']+1
         manifest=journal.blob(payload['_host_manifest']) if '_host_manifest' in payload else current['source_manifest_blob']
         db.execute('UPDATE deepagent_runs SET checkpoint_blob=?,checkpoint_id=?,checkpoint_sequence=?,resume_segment=?,source_manifest_blob=?,metrics_json=?,updated_at=? WHERE id=?',
             (ref,payload['checkpoint_id'],sequence,segment,manifest,db.dumps(metrics),db.now(),run['id']))

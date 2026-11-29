@@ -356,6 +356,17 @@ def configure_parse(pid:str,body:dict):return parsing.settings(pid,body)
 @router.get(BASE+'/parsing/health')
 def parsing_health(pid:str):return parsing.health(pid)
 
+@router.post(BASE+'/parsing-batch')
+def advanced_parse_batch(pid:str,body:dict):
+    if set(body)-{'file_ids','provider','only_missing'}:raise HTTPException(422,'未知的批量解析参数')
+    identities=body.get('file_ids')
+    if not isinstance(identities,list) or not 1<=len(identities)<=100 or any(not isinstance(identity,str) for identity in identities):raise HTTPException(422,'请选择1至100份原件')
+    if body.get('provider') is not None and body['provider'] not in parsing.PROVIDERS:raise HTTPException(422,'解析来源无效')
+    if 'only_missing' in body and type(body['only_missing']) is not bool:raise HTTPException(422,'增强选项须为布尔值')
+    for identity in identities:parsing.validate_original(store.require_file(pid,identity))
+    return tasks.enqueue(pid,'studio',{**body,'action':'parse','file_ids':list(dict.fromkeys(identities))})
+
+
 @router.post(BASE+'/parsing/{fid}')
 def advanced_parse(pid:str,fid:str,body:dict):
     parsing.validate_original(store.require_file(pid,fid));return tasks.enqueue(pid,'studio',{**body,'action':'parse','file_id':fid})

@@ -38,6 +38,31 @@ def test_chapter_context_includes_complete_earlier_previous_and_later_chapters(c
     assert set(manifest['related_revisions'])==set(rows)
 
 
+def test_independent_regeneration_excludes_all_saved_chapter_text(client):
+    pid=project(client)
+    earlier=chapter(client,pid,'第一章','旧稿正文必须保留在历史里，但不能进入新任务。')
+    current=chapter(client,pid,'第二章','当前旧正文也不应作为本章起草材料。')
+    payload,manifest,files=collect(pid,current,independent_regeneration=True)
+    serialized=db.dumps(payload)
+    assert not payload['related_sections'] and payload['current_section_context'] is None
+    assert '旧稿正文必须保留' not in serialized and '当前旧正文' not in serialized
+    assert payload['paper_context']['prior_drafts_excluded'] is True
+    assert payload['paper_context']['excluded_saved_sections']==2
+    assert not manifest['related_revisions'] and manifest['prior_drafts_excluded'] is True
+    assert files==set()
+
+
+
+def test_independent_owner_excludes_history_without_a_chapter_flag(client):
+    pid=project(client)
+    sid=chapter(client,pid,'当前章','OWNER_ISOLATED_OLD_DRAFT')
+    task={'kind':'write_paper','payload':db.dumps({'independent_regeneration':True})}
+    payload,manifest,files=collect(pid,sid,task=task,mode='full_manuscript')
+    assert 'OWNER_ISOLATED_OLD_DRAFT' not in db.dumps(payload)
+    assert payload['paper_context']['prior_drafts_excluded'] is True
+    assert manifest['related_revisions']=={} and files==set()
+
+
 def test_selected_rewrite_receives_read_only_surroundings_and_preserves_them(client,monkeypatch):
     pid=project(client);manual_package(client,pid)
     previous=chapter(client,pid,'需求','统一术语为任务证据。')

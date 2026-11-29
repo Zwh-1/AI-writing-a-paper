@@ -9,7 +9,7 @@ from copy import deepcopy
 from . import db
 from .writing_agent.common import digest
 
-VERSION='project_grounding.v1'
+VERSION='project_grounding.v2'
 CATEGORIES={
     'overview':r'(?:^|/)readme(?:\.[a-z-]+)?\.md$|(?:需求|项目说明|系统说明)',
     'configuration':r'(?:^|/)(?:package\.json|pyproject\.toml|cargo\.toml|hardhat\.config\.[jt]s)$',
@@ -40,7 +40,7 @@ ORDER={
     'conclusion':('overview',),
     'abstract':('overview',),
 }
-DEPENDENCY=re.compile(r'(?:^|/)(?:node_modules|vendor|third_party|third-party|external|dist|build|coverage|logs|archive|\.git)(?:/|$)',re.I)
+DEPENDENCY=re.compile(r'(?:^|/)(?:node_modules|third_party|third-party|\.git)(?:/|$)|^(?:vendor|external|dist|build|coverage|logs)(?:/|$)',re.I)
 
 
 def categories(path):
@@ -79,7 +79,7 @@ def implementation_ranges(units, query, total_lines, head_end, prefer_implementa
     for unit in selected:
         start=max(1,unit['line_start']);end=min(total_lines,unit['line_end'])
         if end<start:continue
-        stop=min(end,start+329)
+        stop=end
         ranges.extend((line,min(stop,line+109)) for line in range(start,stop+1,110))
         if stop<end:gaps.append({'line_start':stop+1,'line_end':end,
             'symbol':unit.get('symbol'),'reason':'实现体尚有未读范围，需定向补读，不能据此声称完整实现已核实'})
@@ -89,14 +89,61 @@ def implementation_ranges(units, query, total_lines, head_end, prefer_implementa
     return list(dict.fromkeys(ranges)),gaps
 
 
+def compact_reading(row):
+    value={key:row[key] for key in ('path','categories','evidence_id','line_start','line_end','file_sha256') if key in row}
+    if row.get('complete_lines') is False:
+        value.update({key:row[key] for key in ('char_start','char_end') if key in row})
+        value['complete_lines']=False
+    return value
+
+
+@db.read_session()
+def _capability_view(pid,snapshot_id,query,section):
+    """Offer a capability shortlist for the chapter question, never code text.
+
+    Grounding already reads exact ranges for the questions it will ask, so the
+    catalogue here is navigation only: it tells the model which modules exist
+    and which one the current question is about, without adding bytes to the
+    evidence set or claiming anything is implemented. A missing index is not an
+    error; grounding then proceeds exactly as before.
+    """
+    if not isinstance(query,str) or not query.strip():
+        return {'status':'not_requested','capabilities':[]}
+    # Grounding is a hot path: if the index was never published, say so and move
+    # on rather than spending minutes deriving one inside a chapter request.
+    ready=db.one("SELECT status FROM capability_indexes WHERE snapshot_id=? AND status='ready'",(snapshot_id,))
+    if not ready:
+        return {'status':'not_built','capabilities':[],
+                'next_action':'需要时显式建立能力索引后，本章取材会附带能力清单'}
+    try:
+        from . import capability_match
+        matched=capability_match.match(pid,snapshot_id,query,limit=8,token_budget=1200)
+        return {'status':'available','index_version':matched.get('index_version'),
+                'requirements':query[:200],
+                'capabilities':[{'capability_id':row['capability_id'],'name':row['name'],
+                    'summary':row['summary'],'kind':row['kind'],'entry_path':row['entry_path'],
+                    'scenarios':row['scenarios'][:2],
+                    'core_symbols':[item['name'] for item in row['symbols'][:6]],
+                    'code_paths':[item['relative_path'] for item in row['code_paths'][:6]]}
+                    for row in matched['capabilities']],
+                'gaps':matched.get('gaps',[]),
+                'policy':'能力清单只用于定位模块；实现细节仍须依据project_evidence中的实际原文。'}
+    except Exception as error:
+        return {'status':'unavailable','capabilities':[],
+                'reason':type(error).__name__,
+                'policy':'能力索引不可用不阻止取材；按project_evidence中的实际原文继续。'}
+
+
 def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observations=24):
     from .writing_agent import repository,evidence
+    from .project_retrieval import config
+    policy=config(pid);max_bytes=min(max_bytes,policy['max_read_bytes']);max_observations=min(max_observations,policy['max_observations'])
     snapshot=repository.get_snapshot(pid,snapshot_id)
-    binding=db.one('SELECT root_path_local FROM repository_bindings WHERE id=? AND project_id=?',(snapshot['binding_id'],pid))
-    root_hint=(binding['root_path_local'] if binding else '').replace('\\','/').lower()
-    diagnostic_source='/.runtime/' in root_hint and 'frozen' in root_hint
+    from .project_source_identity import get as source_identity
+    source=source_identity(pid,snapshot['binding_id'],snapshot)
+    diagnostic_source=source['source_kind']=='frozen_copy'
     from . import project_map
-    map_rows=project_map.files(pid,snapshot_id,limit=5000)
+    map_rows=list(project_map.iter_files(pid,snapshot_id))
     map_by_path={row['relative_path']:row for row in map_rows}
     paths=list(map_by_path)
     own=[path for path in paths if not DEPENDENCY.search(path) and PurePosixPath(path).name not in
@@ -108,44 +155,40 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
     if overview:
         heading=map_by_path[overview]['summary']
         query+=' '+' '.join(re.findall(r'\b[A-Za-z][A-Za-z0-9_]{2,}\b',heading)[:24])
-        for term,aliases in {'学生':'student','凭证':'credential sbt token','档案':'profile record',
-                             '发行':'issuer issuance','核验':'verifier verification','审批':'approval review',
-                             '订单':'order','课程':'course','任务':'task','服务':'service'}.items():
-            if term in heading:query+=' '+aliases
+    from .section_evidence_policy import kind as chapter_kind
+    section={**section,'kind':chapter_kind(section)}
     order=ORDER.get(section.get('kind'),tuple(CATEGORIES))
-    selected=[];by_category={}
+    if section['kind']=='literature' and section.get('evidence_policy',{}).get('code_required'):
+        order=('overview','business','contracts','entry','permissions','data')
+    selected=[];by_category={};retrieval_rows={};selection_trace=[]
     for category in order:
         matches=project_map.matching_files(pid,snapshot_id,query,categories=[category],limit=160)
         ranked=[row['relative_path'] for row in matches if row['relative_path'] in map_by_path]
         if not ranked:
             ranked=[path for path in own if category in map_by_path[path]['category'].split(',')]
-        ranked=sorted(dict.fromkeys(ranked),key=lambda p:_rank(p,query))
-        if category=='overview':ranked.sort(key=lambda path:(path.lower()!='readme.md',_rank(path,'')[0],len(PurePosixPath(path).parts),len(path),path))
-        if category=='configuration':ranked.sort(key=lambda path:('/' in path,_rank(path,query)))
-        if category=='business':ranked.sort(key=lambda path:(_rank(path,query)[0],
-            not bool(re.search(r'(?:service|workflow|usecase)\.[a-z]+$',path,re.I)),_rank(path,query)))
-        if category=='contracts':ranked.sort(key=lambda path:('/core/' not in path.lower(),_rank(path,query)))
+        for row in matches:retrieval_rows[row['relative_path']]=row
+        # Relevance order is owned by the shared retriever. Path heuristics are
+        # used only for an explicitly disclosed no-hit category fallback.
+        ranked=list(dict.fromkeys(ranked)) if matches else sorted(dict.fromkeys(ranked),key=lambda p:_rank(p,query))
         by_category[category]=ranked
-    # Two passes avoid letting one subsystem consume the whole read budget.
-    for position in range(2):
-        for category in order:
-            available=by_category[category]
-            if position==0:
-                candidate=available[0] if available else None
-            else:
-                first=available[0] if available else None
-                def component(path):
-                    parts=PurePosixPath(path).parts
-                    if category=='business':
-                        for marker in ('domain','domains','modules','services'):
-                            if marker in parts and parts.index(marker)+1<len(parts)-1:return '/'.join(parts[:parts.index(marker)+2])
-                        return '/'.join(parts[:-1])
-                    return parts[0] if '/' in path else ''
-                diverse=category in {'entry','overview','configuration','business','tests'}
-                candidate=next((path for path in available[1:] if component(path)!=component(first)
-                                and (_rank(path,query)[0]==_rank(first,query)[0] or category in {'overview','tests'})),None) if first and diverse else None
-                if candidate is None:candidate=available[1] if len(available)>1 else None
-            if candidate and candidate not in selected:selected.append(candidate)
+    for category in order:
+        candidate=next(iter(by_category[category]),None)
+        if candidate and candidate not in selected:
+            selected.append(candidate)
+            selection_trace.append({'path':candidate,'reason':'question_role_coverage','question_id':category,
+                                    'matched':candidate in retrieval_rows})
+    if section['kind'] in {'requirements','system_design','implementation','results'}:
+        for row in project_map.matching_files(pid,snapshot_id,query,limit=100):
+            if row['relative_path'] in own:retrieval_rows[row['relative_path']]=row
+        additional=sorted(retrieval_rows,key=lambda path:(-retrieval_rows[path].get('retrieval_score',0),_rank(path,query)))
+    else:
+        additional=list(dict.fromkeys(path for category in order for path in by_category[category][1:]))
+    file_budget=max(len(selected),min(max_observations,max(6,max_bytes//3000)))
+    for candidate in additional:
+        if len(selected)>=file_budget:break
+        if candidate not in selected:
+            selected.append(candidate);selection_trace.append({'path':candidate,'reason':'relevance_within_read_budget',
+                'channel_ranks':retrieval_rows.get(candidate,{}).get('channel_ranks',{})})
     if not selected:selected=sorted(own,key=lambda p:_rank(p,query))[:6]
     # Follow actual resolved import paths for selected application entries.
     follow=[path for path in selected if categories(path)!=['tests']]
@@ -186,41 +229,54 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
         units=db.rows("SELECT kind,line_start,line_end,symbol FROM code_units WHERE snapshot_id=? AND relative_path=? AND kind IN ('function','contract','class','variable') ORDER BY line_start LIMIT 400",(snapshot_id,path))
         ranges,unread=implementation_ranges(units,query,end,head_end,
             section.get('kind') in ('implementation','system_design') and not set(categories(path))&{'overview','configuration'})
+        matched=retrieval_rows.get(path,{}).get('matched_ranges',[])
+        # Direct matches take priority over arbitrary file heads or the first
+        # symbol, including matches far beyond the old 330-line ceiling.
+        requests=[*matched,*[{'line_start':a,'line_end':b} for a,b in ranges]]
         gaps.extend({'path':path,**gap} for gap in unread)
-        for start,stop in ranges:
-            if len(items)>=max_observations:break
-            key=(path,start,stop)
-            if key in seen:continue
-            seen.add(key)
-            raw=repository.read(pid,snapshot_id,path,start,stop,remote=True)
-            size=len(raw['text'].encode('utf-8'))
-            if size>6000:
-                gaps.append({'path':path,'line_start':start,'line_end':stop,'reason':'完整行范围超过单次阅读容量，需定向补读'});continue
-            if not raw['text'].strip():continue
-            if used+size>max_bytes:
-                gaps.append({'path':path,'reason':'项目取证预算未覆盖此范围，不能视作已读'});continue
-            locator={'path':path,'line_start':start,'line_end':stop}
-            item=existing_by_range.get(key)
-            if item is None:
-                prior=db.one("SELECT id FROM evidence_items WHERE project_id=? AND origin_type='code' AND origin_id=? AND locator_json=? AND validity='current'",(pid,snapshot_id,db.dumps(locator)))
-                item=evidence.get(pid,prior['id'],remote=True) if prior else evidence.create(pid,{
-                    'kind':'test_definition' if 'tests' in categories(path) else 'code_observation',
-                    'origin_type':'code','origin_id':snapshot_id,'locator':locator,
-                    'conditions':['仅为当前冻结快照中的实际行范围；配置、设计、实现、测试定义均不等于已运行或已部署。']})
-            items.append(item);used+=size
-            readings.append({'path':path,'categories':categories(path),'evidence_id':item['id'],
-                             'line_start':start,'line_end':stop,'file_sha256':raw['file_sha256']})
+        for request in requests:
+            start,stop=request['line_start'],request['line_end']
+            if len(items)>=max_observations or used>=max_bytes:
+                gaps.append({'path':path,'line_start':start,'line_end':stop,'code':'READ_BUDGET_EXHAUSTED',
+                    'reason':'本轮容量未覆盖此范围，不能视作已读','next_action':'按此范围继续补读'});break
+            if request.get('char_start') is not None:
+                raws=[repository.read(pid,snapshot_id,path,start,stop,True,
+                    char_start=request['char_start'],char_end=request['char_end'])]
+            else:raws=repository.read_chunks(pid,snapshot_id,path,start,stop,True)
+            for raw in raws:
+                key=(path,raw['char_start'],raw['char_end'])
+                if key in seen or any(r['path']==path and r.get('char_start',-1)<=raw['char_start'] and
+                    r.get('char_end',-1)>=raw['char_end'] for r in readings):continue
+                seen.add(key);size=len(raw['text'].encode('utf-8'))
+                if not raw['text'].strip():continue
+                if used+size>max_bytes or len(items)>=max_observations:
+                    gaps.append({'path':path,'line_start':raw['line_start'],'line_end':raw['line_end'],
+                        'char_start':raw['char_start'],'char_end':raw['char_end'],'code':'READ_BUDGET_EXHAUSTED',
+                        'reason':'项目取证预算未覆盖此范围，不能视作已读'});continue
+                from .project_retrieval import observe
+                prior=existing_by_range.get((path,raw['line_start'],raw['line_end']))
+                item,receipt=observe(pid,snapshot_id,path,raw,existing=[prior] if prior else ())
+                if item['id'] not in {value['id'] for value in items}:items.append(item);used+=size
+                if item['id'] not in {value['evidence_id'] for value in readings}:
+                    readings.append({**receipt,'categories':categories(path)})
         if len(items)>=max_observations:break
     questions=[];required=list(chapter['required_evidence_ids']) if chapter else []
     for category in order:
         ids=[row['evidence_id'] for row in readings if category in row['categories']]
-        if ids:required.append(ids[0])
+        if ids and (section['kind']!='literature' or section.get('evidence_policy',{}).get('code_required')):required.append(ids[0])
         questions.append({'id':category,'question':QUESTIONS[category],'evidence_ids':list(dict.fromkeys(ids)),
                           'status':'read_for_analysis' if ids else 'not_read_or_not_present',
                           'support':'not_assessed'})
-    dossier={'schema':VERSION,'snapshot_id':snapshot_id,'readings':readings,'questions':questions,
+    unclassified=[row['evidence_id'] for row in readings if not row['categories']]
+    if unclassified and section['kind'] in {'requirements','system_design','implementation','results','body'}:
+        questions.append({'id':'unclassified_source','question':'这些实际读取但尚未分类的源码包含哪些机制、条件与未决范围？',
+            'evidence_ids':list(dict.fromkeys(unclassified)),'status':'read_for_analysis','support':'not_assessed'})
+        required.append(unclassified[0])
+    map_state=project_map.overview(pid,snapshot_id)
+    dossier={'schema':VERSION,'snapshot_id':snapshot_id,'readings':[compact_reading(row) for row in readings],'questions':questions,
              'source_binding_kind':'diagnostic_frozen_copy' if diagnostic_source else 'bound_repository',
-             'project_map':project_map.overview(pid,snapshot_id),
+             'source_identity':{'source_kind':source['source_kind']},
+             'project_map':{key:map_state[key] for key in ('version','file_count')},
              'candidate_files':list(dict.fromkeys([*selected,*[path for category in order for path in by_category[category][:8]]]))[:100],
              'required_evidence_ids':list(dict.fromkeys(required)),
              'gaps':gaps,'coverage':{'repository_files':len(paths),'read_files':len({r['path'] for r in readings}),
@@ -230,7 +286,15 @@ def collect(pid,snapshot_id,section,query,existing=(),max_bytes=48000,max_observ
         dossier['chapter_materials']=chapter
         dossier['candidate_files']=list(dict.fromkeys([*chapter['candidate_files'],*dossier['candidate_files']]))[:100]
         dossier['gaps'].extend(chapter['gaps'])
-    dossier['hash']=digest(dossier)
+    dossier['capability_catalogue']=_capability_view(pid,snapshot_id,query,section)
+    from .project_retrieval import save_trace,plan as query_plan
+    save_trace(pid,snapshot_id,query,{
+        'query_plan':query_plan(query),'selection':selection_trace,
+        'readings':[{key:row.get(key) for key in ('path','evidence_id','line_start','line_end','char_start','char_end','reading_receipt_id')} for row in readings],
+        'gaps':gaps,'coverage':dossier['coverage']},section.get('id'))
+    # A trace receipt has a unique run ID; it is never part of the immutable
+    # evidence/cache identity for an otherwise identical preparation.
+    dossier['hash']=digest({key:value for key,value in dossier.items() if key!='retrieval_trace_id'})
     return dossier,items
 
 
@@ -238,10 +302,12 @@ def available(dossier,ids):
     """A packed request may never cite an omitted observation as supplied."""
     value=deepcopy(dossier);allowed=set(ids)
     value['readings']=[row for row in value['readings'] if row['evidence_id'] in allowed]
+    if 'document_evidence_ids' in value:
+        value['document_evidence_ids']=[eid for eid in value['document_evidence_ids'] if eid in allowed]
     for row in value['questions']:
         row['evidence_ids']=[eid for eid in row['evidence_ids'] if eid in allowed]
         if not row['evidence_ids']:row['status']='not_supplied'
     value['required_evidence_ids']=[eid for eid in value['required_evidence_ids'] if eid in allowed]
     value['coverage']['supplied_ranges']=len(value['readings'])
-    value.pop('hash',None);value['hash']=digest(value)
+    value.pop('hash',None);value['hash']=digest({key:item for key,item in value.items() if key!='retrieval_trace_id'})
     return value

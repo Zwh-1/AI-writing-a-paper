@@ -6,7 +6,7 @@ import threading
 from fastapi import HTTPException
 from . import db, documents, security, tasks, provider
 
-VERSION = 'visual.generation.v2'
+VERSION = 'visual.generation.v4'
 _CACHE = OrderedDict()
 _CACHE_BYTES = 0
 _CACHE_LIMIT = 48 * 1024 * 1024
@@ -33,7 +33,10 @@ def render_bundle(spec, delivery=None):
         if cached:
             _CACHE.move_to_end(key)
             return deepcopy(cached[0])
-    png, size = render_diagram(spec)
+    from .visual_delivery import RASTER_SPEC
+    token=RASTER_SPEC.set(settings)
+    try:png,size=render_diagram(spec)
+    finally:RASTER_SPEC.reset(token)
     svg = render_vector(spec)
     result = {'png': png, 'size': size, 'svg': svg,
               'pdf': svg_pdf(svg, settings['width_mm']), 'vector_metadata': vector_metadata(svg)}
@@ -182,6 +185,9 @@ def plan(task):
               '流程图最多20节点；用例图1–4参与者、1–12用例；ER图最多9实体、每实体20字段；三线表最多10列100行。'
               'include从基础用例指向被包含用例；extend从扩展指向基础用例；association只连接角色与用例。'
               '所有连线必须引用存在的ID。'+guidance(payload['kind']))
+    from .table_note_policy import resolve as note_policy,normalize as normalize_notes,GUIDANCE as note_guidance
+    table_notes=note_policy(pid,payload.get('section_id')) if payload['kind']=='three_line_table' else {'auto_generate':False}
+    if payload['kind']=='three_line_table' and not table_notes['auto_generate']:system+=' '+note_guidance
     user = {'kind': payload['kind'], 'title': payload.get('title'), 'explanation': payload.get('explanation', ''), 'instruction': instruction, 'chapter_text': texts,
             'figure_brief': for_prompt(brief), 'current_spec': current,
             'schema_example': schema_example(payload['kind'])}
@@ -197,6 +203,7 @@ def plan(task):
     if not isinstance(candidate, dict):
         raise ValueError('模型未返回图表对象；原始响应保留，不会自动再次计费生成')
     spec = validate_spec(candidate.get('spec'))
+    spec,suppressed=normalize_notes(spec,table_notes)
     if spec['kind'] != payload['kind']:
         raise ValueError('模型返回的图表类型与请求不一致')
     missing = candidate.get('missing_materials', [])
@@ -210,6 +217,7 @@ def plan(task):
     # Layout failures are reported before any insertable artifact is published.
     preflight(spec, payload.get('delivery_spec'))
     return {'spec': spec, 'missing_materials': missing,
+            'table_note_policy':{**table_notes,'suppressed_note':suppressed} if spec['kind']=='three_line_table' else None,
             'grounding': {'checked_labels': True, 'ungrounded_labels': ungrounded,
                           'basis': '逐字核对来源及旧版本；不代表语义真实性已验证'},
             'source_context': source_context(pid, context), 'automatic_acceptance': False,

@@ -20,6 +20,8 @@ export default function StudioSettings({
     0,
   );
   const files = providedFiles.length ? providedFiles : resource.data || [];
+  const [batchFiles,setBatchFiles]=useState<string[]>([]),[onlyMissing,setOnlyMissing]=useState(true);
+  useEffect(()=>setBatchFiles([]),[pid]);
   const [parsing, setParsing] = useState<Row | null>(null),
     [execution, setExecution] = useState<Row | null>(null),
     [cache, setCache] = useState<Row | null>(null),
@@ -45,7 +47,7 @@ export default function StudioSettings({
       setExecution(await api(base(pid) + '/execution'));
       setNotice('隔离绘图镜像已准备，可以运行测试代码。');
     }
-    if (value?.kind === 'parse_result') await loadResults();
+    if (value?.kind === 'parse_result' || value?.requires_adoption) await loadResults();
   }, pid + ":parsing-execution");
   const busy = task.busy || requests.busy;
   const load = useCallback(async () => {
@@ -87,12 +89,14 @@ export default function StudioSettings({
   }, [pid, fid]);
   const provider = parsing?.provider || "surya-local",
     config = parsing?.providers?.[provider] || {};
+  const patchParseConfig=(patch:Row)=>setParsing(current=>current&&({...current,providers:{...current.providers,[provider]:{...config,...patch}}}));
   const selectedFile = files.find(file => file.id === fid);
   const supported = !!selectedFile && /\.(pdf|pptx|docx)$/i.test(selectedFile.extension || selectedFile.name);
   const saveParsing = async () => {
     if (!parsing) throw new Error('解析设置尚未加载，请重新打开本页。');
     const saved = await send(base(pid) + '/parsing', {
       provider,
+      routing:parsing.routing || 'selected',
       providers: { [provider]: { ...config, ...(parseKey ? { api_key: parseKey } : {}) } },
     }, 'PUT');
     setParsing(saved); setParseKey('');
@@ -137,6 +141,9 @@ export default function StudioSettings({
         <p className="muted">支持 PDF、PPTX 和 DOCX；Office 文档先使用本机 Office 转为 PDF。Surya 本地服务需单独启动，默认端口为 8769。检查和提交时会先保存当前设置。</p>
         {parsing && (
           <>
+            <label><input type="checkbox" checked={parsing.routing==='capacity'} disabled={busy} onChange={e=>setParsing({...parsing,routing:e.target.checked?'capacity':'selected'})}/>让已配置服务分担独立原件</label>
+            <p className="muted">启用后按可用容量选择服务；已提交的文件继续使用原服务恢复。云服务仍遵守原件外发权限。</p>
+            <details><summary>当前服务的容量限制</summary><label>同时处理文件上限<input type="number" min={1} max={4} value={config.max_concurrency||1} disabled={busy} onChange={e=>patchParseConfig({max_concurrency:Number(e.target.value)})}/></label><label>共享资源组<input maxLength={100} value={config.resource_group||''} disabled={busy} onChange={e=>patchParseConfig({resource_group:e.target.value})}/></label><p className="muted">共用同一GPU或账号的服务使用相同资源组。请先核对服务容量再提高上限。</p></details>
             <div className="studio-toolbar">
               <label>
                 解析来源
@@ -237,11 +244,11 @@ export default function StudioSettings({
               void task
                 .run(async () => {
                   await saveParsing();
-                  const status = await api(base(pid) + '/parsing/health');
-                  setHealth(status);
-                  if (status.ready === false || status.configured === false)
-                    throw new Error(status.message || '解析服务尚未就绪，请检查连接。');
-                  return send(base(pid) + `/parsing/${fid}`, { provider });
+                  if(parsing?.routing!=='capacity') {
+                    const status = await api(base(pid) + '/parsing/health');setHealth(status);
+                    if(status.ready===false || status.configured===false)throw new Error(status.message || '解析服务尚未就绪，请检查连接。');
+                  }
+                  return send(base(pid) + '/parsing/'+fid,parsing?.routing==='capacity'?{}:{provider});
                 })
                 .then(() => requests.run(loadResults))
             }
@@ -256,6 +263,12 @@ export default function StudioSettings({
             刷新解析结果
           </button>
         </div>
+        <details><summary>批量协同解析</summary>
+          <p>选择原件后由可用服务分担处理，结果分别预览并采用。</p>
+          {files.filter(file=>/\.(pdf|pptx|docx)$/i.test(file.extension || file.name)).map(file=><label className="checkbox" key={file.id}><input type="checkbox" checked={batchFiles.includes(file.id)} disabled={busy} onChange={e=>setBatchFiles(previous=>e.target.checked?[...previous,file.id]:previous.filter(id=>id!==file.id))}/>{file.name}</label>)}
+          <label className="checkbox"><input type="checkbox" checked={onlyMissing} onChange={e=>setOnlyMissing(e.target.checked)}/>跳过已有完整原生文字且无视觉缺项的原件</label>
+          <button className="btn" disabled={busy || !batchFiles.length || !parsing} onClick={()=>void task.run(async()=>{await saveParsing();return send(base(pid)+'/parsing-batch',{file_ids:batchFiles,only_missing:onlyMissing,...(parsing?.routing==='capacity'?{}:{provider})});})}>提交所选原件（{batchFiles.length}）</button>
+        </details>
         {fid && !supported && <p role="status">所选文件不支持高级解析，请使用原有本地解析，或选择 PDF、PPTX、DOCX。</p>}
         {parseResults.map((row) => (
           <article key={row.id} className="studio-card">
@@ -263,7 +276,7 @@ export default function StudioSettings({
             <p>
               {row.data.status === "completed"
                 ? `${row.data.pages} 页 · ${row.data.blocks} 个结构块`
-                : row.data.status === 'failed' ? '解析失败' : "远端任务处理中"}
+                : row.data.status === 'partial' ? `解析缺页：${(row.data.coverage?.missing_pages ?? []).join("、")}` : row.data.status === 'failed' ? '解析失败' : "远端任务处理中"}
               {row.data.job_id ? ` · 任务 ${row.data.job_id}` : ""}
             </p>
             {row.data.error && <p className="studio-error">{row.data.error}</p>}

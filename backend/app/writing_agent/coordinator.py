@@ -3,12 +3,14 @@ from fastapi import HTTPException
 from .. import db,security,documents,provider
 from .common import owned,candidate,state,section,blob,unblob,digest,fail,dependency
 from .models import SessionInput,StartSessionInput
-from . import profiles,context,prompts,provider_adapter,tools,judgment,drafting,sentences,verification,coherence
+from ..project_index_preparation import before_transaction as indexes_before_transaction
+from . import profiles,context,prompts,provider_adapter,tools,judgment,drafting,sentences,verification,coherence,preparation
 
 STAGES=('investigate','judgment','judgment_check','draft','annotation','semantic','coherence','regression')
 
+@indexes_before_transaction
 @db.atomic
-def start(pid,body):
+def start(pid,body,*,author_command=False):
     """Start from project data and current settings, with normal version guards."""
     b=StartSessionInput.model_validate(body);p=security.require_project(pid);s=section(b.section_id,pid);head=state(pid)
     if s['state']=='archived':fail('SECTION_ARCHIVED','已归档章节不能生成',409)
@@ -36,10 +38,11 @@ def start(pid,body):
         bootstrap_project(pid);head=state(pid)
     contract_id=head['contracts'].get(s['id'])
     if not contract_id:fail('CONTRACT_REQUIRED','当前章节尚未建立写作任务')
-    return create(pid,{'section_id':s['id'],'operation':'generate_unit','base_revision_id':b.base_revision_id,'expected_project_state_revision':head['revision'],'contract_version_id':contract_id,'profile_id':profile['id'],'policy':policy})
+    return create(pid,{'section_id':s['id'],'operation':'generate_unit','base_revision_id':b.base_revision_id,'expected_project_state_revision':head['revision'],'contract_version_id':contract_id,'profile_id':profile['id'],'policy':policy},author_command=author_command)
 
+@indexes_before_transaction
 @db.atomic
-def create(pid,body):
+def create(pid,body,*,author_command=False):
     b=SessionInput.model_validate(body);p=security.require_project(pid);s=section(b.section_id,pid)
     if s['kind']=='abstract_en':fail('ABSTRACT_TRANSLATION_REQUIRED','英文摘要直接翻译已保存的中文摘要，请在提纲计划或写作工作台点击“翻译中文摘要”')
     head=state(pid);contract=owned('contract',b.contract_version_id,pid);profile=profiles.get(pid,b.profile_id)
@@ -64,8 +67,13 @@ def create(pid,body):
         from .revision import baseline
         policy['revision_baseline_blob']=blob(baseline(pid,source_candidate['id'],policy.get('revision_instructions','核对原问题并保留正确命题')))
     elif b.operation=='revise_unit':fail('CANDIDATE_REQUIRED','修订必须给出已保存的原候选')
+    if author_command:
+        from ..memory_store import capture_instruction
+        capture_instruction(pid,policy.get('revision_instructions',''),s['id'])
+    policy['material_preparation_version']=preparation.VERSION
     payload,manifest=context.assemble(pid,s['id'],contract['id'],profile,True,operation='revise' if b.operation=='revise_unit' else 'generate')
     identity=db.uid();db.execute('INSERT INTO writing_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)',(identity,pid,s['id'],b.operation,'queued',head['target_snapshot_id'],db.dumps(manifest),profile['id'],db.dumps(policy),db.now(),db.now()))
+    preparation.save({'id':identity,'project_id':pid},payload,manifest)
     enqueue(identity,'investigate')
     return get(pid,identity)
 
@@ -136,19 +144,41 @@ def process_step(task,payload):
     try:
         from .impact import check_manifest
         frozen_base=db.loads(session['base_versions_json'],{})
-        if check_manifest(pid,frozen_base) or section(session['section_id'],pid)['current_revision_id']!=frozen_base.get('base_revision_id'):fail('INPUT_VERSION_CHANGED','会话依据或基础正文已变更，请建立新会话',409)
-        previous=outputs(session['id']);policy=db.loads(session['policy_json'],{});profile=profiles.get(pid,policy.get('stage_profiles',{}).get(st['stage'],session['profile_id']));_,cfg,_=profiles.for_session(pid,profile['id'])
-        base=db.loads(session['base_versions_json'],{});extra=previous.get('investigate',{}).get('evidence_ids',[]);data,manifest=context.assemble(pid,session['section_id'],base['contract_version_id'],profile,True,extra,'revise' if session['operation']=='revise_unit' else 'generate')
+        policy=db.loads(session['policy_json'],{})
+        with preparation.measure(task,st,'validate_inputs'):
+            # The durable material manifest includes the frozen base and is
+            # validated in load(); avoid scanning the same originals twice.
+            if ((policy.get('material_preparation_version')!=preparation.VERSION and check_manifest(pid,frozen_base))
+                    or section(session['section_id'],pid)['current_revision_id']!=frozen_base.get('base_revision_id')):fail('INPUT_VERSION_CHANGED','会话依据或基础正文已变更，请建立新会话',409)
+        previous=outputs(session['id']);profile=profiles.get(pid,policy.get('stage_profiles',{}).get(st['stage'],session['profile_id']));_,cfg,_=profiles.for_session(pid,profile['id'])
+        if policy.get('material_preparation_version')==preparation.VERSION:cfg={**cfg,'prepared_material_context':True}
+        base=db.loads(session['base_versions_json'],{});extra=previous.get('investigate',{}).get('evidence_ids',[])
+        with preparation.measure(task,st,'load_materials'):
+            if policy.get('material_preparation_version')==preparation.VERSION:
+                data,manifest=preparation.load(session,profile,extra,lambda:assert_lease(st['id'],epoch))
+            else:
+                data,manifest=context.assemble(pid,session['section_id'],base['contract_version_id'],profile,True,extra,'revise' if session['operation']=='revise_unit' else 'generate')
         from ..writing_tool_runtime import augment_context
-        augment_context(pid,data,manifest,previous.get('investigate',{}))
+        with preparation.measure(task,st,'merge_investigation'):
+            augment_context(pid,data,manifest,previous.get('investigate',{}))
+        if policy.get('revision_instructions'):data['instruction']=policy['revision_instructions']
+        from . import memory as shared_memory
+        with preparation.measure(task,st,'restore_memory'):
+            restored_investigation=shared_memory.prepare(task,data,manifest)
         from ..prompt_layout import version as prompt_layout_version
         manifest['prompt_layout_version']=prompt_layout_version(task)
         from ..ai_contracts.tasks import attach as attach_task_spec
-        attach_task_spec(task,section(session['section_id'],pid),data,manifest)
-        manifest.update(writing_session_id=session['id'],writing_step_id=st['id'],stage=st['stage'],lease_epoch=epoch)
+        with preparation.measure(task,st,'attach_task_spec'):
+            attach_task_spec(task,section(session['section_id'],pid),data,manifest)
+        manifest.update(writing_session_id=session['id'],writing_step_id=st['id'],stage=st['stage'],lease_epoch=epoch,
+                        memory_context_revision=policy.get('memory_context_revision',0))
         system={'investigate':prompts.INVESTIGATE,'judgment':prompts.JUDGMENT+' 另返回blocking_gaps列表。只有缺少当前任务必需命题的依据才列入blocking_gaps；任务本来不评价的性能、部署和未运行测试应作为限制保留，不要求补齐后才能写静态实现。section.title已给定，不得声称章标题尚未确定；没有逐小节清单、固定引用数量或年份范围不单独构成事实依据缺口，允许按已有章标题与研究主题组织论证。','judgment_check':judgment.CHECK_PROMPT,'draft':prompts.EDIT if session['operation']=='revise_unit' else prompts.DRAFT,'annotation':prompts.ANNOTATE,'semantic':prompts.VERIFY,'coherence':prompts.COHERENCE,'regression':prompts.VERIFY}[st['stage']]
+        if st['stage']=='judgment' and data.get('project_grounding'):
+            system+=' 可在project_observations中逐项登记project_grounding.questions给定的问题：question_id、status(observed/partial/unknown)、summary、evidence_ids、limitations。只登记实际读过的原文；这些卡片是待核验观察，不授予新事实支持。'
         if st['stage']=='draft':
-            system+=' 需要引用文献时在该段加reference_ids列表，只能使用references中有具体原文依据的给定ID，不手写猜测编号。references为空就不生成文献引用。'
+            from ..citation_placement import PLACEMENT_INSTRUCTION
+            system+=' '+PLACEMENT_INSTRUCTION
+            system+=' 需要引用文献时在该段加reference_ids列表，只能使用references中已登记的给定ID，不手写猜测编号；references是完整书目，reference_plan.reference_ids是本章须覆盖的书目，写作时应逐篇覆盖，不得只反复引用少数几篇。evidence_level=full_text的书目可用于具体方法、结论或数据的陈述；evidence_level=bibliographic_only的书目只能用于研究范围、方向或背景性概括（例如「已有研究分别从X、Y方向展开」），不得据此声称具体性能、实验结果或作者结论。正文统一采用顺序编码制，叙述文献时保留作者名但不写「（年份）」括号，也不要自行写出[1]等编号，编号由系统生成的引用节点提供。references为空才不生成文献引用。'
             if data.get('task_spec'):
                 from ..ai_contracts.tasks import INSTRUCTION
                 system+=INSTRUCTION
@@ -219,26 +249,13 @@ def process_step(task,payload):
         # construct their final prompt in their own bounded execution loops.
         if st['stage'] not in ('investigate','coherence','regression'):
             system,manifest=provider_adapter.prepare_system(task,system,data,manifest)
-        fit(data,manifest,system,cfg)
-        context_id=context.save_context(st['id'],data,manifest,system,cfg) if st['stage'] not in ('annotation','coherence','regression') else None
-        if st['stage']=='investigate':out=investigate(task,st,session,profile,data,manifest)
+        with preparation.measure(task,st,'fit_and_save_context'):
+            fit(data,manifest,system,cfg)
+            context_id=context.save_context(st['id'],data,manifest,system,cfg) if st['stage'] not in ('annotation','coherence','regression') else None
+        if st['stage']=='investigate':out=restored_investigation or investigate(task,st,session,profile,data,manifest)
         else:
             if st['stage']=='annotation':
-                annotation_field_corrections=[]
-                batch_size=2 if int(cfg['max_output_tokens'])<=4096 else 6
-                batches=[data['sentences'][i:i+batch_size] for i in range(0,len(data['sentences']),batch_size)];merged={'sentences':[],'findings':[],'coverage_complete':True,'summary':''};summaries=[]
-                if not batches:fail('EMPTY_DOCUMENT','候选没有可分析的句子')
-                for batch_index,batch in enumerate(batches):
-                    scoped={**data,'sentences':batch,'batch_scope':{'index':batch_index,'total':len(batches),'scope_note':'只标注本批全部句子，不补写未给句子；整份覆盖由程序合并'}}
-                    scoped_manifest={**manifest,'annotation_batch':batch_index,'annotation_sentence_ids':[x['id'] for x in batch]};context.save_context(st['id'],scoped,scoped_manifest,system,cfg)
-                    response=provider_adapter.call(task,profile,system,scoped,scoped_manifest)
-                    normalized,field_corrections=verification.normalize_empty_sentence_metadata(provider.parse_json(response['text']));annotation_field_corrections.extend(field_corrections)
-                    normalized,book_corrections=verification.normalize_annotation_sources(normalized,scoped_manifest,scoped.get('references',[]));annotation_field_corrections.extend(book_corrections)
-                    part=verification.Annotation.model_validate(normalized).model_dump()
-                    permitted={x['id'] for x in batch}
-                    if {x['sentence_id'] for x in part['sentences']}-permitted:fail('INVALID_MAPPING','标注超出本批句子范围')
-                    merged['sentences'].extend(part['sentences']);merged['findings'].extend(part['findings']);merged['coverage_complete']=merged['coverage_complete'] and part['coverage_complete'];summaries.append(part['summary']);assert_lease(st['id'],epoch)
-                merged['summary']='；'.join(summaries)[:4000];parsed=merged
+                parsed,annotation_field_corrections=preparation.annotation(task,st,profile,data,manifest,system,cfg,analysis_id)
             elif st['stage']=='coherence':
                 parsed,manifest=coherence.run(task,profile,data,manifest,st['id'],lambda:assert_lease(st['id'],epoch))
             elif st['stage']=='regression':
@@ -250,6 +267,7 @@ def process_step(task,payload):
             if st['stage']=='judgment':
                 normalized,corrections=judgment.normalize_redundant_books(parsed,manifest,data.get('references',[]))
                 out={'judgment':judgment.validate(normalized,manifest),'field_corrections':corrections}
+                shared_memory.save(task,data,manifest,out['judgment'])
             elif st['stage']=='judgment_check':
                 from .models import Verification
                 result=Verification.model_validate(parsed).model_dump();rid=verification.save_run(pid,None,'judgment_check',manifest,result);out={'verification_run_id':rid,'result':result}
@@ -292,7 +310,9 @@ def resume(pid,identity,acknowledge_unknown=False):
     if not st:fail('NOT_FOUND','没有可恢复步骤')
     if acknowledge_unknown:
         # A new task is explicit, but the old unknown request remains charged.
-        db.execute("UPDATE writing_steps SET state='abandoned_unknown' WHERE id=?",(st['id'],));enqueue(identity,st['stage'],st['iteration']+1)
+        db.execute("UPDATE writing_steps SET state='abandoned_unknown' WHERE id=?",(st['id'],));next_step=enqueue(identity,st['stage'],st['iteration']+1)
+        if st['stage']=='annotation' and st['output_blob'] and not next_step['output_blob']:
+            db.execute('UPDATE writing_steps SET output_blob=? WHERE id=?',(st['output_blob'],next_step['id']))
     else:
         db.execute("UPDATE writing_steps SET state='queued',error_json=NULL WHERE id=?",(st['id'],));db.execute("UPDATE tasks SET status='queued',error=NULL,cancel_requested=0 WHERE id=?",(st['task_id'],))
     db.execute("UPDATE writing_sessions SET status='queued',updated_at=? WHERE id=?",(db.now(),identity));return get(pid,identity)

@@ -180,6 +180,7 @@ def test_model_catalogue_deduplicates_rule_provenance_and_keeps_local_bundle(cli
     assert compact['constraint_sources']==[original['source_ref']]
     assert all(r['conditions']==original['conditions'] and r['modality']==original['modality'] for r in compact['constraints'])
     assert len(compact['constraints'])==1
+    assert compact['constraints'][0]['rule_applications']==[original['rule_application']]
     assert len(db.dumps(compact).encode())<len(db.dumps(bundle['constraints']).encode())//2
 
 

@@ -53,8 +53,12 @@ def publish_core(pid,cid,expected):
 @db.atomic
 def save_contract(pid,sid,content,expected,publish=True):
     section(sid,pid);s=state(pid)
+    from ..paper_plans import head as plan_head
+    if publish and plan_head(pid):fail('PLAN_EDIT_REQUIRED','已采用方案的章节合同请通过全文写作方案修改并核对',409)
     if s['revision']!=expected:fail('INPUT_VERSION_CHANGED','项目状态已变更',409)
     if not isinstance(content,dict) or not str(content.get('goal','')).strip() or len(db.dumps(content))>40000:fail('INVALID_CONTRACT','请填写本节要回答的问题')
+    from ..section_evidence_policy import validate_requirements
+    validate_requirements(content)
     for eid in content.get('evidence_ids',[]):owned('evidence',eid,pid)
     for fid in content.get('fact_ids',[]):
         if not db.one('SELECT id FROM facts WHERE id=? AND project_id=?',(fid,pid)):fail('INVALID_DEPENDENCY','章节任务引用了不属于本项目的研究事实')
@@ -89,6 +93,12 @@ def bootstrap_project(pid):
     saved paragraph links, and the latest ready repository snapshot. It does not
     invent a research question or ask the user to copy project data into a second form.
     """
+    from ..paper_plans import current as current_plan,validate_current
+    accepted=current_plan(pid)
+    if accepted:
+        validate_current(pid)
+        current_state=state(pid)
+        return {'core_version_id':current_state['core_version_id'],'target_snapshot_id':current_state['target_snapshot_id'],'created_contracts':[],'section_count':len(accepted['content']['nodes']),'paper_plan_revision':accepted['id']}
     p=security.require_project(pid);head=state(pid);brief=db.loads(p['brief'],{})
     sections=db.rows("SELECT * FROM sections WHERE project_id=? AND state!='archived' ORDER BY position",(pid,))
     facts=db.rows('SELECT id FROM facts WHERE project_id=? ORDER BY created_at',(pid,))

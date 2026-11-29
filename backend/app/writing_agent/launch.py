@@ -13,6 +13,8 @@ def preflight(pid,sid,profile_id=None,budget_limit=None):
     result={'can_start':False,'blockers':[],'warnings':[],'section_id':sid,'context':None,'budget':None}
     def block(code,message,**details):result['blockers'].append({'code':code,'message':message,**details})
     if budget_limit is not None and (not math.isfinite(budget_limit) or budget_limit<=0):block('INVALID_POLICY','会话预算必须是有效正数')
+    from ..paper_plans import head as plan_head
+    if db.setting('paper_plan_required:'+pid,False) and not plan_head(pid):block('PLAN_NOT_ACCEPTED','请先在提纲与计划中采用全文写作方案')
     cfg=provider.config()
     try:
         if s['state']=='archived':block('SECTION_ARCHIVED','已归档章节不能生成')
@@ -33,6 +35,12 @@ def preflight(pid,sid,profile_id=None,budget_limit=None):
     result['budget']={**available,'currency':cfg.get('currency','USD'),'request_reservation':initial,'session_limit':budget_limit if budget_limit is not None else available['available']}
     result['default_budget']=available['available']
     if not result['blockers']:
+        from ..project_index_preparation import prepare as prepare_indexes
+        try:prepare_indexes(pid,sid)
+        except HTTPException as error:
+            detail=error.detail if isinstance(error.detail,dict) else {'message':str(error.detail)}
+            block(detail.get('code','INDEX_NOT_READY'),detail.get('message','项目索引尚未就绪'))
+    if not result['blockers']:
         # Context assembly can register derived evidence and build a missing baseline.
         # A savepoint keeps this preview out of project history and the worker queue.
         with db.transaction() as connection:
@@ -43,6 +51,10 @@ def preflight(pid,sid,profile_id=None,budget_limit=None):
                 if not head['core_version_id'] or not head['target_snapshot_id'] or not head['contracts'].get(sid):
                     contracts.bootstrap_project(pid);head=state(pid)
                 payload,manifest=context.assemble(pid,sid,head['contracts'][sid],profile,True)
+                result['evidence_preflight']={'policy':payload.get('section_evidence_policy'),
+                    'assessment':payload.get('section_evidence_assessment')}
+                if payload.get('section_evidence_assessment',{}).get('status')=='needs_material':
+                    result['warnings'].append('本章必要主张仍需补充或读取适用依据，具体缺口已列入证据预检。')
                 from ..writing_continuity import status as manuscript_status
                 paper=manuscript_status(pid,sid,cfg);result['paper_context']=paper
                 if not paper['can_load']:block(paper['code'],paper['message'])
@@ -51,7 +63,7 @@ def preflight(pid,sid,profile_id=None,budget_limit=None):
                 payload['related_sections']=[item for item in payload.get('related_sections',[]) if item.get('scope')=='full_required_dependency']
                 payload['phase_scope']=PHASE_SCOPE
                 from .packing import fit,frame as request_frame
-                request_cfg={**cfg,'tool_mode':profile['configuration'].get('tool_mode','json')}
+                request_cfg={**cfg,'tool_mode':profile['configuration'].get('tool_mode','json'),'prepared_material_context':True}
                 manifest['stage']='investigate';fit(payload,manifest,prompts.INVESTIGATE,request_cfg)
                 request_system,frame=request_frame(payload,manifest,prompts.INVESTIGATE,request_cfg)
                 serialized=db.dumps(frame);estimate=token_upper_bound(request_system,serialized)

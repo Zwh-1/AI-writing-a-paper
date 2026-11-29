@@ -63,6 +63,8 @@ def create(pid,body):
 def guard(task,reservation=0,exclude_run_ids=()):
     from ..quality_experiments import guard as quality_guard
     quality_guard(task,reservation,exclude_run_ids)
+    from ..memory_experiments import guard as memory_guard
+    memory_guard(task,reservation,exclude_run_ids)
     payload=db.loads(task.get('payload'),{})
     identity=payload.get('context_experiment_id')
     if not identity:return

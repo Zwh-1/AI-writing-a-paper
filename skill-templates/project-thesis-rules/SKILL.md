@@ -23,3 +23,5 @@ reference 是尚需选择适用条件的参考；candidate、OCR观察、教学�
 把章号映射到实际目录，功能、技术栈、部署和测试结果依据本项目真实材料。文献事实另用文献技能读取原文。检查时指出具体位置、对应 rule_id 和问题，区分确定不符合、建议改进及资料不足；保留不适用条款的原因。输出遵循当前写作任务契约。
 
 核对来源时，工作台使用 open_literature_document(file_id, question, intent=guidance) 及原文范围工具；文件环境从 references/manifest.json 的 source_resources 查找原件路径。技能是读取入口，不取代规则包和原件。在线任务冻结版本；来源停用或权限收回后应重新建立任务。离线副本须核对 manifest 的项目及规则包版本；发现更新后先重新导出，不将旧副本称为当前规则。
+
+宿主提供的 semantics 说明条款用于何种文档、工作阶段和局部对象；优先采用本次规则应用计划。存在 example_boundary 时，只有 obligations.source_span 所定位的原文片段是规范，原页中的示例单列保留，不能当作当前系统事实或额外要求。原文指南由宿主确定性生成，AI归纳只作可选辅助。

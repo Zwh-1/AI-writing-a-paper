@@ -27,10 +27,12 @@ def prepare(pid,options,*,reviewed=False):
         from .paper_review_checks import hard_blockers
         from .paper_review_identity import receipt_current
         validate_ready(output)
+        from .paper_writing import review as current_review
+        local_report=current_review(output,payload.get('snapshot',{}))
         if (task['status']!='succeeded' or review.get('status')!='completed'
                 or review.get('coverage_complete') is not True
                 or review.get('paper_hash')!=output.get('paper_hash') or hard_blockers(review)
-                or any(row.get('severity') in ('error','blocker') for row in output.get('review',{}).get('findings',[]))
+                or any(row.get('severity') in ('error','blocker') for row in local_report.get('findings',[]))
                 or not receipt_current(pid,review)):
             raise HTTPException(409,'模型审查回执未完整覆盖当前无硬阻塞候选，不能导出模型审查草稿')
     current=paper_hash(output)

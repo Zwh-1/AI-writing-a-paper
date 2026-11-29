@@ -50,7 +50,7 @@ export function ExportActions({
   mode?: string;
   onChanged?: () => void;
 }) {
-  const [format, setFormat] = useState("latex"),
+  const [format, setFormat] = useState("docx"),
     [language, setLanguage] = useState("zh"),
     [result, setResult] = useState<Row | null>(null);
   const command = useCommand(onChanged, pid + ":export");

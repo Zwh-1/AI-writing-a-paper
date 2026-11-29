@@ -49,6 +49,8 @@ def _semantic_request(section, paragraphs, context, local, chunk, sources, task=
             'related_sections':context.get('related_sections',[]),
             'paper_draft_sections':context.get('paper_draft_sections',[]),
             'task_points':context.get('writing_brief',{}).get('points',[])}
+    from .paper_plan_selection import review_inputs
+    request.update(review_inputs(context))
     from .writing_quality_protocols import verification_enabled, project_verification
     request=project_verification(request,paragraphs,context,local) if verification_enabled(task) else request
     from .paper_review_compact import prepare
@@ -256,7 +258,9 @@ def _semantic(task, section, paragraphs, context, manifest, local):
     review_batching.save(task,plan_key,member_ids,
                          [len(item['chunk']) for item in prepared],output_limit)
     from .ai_runtime.parallel import run as parallel
-    batch_results=parallel(task,{str(item['offset']):(lambda item=item:review_batch(item)) for item in prepared})
+    from .writing_concurrency import enabled as writing_parallel,limit as writing_limit
+    batch_results=parallel(task,{str(item['offset']):(lambda item=item:review_batch(item)) for item in prepared},
+        maximum=writing_limit(task) if writing_parallel(task) else None)
     for item in prepared:
         batch_offset=item['offset'];chunk=item['chunk'];request=item['request']
         known=item['known'];scope=item['scope']
@@ -357,7 +361,22 @@ def _semantic(task, section, paragraphs, context, manifest, local):
 def _local_quality(task, paragraphs, context, manifest):
     from . import writing_flow as _owner
     from .writing_evidence_quality import check_candidate
-    return check_candidate(task['project_id'], paragraphs, context, manifest)
+    result=check_candidate(task['project_id'], paragraphs, context, manifest)
+    from .section_evidence_policy import claim_findings
+    extra=claim_findings(paragraphs,context)
+    section=context.get('section') or {'id':manifest.get('section_id'),'kind':'body','title':''}
+    if section.get('id'):
+        from .rule_candidate_checks import check as check_rules
+        originals={r.get('node_id'):r.get('text','') for r in context.get('existing_blocks',[])}
+        text='\n'.join(originals.get(p.get('preserve_node_id'),'') if p.get('preserve_node_id') else p.get('text','') for p in paragraphs)
+        report=check_rules(task['project_id'],section,_owner.documents.text_document(text),context.get('rule_applications',[]),visuals_complete=False)
+        result['deterministic_rule_checks']=report['checks']
+        result['findings'].extend(f for f in report['findings'] if f['severity']!='blocker')
+        extra.extend(f for f in report['findings'] if f['severity']=='blocker')
+    if extra:
+        result['findings'].extend(extra)
+        result.update(coverage_complete=False,mapping_complete=False,passed=False)
+    return result
 
 
 def _project_anchor_findings(section,paragraphs,context):
@@ -366,7 +385,9 @@ def _project_anchor_findings(section,paragraphs,context):
     if not context.get('project_grounding') or section.get('kind') not in {'system_design','implementation'}:return []
     editable=[(index,row) for index,row in enumerate(paragraphs) if row.get('text') and not row.get('preserve_node_id')]
     if not editable:return []
-    project_ids={row['id'] for row in context.get('project_evidence',[]) if row.get('origin_type') in {'code','artifact','fact'}}
+    from .section_evidence_policy import source_types
+    target={'code'} if section.get('kind')=='implementation' else {'code','project_document','project_artifact','project_fact'}
+    project_ids={row['id'] for row in context.get('project_evidence',[]) if source_types(row)&target}
     linked=set()
     for _,paragraph in editable:
         linked.update(paragraph.get('evidence_ids',[]));linked.update(paragraph.get('fact_ids',[]))
@@ -422,7 +443,12 @@ def _parse_discourse_response(text, paragraphs, applications=()):
                          'repair_query':excerpt,'method':'model_assisted_discourse'})
     from .writing_rule_use import parse_reviews
     reviews,rule_findings,rules_complete=parse_reviews(value,applications,paragraphs) if applications else ([],[],True)
-    return {'coverage_complete':value['coverage_complete'] and rules_complete,'findings':findings+rule_findings,
+    expected={r['id'] for r in applications};seen={r['rule_id'] for r in reviews}
+    mandatory={r['id'] for r in applications if r.get('modality')=='mandatory'}
+    required_complete=mandatory<={r['rule_id'] for r in reviews if r['status']!='unknown'}
+    structural_complete=seen==expected
+    return {'coverage_complete':value['coverage_complete'] and structural_complete and required_complete,'findings':findings+rule_findings,
+            'required_rule_coverage_complete':required_complete,'advisory_unknown':sum(r['status']=='unknown' and r['rule_id'] not in mandatory for r in reviews),
             'rule_reviews':reviews,'rule_coverage_complete':rules_complete,
             'summary':str(value.get('summary') or '')}
 
@@ -494,7 +520,10 @@ def _discourse(task, section, paragraphs, context, manifest):
              'paragraph_count':len(paragraphs),'human_review':'pending'}
     if not _owner.task_settings(task['project_id'], task)['semantic_review']:
         return {**receipt,'status':'not_checked','coverage_complete':False,'findings':[]}
-    applications=context.get('rule_applications',[])
+    supplied_applications=context.get('rule_applications',[])
+    document_rules=[r for r in supplied_applications if r.get('target')=='document']
+    applications=[r for r in supplied_applications if r.get('target')!='document']
+    receipt['deferred_document_rule_ids']=[r['id'] for r in document_rules]
     all_applications=applications
     from .paper_rule_obligations import compile as compile_rules
     applications,rule_members=compile_rules(task,applications)
@@ -514,6 +543,10 @@ def _discourse(task, section, paragraphs, context, manifest):
             '格式为{"rule_id":"实际ID","status":"satisfied|violation|not_applicable|unknown","paragraph_indices":[0],"quote":"本段原句","reason":"对照适用部位的具体核对理由"}。'
             'satisfied和violation必须有给定原句和位置；只有本候选确实未涉及受规则限制的局部对象时才可not_applicable并解释。'
             '规则已加载不代表已遵守；未能逐条核对时返回unknown，不能默认通过。'
+            'coverage_complete表示完整通读候选及强制规则核对；建议条款仍须逐条返回状态，无法判断可unknown，其不确定性单独统计，不升级为强制门槛。'
+            'satisfied的quote需为完整核对片段且至少12字（短段落引用全文），reason至少8字；violation可以精确引用较短的实际问题片段，reason明确说明问题。'
+            'not_applicable必须附applicability_evidence={target:该规则target,observation_scope:complete_candidate,reason:具体对象/条件判断依据至少8字}；全局正文规则不可用对象缺失豁免。'
+            '含多个obligations的规则，satisfied还须逐项返回obligation_reviews=[{obligation_id:实际子义务ID,status:satisfied,quote:原句}]，遗漏子项返回unknown。'
             'rule_review_batch限定本批要核对的规则编号，只回填本批rule_applications；'
             'review_paragraph_organization为false时只核对规则，不重复报告其他批次的篇章组织问题。'
             'project_understanding是已读项目的派生组织线索，不是新的证据；设计与实现不能只罗列通用技术。'
@@ -545,6 +578,8 @@ def _discourse(task, section, paragraphs, context, manifest):
              'related_sections':context.get('related_sections',[]),
              'paper_draft_sections':context.get('paper_draft_sections',[]),
              'paper_context':context.get('paper_context',{})}
+    from .paper_plan_selection import review_inputs
+    request.update(review_inputs(context))
     if compact:request['equivalent_rule_obligations']={key:ids for key,ids in rule_members.items() if len(ids)>1}
     def incomplete(reason,**extra):
         return {**receipt,'status':'incomplete','coverage_complete':False,**extra,
@@ -574,11 +609,14 @@ def _discourse(task, section, paragraphs, context, manifest):
     batch_limit=review_batching.size(task,'discourse',_owner.DISCOURSE_BATCH_RULES,output_limit)
     planned=[];offset=0;capacity_failure=None
     while offset<len(applications) or not planned:
-        if len(planned)>=12:
-            capacity_failure='规则复核超过12批上限，剩余条款未检查，不计为通过。'
+        if len(planned)>=256:
+            capacity_failure='规则复核超过256批安全上限；未发送不完整计划，请收窄适用对象或调整容量。'
             break
         current_batch_limit=review_batching.size(task,'discourse',_owner.DISCOURSE_BATCH_RULES,output_limit,
                                                len(task_points) if not planned else 0)
+        if not saved_plan and any(len(r.get('obligations',[]))>1 for r in applications[offset:offset+current_batch_limit]):
+            overhead=max(1,max(len(r.get('obligations',[])) for r in applications[offset:offset+current_batch_limit]))
+            current_batch_limit=min(current_batch_limit,max(1,(output_limit-1024)//(112*(1+overhead))))
         size=(saved_plan['sizes'][len(planned)] if saved_plan else min(current_batch_limit,len(applications)-offset)) if applications else 0
         batch=applications[offset:offset+size] if size else []
         while True:
@@ -592,7 +630,8 @@ def _discourse(task, section, paragraphs, context, manifest):
                 active={'operation':'review_candidate_discourse','section':request['section'],
                         'candidate_paragraphs':request['candidate_paragraphs'],
                         'chapter_materials':request.get('chapter_materials'),
-                        'rule_applications':batch,**details}
+                        'rule_applications':batch,**details,
+                        **{key:request[key] for key in ('paper_plan_originals','paper_plan_upstream') if key in request}}
             active=compact_request(task,active,'discourse')
             fits=True if saved_plan else _owner._stage_fits(system,active,manifest)
             if fits or size<=1 or saved_plan:
@@ -619,8 +658,9 @@ def _discourse(task, section, paragraphs, context, manifest):
     operations={str(index): (lambda active=active,index=index,batch=batch:
                   _owner._discourse_format_response(task,system,active,{**manifest,
                       'progress_phase':f'核验篇章与规则 {index+1}/{len(planned)}'},visible,batch,index))
-                for index,batch,active,fits in planned if fits and not (plan_key and capacity_failure)}
-    replies=parallel(task,operations) if operations else {}
+                for index,batch,active,fits in planned if fits and not capacity_failure}
+    from .writing_concurrency import enabled as writing_parallel,limit as writing_limit
+    replies=parallel(task,operations,maximum=writing_limit(task) if writing_parallel(task) else None) if operations else {}
     chapter_points=[];task_coverage={'complete':not task_points,'required':len(task_points),'covered':0}
     for index,batch,active,fits in planned:
         if plan_key and capacity_failure and fits:
@@ -630,6 +670,12 @@ def _discourse(task, section, paragraphs, context, manifest):
             continue
         if not fits:
             receipts.append({'index':index+1,'status':'capacity_exceeded','rule_ids':[row['id'] for row in batch]})
+            continue
+        if str(index) not in replies:
+            findings.extend(incomplete('篇章审查批次未调度（容量不足），已保留正文。')['findings']);complete=False
+            receipts.append({'index':index+1,'status':'not_dispatched',
+                             'rule_ids':[row['id'] for row in batch],
+                             'reason':'batch skipped from operations'})
             continue
         review,attempts,reply=replies[str(index)]
         if review is None:

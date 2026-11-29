@@ -6,26 +6,23 @@ from . import db, security, knowledge_units as units
 
 def source_is_excluded(pid,source_id):
     if source_id in db.setting('document_observation_supersessions',{}):return True
-    source=db.one('SELECT s.file_id,s.method,p.page_number,p.review_state FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=? AND f.project_id=?',(source_id,pid))
+    source=db.one('SELECT s.*,p.page_number,p.review_state FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=? AND f.project_id=?',(source_id,pid))
     if not source:return False
     if source['review_state']=='not_applicable':return True
-    saved=old=None
-    if source['method']=='document_rule_context':
-        saved=db.one('SELECT text,locator FROM sources WHERE id=?',(source_id,))
-        locator=db.loads(saved['locator'],{})
-        old=db.one('SELECT u.* FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE u.id=? AND p.project_id=? AND p.file_id=?',
-                   (locator.get('unit_id'),pid,source['file_id']))
-        if old and old['review_state']=='excluded':return True
-    excluded=bool(db.one("SELECT u.id FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE p.project_id=? AND p.file_id=? AND u.review_state='excluded' AND (json_extract(u.locator,'$.page')=? OR EXISTS(SELECT 1 FROM json_each(u.locator,'$.segments') segment WHERE json_extract(segment.value,'$.locator.page')=?)) LIMIT 1",(pid,source['file_id'],source['page_number'],source['page_number'])))
-    if not excluded or source['method']!='document_rule_context':return excluded
-    # A rejected OCR observation must not invalidate a separately captured
-    # native slide used by an immutable published rule. Resolve only an exact
-    # whole-unit match in the current parse; legacy fragments keep the guard.
-    if not old or old['review_state']=='excluded' or old['origin']!='pptx_slide' or old['content_hash']!=locator.get('unit_hash') or old['text']!=saved['text']:
-        return True
-    current=db.one("SELECT p.* FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE p.project_id=? AND p.file_id=? AND u.review_state!='excluded' AND u.origin=? AND u.content_hash=? AND u.text=? AND json_extract(u.locator,'$.page')=? LIMIT 1",
-                   (pid,source['file_id'],old['origin'],old['content_hash'],saved['text'],source['page_number']))
-    return not (current and units.parse_current(current))
+    locator=db.loads(source['locator'],{})
+    selected=None
+    if locator.get('unit_id'):
+        selected=db.one('SELECT review_state,origin FROM knowledge_units WHERE id=?',(locator['unit_id'],))
+        if selected and selected['review_state']=='excluded':return True
+    rows=db.rows("SELECT u.* FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE p.project_id=? AND p.file_id=? AND u.review_state='excluded' AND json_extract(u.locator,'$.page')=?",(pid,source['file_id'],source['page_number']))
+    native=('pdfium_text_order','pdf_geometry_order','native_extraction','ooxml_structure','pptx_slide')
+    for row in rows:
+        loc=db.loads(row['locator'],{})
+        if loc.get('source_id')==source_id or locator.get('unit_id')==row['id']:return True
+        source_origin=selected['origin'] if selected and source['method']=='document_rule_context' else source['method']
+        same_stream=row['origin']==source_origin or source_origin in (*native,'native','native_supplement') and row['origin'] in native
+        if same_stream and source['text'].strip() and row['text'].strip() and (row['text'].strip() in source['text'] or source['text'].strip() in row['text']):return True
+    return False
 
 
 def eligible(pid, remote=False, collection='all'):
@@ -87,7 +84,7 @@ def search(pid, query, limit=10, remote=False, collection='all', include_units=T
     ranked = []
     if terms and by_id:
         match = ' OR '.join('"' + x.replace('"', '') + '"' for x in terms)
-        ranked = [r for r in db.rows('SELECT ft.unit_id,bm25(knowledge_unit_fts) AS rank FROM knowledge_unit_fts ft JOIN knowledge_units u ON u.id=ft.unit_id JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE knowledge_unit_fts MATCH ? AND p.project_id=? ORDER BY rank LIMIT 500', (match, pid)) if r['unit_id'] in by_id][:100]
+        ranked = [r for r in db.rows('SELECT ft.unit_id,bm25(knowledge_unit_fts) AS rank FROM knowledge_unit_fts ft JOIN knowledge_units u ON u.id=ft.unit_id JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE knowledge_unit_fts MATCH ? AND p.project_id=? AND u.id IN (SELECT value FROM json_each(?)) ORDER BY rank LIMIT 500', (match, pid,db.dumps(list(by_id)))) if r['unit_id'] in by_id][:100]
     scores = {r['unit_id']: 1 / (61 + i) for i, r in enumerate(ranked)}
     cfg = retrieval.config(pid)
     from .optimization import enabled
@@ -110,7 +107,7 @@ def search(pid, query, limit=10, remote=False, collection='all', include_units=T
                                 'scored_units':len(dense),'cache_scope':'project_model_chunk_versions_numeric_only'}
                 for position, (uid, _) in enumerate(dense):
                     scores[uid] = scores.get(uid, 0) + 1 / (61 + position)
-            except (ValueError, RuntimeError) as error:
+            except (ValueError,RuntimeError,ImportError) as error:
                 dense_pipeline={'status':'failed','matrix_cache_hit':False}
                 original.setdefault('warnings', []).append('结构单元向量检索未完成：' + str(error))
     references = {}
@@ -237,9 +234,13 @@ def build_project(pid, payload, progress=None):
         try:
             head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(original['id'],))
             if payload.get('preserve_head') and head and units.parse_current(head,original):
+                from .literature_evidence import compile_document
+                compile_document(pid,original['id'])
                 results.append({'file_id':original['id'],'parse_id':head['id'],'preserved_current_head':True});continue
             result = units.build(pid, original['id'], payload.get('strategy', 'paragraphs'), payload.get('engine', units.structure.ENGINE), payload.get('activate', True))
-            results.append({'file_id': original['id'], 'parse_id': result['id'], 'units': len(result['units'])})
+            from .literature_evidence import compile_document
+            record=compile_document(pid,original['id'])
+            results.append({'file_id':original['id'],'parse_id':result['id'],'units':len(result['units']),'native_cards':len(record['cards'])})
         except Exception as error:
             from .task_scheduling import WorkUnitYield
             if isinstance(error,(WorkUnitYield,InterruptedError)):raise
@@ -247,16 +248,17 @@ def build_project(pid, payload, progress=None):
         if task:
             from .task_scheduling import boundary
             boundary(task,{'kind':'build_project','results':results,'failures':failures})
-    index = index_units(pid, progress)
+    index = index_units(pid, progress,file_ids=[f['id'] for f in files])
     return {'files': results, 'failures': failures, 'index': index, 'external_requests': False, 'semantic_quality_verified': False}
 
 
-def index_units(pid, progress=None):
+def index_units(pid, progress=None,file_ids=None):
     from . import retrieval, model_install
     cfg = retrieval.config(pid)
     if not model_install.status(cfg['model'])['ready']:
         return {'indexed': 0, 'mode': 'full_text', 'warning': '本地模型未就绪；未下载模型，结构化全文检索可用'}
     namespace = retrieval.model_key(cfg['model']); all_units = eligible(pid)
+    if file_ids is not None:all_units=[u for u in all_units if u['file_id'] in set(file_ids)]
     current = {r['chunk_id']: r['text_hash'] for r in db.rows('SELECT chunk_id,text_hash FROM knowledge_unit_vectors WHERE model=?', (namespace,))}
     active_ids={u['id'] for u in all_units}
     chunks=db.rows('SELECT ch.* FROM knowledge_unit_chunks ch JOIN knowledge_units u ON u.id=ch.unit_id JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=?',(pid,))
@@ -265,7 +267,9 @@ def index_units(pid, progress=None):
         if progress:
             progress('建立本地结构单元索引', 80 + int(18 * start / max(1, len(changed))))
         batch = changed[start:start + 16]
-        vectors = retrieval.embed([u['text'] for u in batch], cfg['model'])
+        try:vectors = retrieval.embed([u['text'] for u in batch], cfg['model'])
+        except (ImportError,RuntimeError,ValueError) as error:
+            return {'indexed':start,'mode':'full_text','state':'degraded','warning':'可选向量运行时不可用，全文检索仍可用：'+str(error)[:300]}
         with db.transaction():
             for u, vector in zip(batch, vectors):
                 db.execute('INSERT OR REPLACE INTO knowledge_unit_vectors VALUES(?,?,?,?,?,?)', (u['unit_id'],u['id'], namespace, u['text_hash'], len(vector), vector.tobytes()))
@@ -275,3 +279,24 @@ def index_units(pid, progress=None):
             from .task_scheduling import boundary
             boundary(db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)),{'indexed_chunk':batch[-1]['id']})
     return {'indexed': len(changed), 'model': cfg['model'], 'mode': 'local_dense_and_full_text'}
+
+
+def excluded_source_ids(pid,sources):
+    """Batch the same source/unit exclusion relation for complete rule snapshots."""
+    if not sources:return set()
+    locations={s['id']:db.loads(s.get('locator'),{}) for s in sources};unit_ids=list({v.get('unit_id') for v in locations.values() if v.get('unit_id')});selected={}
+    for offset in range(0,len(unit_ids),400):
+        batch=unit_ids[offset:offset+400];marks=','.join('?' for _ in batch)
+        selected.update({u['id']:u for u in db.rows('SELECT u.id,u.origin,u.review_state FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=? AND u.id IN ('+marks+')',(pid,*batch))})
+    excluded=db.rows("SELECT u.*,p.file_id FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id JOIN knowledge_heads h ON h.parse_id=p.id WHERE p.project_id=? AND u.review_state='excluded'",(pid,))
+    native={'pdfium_text_order','pdf_geometry_order','native_extraction','ooxml_structure','pptx_slide','native','native_supplement'};result=set()
+    for source in sources:
+        loc=locations[source['id']];unit=selected.get(loc.get('unit_id'))
+        if unit and unit['review_state']=='excluded':result.add(source['id']);continue
+        origin=unit['origin'] if unit and source.get('method')=='document_rule_context' else source.get('method')
+        for current in excluded:
+            place=db.loads(current['locator'],{})
+            if current['file_id']!=source['file_id'] or place.get('page')!=source.get('page_number'):continue
+            same=origin==current['origin'] or origin in native and current['origin'] in native
+            if place.get('source_id')==source['id'] or same and source['text'].strip() and current['text'].strip() and (source['text'].strip() in current['text'] or current['text'].strip() in source['text']):result.add(source['id']);break
+    return result

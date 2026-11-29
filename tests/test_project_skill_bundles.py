@@ -295,8 +295,8 @@ def test_ai_rule_writing_guide_is_package_scoped_linked_and_exported(client, tmp
     assert any(item['path'].startswith('references/effective/abstract-') for item in guide['resources'])
     publish(pid,[effective],version=3)
     assert not rule_skill_summaries.status(pid)['summary_current']
-    assert bundles.build(pid)[0]['manifest']['ai_summary_status']=='missing_or_stale'
-    assert client.get(f'/api/v1/projects/{pid}/skills/export').status_code==409
+    assert bundles.build(pid)[0]['manifest']['ai_summary_status']=='literal_fallback'
+    assert client.get(f'/api/v1/projects/{pid}/skills/export').status_code==200
 
 
 def test_partial_or_outdated_ai_rule_guide_never_appears_current(client,monkeypatch,tmp_path):
@@ -305,10 +305,9 @@ def test_partial_or_outdated_ai_rule_guide_never_appears_current(client,monkeypa
     _,details,fingerprint=rule_skill_summaries._input(pid)
     db.set_setting('project_rule_skill_summary:'+pid,{'package_id':details['package_id'],'input_hash':fingerprint,'checkpoint':{'0':{}}})
     assert not rule_skill_summaries.status(pid)['summary_current']
-    assert bundles.build(pid)[0]['manifest']['ai_summary_status']=='missing_or_stale'
-    with pytest.raises(ValueError,match='当前规则包没有可用的AI写作指南'):
-        bundles.export(pid,tmp_path/'stale-export',require_rule_summary=True)
-    assert not (tmp_path/'stale-export').exists()
+    assert bundles.build(pid)[0]['manifest']['ai_summary_status']=='literal_fallback'
+    exported=bundles.export(pid,tmp_path/'stale-export',require_rule_summary=True)
+    assert (tmp_path/'stale-export').exists() and exported['skills'][0]['rule_summary_status']=='literal_fallback'
 
 
 def test_ai_rule_guide_rejects_missing_and_foreign_rule_ids():
@@ -317,3 +316,14 @@ def test_ai_rule_guide_rejects_missing_and_foreign_rule_ids():
     foreign={'guidance':[{'text':'带入外部规则。','rule_ids':['rule-a','rule-b','foreign']}],'checks':[]}
     for value in (missing,foreign):
         with pytest.raises(ValueError):rule_skill_summaries._validate(db.dumps(value),allowed)
+
+
+def test_large_rule_resources_and_manifest_stay_within_actual_encoded_budget(client):
+    pid=project(client);resources={}
+    record={'id':'large','statement':'完整原文'*600,'nested':{'values':['限定条件']*100}}
+    pages=bundles._records(resources,'effective/global',[record])
+    assert pages and all(len(text.encode())<=bundles.RESOURCE_LIMIT for text in resources.values())
+    details={'sources':[],'guide_resources':['references/writing-guide/global-'+str(i)+'.json' for i in range(400)]}
+    bundle=bundles._bundle(pid,bundles.IDS[0],resources,details)
+    assert all(len(text.encode())<=bundles.RESOURCE_LIMIT for text in bundle['resources'].values())
+    assert json.loads(bundle['resources']['references/manifest.json'])['manifest_resources']

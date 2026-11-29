@@ -798,6 +798,9 @@ export default function VisualAssistant({
                       alt={assetResult.name}
                     />
                   )}
+                  {(assetResult?.metadata.image_output_quality?.warnings ?? []).map((warning: string, index: number) => (
+                    <p className="iv-warning" role="alert" key={`image-quality-${index}`}>{warning}</p>
+                  ))}
                   {(result?.missing_materials || []).length > 0 && (
                     <div className="iv-warning">
                       <strong>采用前需核对</strong>

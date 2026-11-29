@@ -28,7 +28,7 @@ export const kinds: Row = {
 };
 
 export const roles: Row = {
-  rules: "论文规则",
+  rules: "写作规范",
   example: "写作示例",
   research: "研究文献",
   data: "研究数据",
@@ -47,6 +47,15 @@ export function sourceLocation(source: Row) {
 }
 
 export const stateLabel: Row = {
+  stale: "待复查",
+  draft: "草稿",
+  open: "未处理",
+  resolved: "已标记处理",
+  accepted_risk: "已知悉保留",
+  excluded: "不适用",
+  candidate_ready: "候选就绪",
+  applied: "已修改，待复查",
+  rechecked: "已复查",
   queued: "排队中",
   budget_blocked: "预算待核对",
   running: "执行中",

@@ -267,6 +267,11 @@ def test_pdf_ocr_reparse_is_idempotent_after_margin_filter(client,monkeypatch):
     from app.document_observations import current_source_sql
     pid=project(client);original,_=parsers.register_file(pid,'scan.pdf',paper())
     parsers.parse_file(original['id'],native_only=True)
+    # This fixture supplies whole-page OCR coordinates, not formula-region coordinates.
+    from app import material_quality
+    quality=db.setting(material_quality.key(original['id']))
+    for state in quality['page_states'].values():state['visual_regions']=[]
+    material_quality.save(original['id'],quality)
     def recognize(path,sha,language):
         lines=[line('Scanned header',40,10),line('Scanned paragraph',40,180)]
         return {'text':'\n'.join(item['text'] for item in lines),'lines':lines,'asset_sha256':sha,'ocr_version':local_ocr.OCR_VERSION,'image_size':[600,800]}

@@ -30,7 +30,7 @@ def test_native_heading_profile_numbers_three_levels_without_typing_numbers(clie
     path=exports.DATA/'exports'/result['export_id']/'论文.docx';doc=Document(path)
     for text,level in [('绪论',1),('研究背景',2),('档案流转问题',3)]:
         para=next(p for p in doc.paragraphs if p.text==text)
-        assert para.style.name=='Heading '+str(level)
+        assert para.style.name==('Paper Chapter Heading' if level==1 else 'Heading '+str(level))
         assert para._p.pPr.numPr.ilvl.val==level-1
         assert para._p.pPr.numPr.numId.val>0
     bibliography=next(p for p in doc.paragraphs if p.text=='参考文献')
@@ -42,7 +42,7 @@ def test_native_heading_profile_numbers_three_levels_without_typing_numbers(clie
         assert 'TOC \\o "1-3"' in body
     assert doc.sections[-1].header.paragraphs[0].text=='测试论文'
     assert not any('STYLEREF' in (n.text or '') for n in doc.sections[-1].header._element.iter(qn('w:instrText')))
-    assert any(' STYLEREF 1 ' in (n.text or '') for n in doc.sections[-1].even_page_header._element.iter(qn('w:instrText')))
+    assert any(' STYLEREF "Paper Chapter Heading" ' in (n.text or '') for n in doc.sections[-1].even_page_header._element.iter(qn('w:instrText')))
 
 
 def test_headers_use_primary_odd_and_even_stories_without_number_switch():
@@ -221,3 +221,19 @@ def test_bibliography_hyphenation_is_explicit_and_does_not_change_body(client,en
         assert reference.runs[0]._r.rPr.find(qn('w:lang')).get(qn('w:val'))=='en-US'
     else:
         assert setting is None and suppress is None and normal_suppress is None
+
+
+@pytest.mark.parametrize('num_id',[None,0,1])
+def test_export_checker_includes_native_custom_chapter_numbering(tmp_path,num_id):
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import OxmlElement
+    from app.export_checks import check_docx
+    doc=Document();doc.styles.add_style('Paper Chapter Heading',WD_STYLE_TYPE.PARAGRAPH)
+    paragraph=doc.add_paragraph('系统设计','Paper Chapter Heading')
+    if num_id is not None:
+        num=OxmlElement('w:numPr');identity=OxmlElement('w:numId')
+        identity.set(qn('w:val'),str(num_id));num.append(identity);paragraph._p.get_or_add_pPr().append(num)
+    path=tmp_path/'chapter.docx';doc.save(path)
+    report=check_docx(path,{**exports.DEFAULT_FORMAT,'document_policy':{'heading_numbering':'native_multilevel'}})
+    checks=[row for row in report['checks'] if row['key'].endswith('.native_numbering')]
+    assert len(checks)==1 and checks[0]['result']==('pass' if num_id==1 else 'fail')

@@ -3,7 +3,8 @@ import io
 import re
 from . import db, security
 
-ENGINE = 'native-structure-v6-pdf-layout'
+from services.parser_versions import native_contract
+ENGINE = 'native-structure-v8-literature-regions-'+native_contract()['fingerprint'][:12]
 STRATEGIES = {'paragraphs', 'page'}
 
 
@@ -41,6 +42,10 @@ def docx_pages(original):
             continue
         start = len(text); text += value + '\n\n'
         blocks.append({'start': start, 'end': len(text), 'kind': kind, 'paragraph': index + 1, 'heading_path': list(headings), 'level': level})
+    from .docx_reading import extra_blocks
+    for extra in extra_blocks(security.safe_object(original['sha256']).read_bytes()):
+        start=len(text);text+=extra['text']+'\n\n'
+        blocks.append({**{k:v for k,v in extra.items() if k!='text'},'start':start,'end':len(text),'heading_path':[extra['kind'],extra['note_id']]})
     yield {'number': 1, 'text': text, 'blocks': blocks, 'origin': 'ooxml_structure', 'physical_page': False}
 
 
@@ -57,7 +62,7 @@ def extract(original, engine=ENGINE):
     else:
         from .parsers import parse_pages
         native=list(parse_pages(security.safe_object(original['sha256']).read_bytes(),original['extension']))
-        extracted = [{'number': p['number'], 'text': p['text']+('\n[备注]\n'+p.get('notes','') if p.get('notes') else ''), 'blocks': [],
+        extracted = [{'number': p['number'], 'text': p['text']+('\n[备注]\n'+p.get('notes','') if p.get('notes') else ''), 'blocks': p.get('blocks',[]),'object_graph':p.get('object_graph'),
                       'origin': 'pptx_slide' if original['extension']=='.pptx' else 'native_extraction','unit_kind':'slide_topic' if original['extension']=='.pptx' else None,
                       'title':p.get('title',''),'document_title':original['name'],'physical_page': False} for p in native]
     # OCR/manual observations remain separate from native extraction, never silently blended.
@@ -99,15 +104,18 @@ def candidates(page, strategy):
             issues.append('possible_continuation')
         if kind == 'table':
             issues.append('table_header_and_notes_need_review')
-        if page['origin'] not in ('ooxml_structure', 'native_extraction', 'pdfium_text_order', 'pdf_geometry_order', 'legacy_extraction','pptx_slide'):
+        if page['origin'] not in ('ooxml_structure', 'native_extraction', 'embedded_native', 'pdfium_text_order', 'pdf_geometry_order', 'legacy_extraction','pptx_slide'):
             issues.append('transcript_needs_original_comparison')
         if page['origin']=='assistant_visual_excerpt':
             issues=[issue for issue in issues if issue!='transcript_needs_original_comparison']
             if (page.get('observation_locator') or {}).get('observation_locator',{}).get('transcription_scope')!='complete_image_text':issues.append('selected_visual_excerpts_not_complete_image')
         locator = {'page': page['number'], 'char_start': a, 'char_end': b, 'physical_page': page.get('physical_page', False),
                    'coordinate_system': page.get('coordinate_system'), 'bbox': block.get('bbox'), 'paragraph': block.get('paragraph'),
-                   'source_id': page.get('source_id'), 'extraction_origin': page['origin'], 'page_size': page.get('page_size')}
-        if page['origin']=='pptx_slide':locator.update(slide_number=page['number'],slide_title=page.get('title',''),boundary_basis='whole_original_slide_not_semantic_closure')
+                   'source_id': page.get('source_id'), 'extraction_origin': page['origin'], 'page_size': page.get('page_size'),
+                   **{key:block[key] for key in ('table_structure','cells','glyphs','figure_structure','section_role','part','note_id') if key in block},'parser_contract':page.get('parser_contract')}
+        if strategy=='page' and native_blocks:
+            locator['structures']=[{k:v for k,v in item.items() if k!='last_top'} for item in native_blocks if item.get('kind') in ('table','figure','formula','heading','footnote','endnote')]
+        if page['origin']=='pptx_slide':locator.update(slide_number=page['number'],slide_title=page.get('title',''),boundary_basis='whole_original_slide_not_semantic_closure',object_graph=page.get('object_graph'))
         if page.get('observation_locator'):locator.update(page['observation_locator'])
         if locator.get('context_stream'):locator['context_stream']+=':page:'+str(page['number'])
         if page['origin']=='assistant_visual_excerpt':

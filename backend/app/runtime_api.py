@@ -58,3 +58,39 @@ def metrics(pid: str):
     from .ai_runtime.telemetry import summary as timings
     return {'stages': [groups[name] for name in sorted(groups)],'timings':timings(pid),
             'scope': '累计已保存记录；未知用量不补零。本地响应复用避免HTTP，不计为服务商输入缓存命中。'}
+
+
+@router.get('/runtime/cooperation')
+def cooperation_settings():
+    from .ai_runtime.cooperation_policy import settings
+    return settings()
+
+
+@router.put('/runtime/cooperation')
+@db.atomic
+def save_cooperation_settings(body:dict):
+    from .ai_runtime.cooperation_policy import settings
+    return settings(body)
+
+
+@router.get('/projects/{pid}/cooperation-metrics')
+def cooperation_metrics(pid:str):
+    security.require_project(pid)
+    rows=db.rows("SELECT u.kind,u.status,u.contract_json,u.created_at,u.updated_at FROM work_units u JOIN task_specs s ON s.id=u.spec_id WHERE s.project_id=? AND json_extract(u.contract_json,'$.scheduler')='cooperation.v1'",(pid,))
+    stages={}
+    for row in rows:
+        value=stages.setdefault(row['kind'],{'capability':row['kind'],'total':0,'states':{},'durations_ms':[]})
+        value['total']+=1;value['states'][row['status']]=value['states'].get(row['status'],0)+1
+        duration=db.loads(row['contract_json'],{}).get('duration_ms')
+        if isinstance(duration,(int,float)):value['durations_ms'].append(duration)
+    for value in stages.values():
+        durations=sorted(value.pop('durations_ms'));value['p50_ms']=durations[len(durations)//2] if durations else None
+        value['p95_ms']=durations[min(len(durations)-1,int(.95*len(durations)))] if durations else None
+    leases=db.rows("SELECT state,COUNT(DISTINCT lease_id) AS count FROM runtime_resource_leases WHERE task_id IN (SELECT id FROM tasks WHERE project_id=?) AND state!='released' GROUP BY state",(pid,))
+    return {'stages':list(stages.values()),'leases':leases,'scope':'持久化工作单元与容量租约；阶段可重叠，不能相加为业务总耗时。'}
+
+
+@router.get('/projects/{pid}/cooperation-implementations')
+def cooperation_implementations(pid:str):
+    from .ai_runtime.implementations import catalog
+    return catalog(pid)

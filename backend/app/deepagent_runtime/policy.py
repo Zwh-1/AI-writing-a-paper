@@ -2,20 +2,21 @@ from copy import deepcopy
 from fastapi import HTTPException
 from .. import db
 
-VERSION='research.policy.v2'
+VERSION='research.policy.v3'
 DEFAULTS={'version':VERSION,'depth':'standard','max_model_responses':18,
     'max_business_tool_calls':24,'max_harness_tool_calls':24,'max_total_tool_calls':48,
-    'max_delegations':3,'max_depth':1,'max_concurrency':1,'max_summary_calls':1,
-    'max_final_format_repairs':1,'deadline_seconds':900,'checkpoint_snapshot_bytes':24*1024*1024,
+    'max_delegations':3,'max_depth':1,'max_concurrency':1,'max_summary_calls':12,
+    'max_final_format_repairs':1,'deadline_seconds':900,'checkpoint_snapshot_bytes':96*1024*1024,
     'rpc_frame_bytes':40*1024*1024,'budget_limit':None,'parent_budget_fraction':0.35}
 
 def validate(value):
     if not isinstance(value,dict) or set(value)!=set(DEFAULTS):raise HTTPException(422,'研究策略字段不完整或未知')
-    if value['version'] not in ('research.policy.v1',VERSION) or value['depth'] not in ('standard','deep','auto'):raise HTTPException(422,'研究模式无效')
+    if value['version'] not in ('research.policy.v1','research.policy.v2',VERSION) or value['depth'] not in ('standard','deep','auto'):raise HTTPException(422,'研究模式无效')
     if value['version']=='research.policy.v1' and value['depth']=='auto':raise HTTPException(422,'旧研究协议不支持自动模式')
     for key in ('max_model_responses','max_business_tool_calls','max_harness_tool_calls','max_total_tool_calls','max_delegations','deadline_seconds','checkpoint_snapshot_bytes','rpc_frame_bytes'):
         if type(value[key]) is not int or not 1<=value[key]<=DEFAULTS[key]:raise HTTPException(422,'研究额度超出上限：'+key)
-    for key in ('max_depth','max_concurrency','max_summary_calls','max_final_format_repairs'):
+    if type(value['max_summary_calls']) is not int or not 1<=value['max_summary_calls']<=12:raise HTTPException(422,'摘要额度须为1至12次')
+    for key in ('max_depth','max_concurrency','max_final_format_repairs'):
         if type(value[key]) is not int or value[key]!=DEFAULTS[key]:raise HTTPException(422,'当前版本不支持修改：'+key)
     limit=value['budget_limit']
     if limit is not None and (type(limit) not in (int,float) or not 0<limit<1e7):raise HTTPException(422,'研究费用上限无效')

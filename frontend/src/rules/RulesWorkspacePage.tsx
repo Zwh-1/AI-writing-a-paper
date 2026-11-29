@@ -31,6 +31,7 @@ import RuleAutomationPanel from "./RuleAutomationPanel";
 import RuleSourceDialog from "./RuleSourceDialog";
 import RuleRebuildPanel from "./RuleRebuildPanel";
 import RuleWritingGuidePanel from "./RuleWritingGuidePanel";
+import RuleHealthPanel from "./RuleHealthPanel";
 import { RulePrecedence } from '../research/CoreResearch';
 import "../rulesWorkspace.css";
 import {
@@ -86,7 +87,7 @@ function Workspace(p: Props) {
     <div className="rules-workspace" aria-busy={!c.data && !c.error}>
       <WorkspaceHeader
         section="RULES / 规则"
-        title="论文规则工作台"
+        title="写作规范"
         description="AI 整理适用要求，原文与判断记录随时可查，生效规则自动用于写作。"
         actions={
           <>
@@ -96,7 +97,8 @@ function Workspace(p: Props) {
             </button>
             <button className="btn" onClick={() => c.setEditing({})}>
               <Plus size={15} />
-              手工添加
+
+              新增条款
             </button>
             <button
               className="btn primary"
@@ -191,7 +193,7 @@ function Workspace(p: Props) {
                   "batch-confirm",
                   () =>
                     confirmSelectedRules(ids, (id) =>
-                      send(`/rules/${id}`, { state: "confirmed" }, "PATCH"),
+                      send(`/rules/${id}`, { state: "confirmed", edit_revision: all.find((rule: Row) => rule.id === id)?.edit_revision }, "PATCH"),
                     ),
                   "",
                 )
@@ -343,6 +345,7 @@ function Workspace(p: Props) {
               }
             />
           )}
+          <RuleHealthPanel pid={p.pid} tick={p.tick} />
           <RuleWritingGuidePanel pid={p.pid} />
           <RuleExecutionPanel pid={p.pid} tick={p.tick} act={p.act} />
         </section>
@@ -375,7 +378,8 @@ function Workspace(p: Props) {
         })}
       <footer className="rule-footer">
         <button className="text-button" onClick={p.onMaterials}>
-          资料中心
+
+          资料库
           <ArrowUpRight size={14} />
         </button>
         <button className="text-button" onClick={p.onTasks}>

@@ -7,6 +7,21 @@
 .expense-ledger pre { max-width: 560px; max-height: 340px; overflow: auto; font-size: 12px; }
 .expense-ledger .actions { flex-wrap: wrap; }
 .expense-ledger summary { cursor: pointer; }
+.expense-totals { display: grid; gap: 10px; margin: 12px 0; }
+.expense-totals article { padding: 12px 16px; background: #f6faf8; border: 1px solid #e2ebe5; border-radius: 10px; }
+.expense-totals article > strong { font-size: 12px; color: #526b61; }
+.expense-totals dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 8px 0 0; }
+.expense-totals dt { color: #74877f; font-size: 12px; }
+.expense-totals dd { margin: 4px 0 0; font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.expense-ledger .expense-summaries { min-width: 620px; }
+.expense-ledger .expense-summaries td:first-child { max-width: 320px; }
+.expense-ledger small { display: block; margin-top: 3px; color: #788c82; font-size: 11px; }
+.expense-page-table { max-height: 440px; overflow: auto; }
+.expense-page-table thead { position: sticky; top: 0; background: #f6faf8; z-index: 1; }
+.expense-related-list { max-height: 300px; overflow: auto; }
+.expense-related-list > details { padding: 8px 0; border-bottom: 1px solid #edf1ee; }
+.expense-closure > summary { font-weight: 600; }
+.expense-closure[open] > summary { margin-bottom: 12px; }
 .expense-closure {
   margin: 4px 0 18px;
   padding: 16px 18px;
@@ -67,6 +82,15 @@
   color: #a8683a;
 }
 @media (max-width: 600px) {
+  .expense-totals dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .expense-totals dd { font-size: 14px; }
+  .expense-ledger .expense-summaries, .expense-ledger .expense-summaries tbody,
+  .expense-ledger .expense-summaries tr, .expense-ledger .expense-summaries td { display: block; min-width: 0; width: 100%; max-width: 100%; }
+  .expense-ledger .expense-summaries thead { display: none; }
+  .expense-ledger .expense-summaries tr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 0; border-bottom: 1px solid #e2ebe5; }
+  .expense-ledger .expense-summaries td { border: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+  .expense-ledger .expense-summaries td:first-child { grid-column: 1 / -1; }
+  .expense-ledger .expense-summaries td:not(:first-child)::before { content: attr(data-label); display: block; font-size: 11px; color: #71847b; margin-bottom: 3px; }
   .expense-ledger .section-heading { align-items: flex-start; flex-direction: column; gap: 6px; }
   .expense-ledger .actions > label { max-width: 100%; }
   .expense-ledger .expense-runs, .expense-ledger .expense-runs tbody,

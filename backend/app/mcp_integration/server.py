@@ -3,6 +3,7 @@
 No arbitrary SQL, filesystem paths, shell, credentials or mutation API are exposed.
 Launching this process grants only the named project's source-permitted read tools.
 """
+from fastapi import HTTPException
 from .. import db, security
 from .contracts import fail
 
@@ -80,12 +81,25 @@ def build(pid, free_suite=False):
         return {'catalog': result, 'classification': 'product_navigation'}
 
     @server.tool(annotations=readonly)
-    def read_rules(limit: int = 40) -> dict[str, object]:
+    def read_rules(limit: int = 40, section_id: str | None = None, operation: str = 'generate', stage: str = 'compose', offset: int = 0) -> dict[str, object]:
         """读取当前项目已发布规则包以及待裁决冲突；候选规则不伪称已发布。"""
         from .. import rules
-        package = db.one('SELECT * FROM rule_packages WHERE project_id=? ORDER BY version DESC LIMIT 1', (pid,))
-        if package: refs.validate(pid, [refs.make(pid, 'rule_package', package['id'])], remote=True)
-        if package: package = {**package, 'rules': db.loads(package['rules'], []), 'source_manifest': db.loads(package['source_manifest'], [])}
+        package = db.one('SELECT * FROM rule_packages WHERE id=(SELECT rule_package_id FROM projects WHERE id=?) AND project_id=?', (pid,pid))
+        if package and not section_id: refs.validate(pid, [refs.make(pid, 'rule_package', package['id'])], remote=True)
+        if package:
+            original=package
+            rows=db.loads(package['rules'],[])
+            if section_id:
+                section=security.require_section(section_id)
+                if section['project_id']!=pid:raise HTTPException(404,'章节不属于当前项目')
+                from ..rule_registry import OPERATIONS,STAGES
+                if operation not in OPERATIONS or stage not in STAGES:raise HTTPException(422,'规则阶段或操作无效')
+                rows=rules.applicable(original,section,operation,stage=stage)
+                for rule in rows:
+                    if rule.get('source_id'):refs.validate(pid,[refs.make(pid,'source',rule['source_id'])],remote=True)
+            if type(offset) is not int or offset<0:raise HTTPException(422,'规则分页位置无效')
+            count=limited(limit)
+            package={**package,'rules':rows[offset:offset+count],'source_manifest':db.loads(package['source_manifest'],[]),'total_rules':len(rows),'next_offset':offset+count if offset+count<len(rows) else None,'scope':'applicable_rules' if section_id else 'navigation_requires_application_plan'}
         conflicts = rules.conflicts(pid)[:limited(limit)]
         # Conflicts may include unpublished rules; validate their own origins.
         def validate_rules(value):

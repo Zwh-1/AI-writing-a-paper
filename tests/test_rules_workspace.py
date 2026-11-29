@@ -1,4 +1,6 @@
 """Regression coverage for complete rule review and source-bound extraction."""
+from rule_api_client import put as rule_api_put
+from rule_api_client import patch as rule_api_patch
 import pytest
 from test_workbench import client,project,file,section,save
 from app import db,rules,tasks,reviews,rule_ai,rule_workspace
@@ -46,7 +48,7 @@ def test_rule_metadata_rejected_without_writes(client,field,value):
 def test_edit_keeps_structured_execution_and_conditions(client,checker,value):
     p=project(client);r=add(client,p,checker=checker,value=value)
     cond={'field':'paper_type','op':'eq','value':'software_system'}
-    response=client.patch('/api/v1/rules/'+r['id'],json={'statement':'修订后的要求','checker':checker,'value':value,'operations':['revise'],'conditions':cond,'state':'candidate'})
+    response=rule_api_patch(client,'/api/v1/rules/'+r['id'],json={'statement':'修订后的要求','checker':checker,'value':value,'operations':['revise'],'conditions':cond,'state':'candidate'})
     assert response.status_code==200,response.text
     saved=workspace(client,p)['rules'][0]
     assert db.loads(saved['value'])==value and db.loads(saved['operations'])==['revise']
@@ -55,7 +57,7 @@ def test_edit_keeps_structured_execution_and_conditions(client,checker,value):
 def test_dirty_package_and_immutable_snapshot(client):
     p=project(client);r=add(client,p)
     package=rules.publish(p);assert not workspace(client,p)['readiness']['dirty']
-    client.patch('/api/v1/rules/'+r['id'],json={'statement':'新的要求'})
+    rule_api_patch(client,'/api/v1/rules/'+r['id'],json={'statement':'新的要求'})
     assert workspace(client,p)['readiness']['dirty']
     assert db.loads(db.one('SELECT rules FROM rule_packages WHERE id=?',(package['id'],))['rules'])[0]['statement']=='对研究内容进行核对'
     rules.publish(p);assert not workspace(client,p)['readiness']['dirty']
@@ -82,16 +84,16 @@ def test_excluded_source_does_not_silently_enter_package(client):
     client.patch('/api/v1/pages/'+source['page_id'],json={'review_state':'not_applicable','review_note':'不适用本论文'})
     assert workspace(client,p)['readiness']['blockers'][0]['code']=='RULE_SOURCE_INACTIVE'
     assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==422
-    client.patch('/api/v1/rules/'+r['id'],json={'state':'rejected'});add(client,p,statement='另一个适用的手工条款')
+    rule_api_patch(client,'/api/v1/rules/'+r['id'],json={'state':'rejected'});add(client,p,statement='另一个适用的手工条款')
     assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==200
 
 def test_conflicts_resolve_and_compatible_word_bounds_are_allowed(client):
     p=project(client);add(client,p,checker='word_min',value=300);upper=add(client,p,checker='word_max',value=500)
     assert workspace(client,p)['conflicts']==[] and workspace(client,p)['readiness']['can_publish']
-    client.patch('/api/v1/rules/'+upper['id'],json={'value':200})
+    rule_api_patch(client,'/api/v1/rules/'+upper['id'],json={'value':200})
     assert len(workspace(client,p)['conflicts'])==1
     assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==422
-    client.patch('/api/v1/rules/'+upper['id'],json={'state':'rejected'})
+    rule_api_patch(client,'/api/v1/rules/'+upper['id'],json={'state':'rejected'})
     assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==200
 
 def test_disjoint_operation_rules_do_not_block_publication(client):
@@ -126,11 +128,11 @@ def test_manual_confirmation_preserves_each_selected_rule_and_does_not_publish(c
             add(client,p,state='candidate',modality='mandatory',checker='reference_min',value=20)]
     untouched=add(client,p,state='candidate',modality='recommended')
     for before in chosen:
-        response=client.patch('/api/v1/rules/'+before['id'],json={'state':'confirmed'})
+        response=rule_api_patch(client,'/api/v1/rules/'+before['id'],json={'state':'confirmed'})
         assert response.status_code==200,response.text
         after=response.json()
         assert after['state']=='confirmed'
-        assert all(after[key]==value for key,value in before.items() if key!='state')
+        assert all(after[key]==value for key,value in before.items() if key not in ('state','edit_revision'))
     assert db.one('SELECT state FROM rules WHERE id=?',(untouched['id'],))['state']=='candidate'
     assert workspace(client,p)['package'] is None
     assert not db.rows('SELECT * FROM generation_runs')
@@ -140,7 +142,7 @@ def test_manual_confirmation_does_not_promote_pending_or_examples_to_publishable
     p=project(client)
     for modality in ('pending','example','counterexample'):
         rule=add(client,p,state='candidate',modality=modality)
-        result=client.patch('/api/v1/rules/'+rule['id'],json={'state':'confirmed'})
+        result=rule_api_patch(client,'/api/v1/rules/'+rule['id'],json={'state':'confirmed'})
         assert result.status_code==200,result.text
         assert result.json()['modality']==modality
     assert workspace(client,p)['readiness']['publishable_count']==0
@@ -183,7 +185,7 @@ def test_ai_continuation_and_quote_validation_without_paid_calls(client,monkeypa
 def test_execution_partial_update_preserves_existing_conditions(client):
     p=project(client);cond={'field':'paper_type','op':'eq','value':'software_system'}
     r=add(client,p,conditions=cond)
-    response=client.put('/api/v1/rules/'+r['id']+'/execution',json={'checker':'word_min','value':100})
+    response=rule_api_put(client,'/api/v1/rules/'+r['id']+'/execution',json={'checker':'word_min','value':100})
     assert response.status_code==200,response.text
     saved=workspace(client,p)['rules'][0]
     assert saved['conditions']==cond and saved['rule_key']=='word_count'

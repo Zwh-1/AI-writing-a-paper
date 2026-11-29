@@ -46,22 +46,22 @@ export default function AdvancedParsing({ pid, file, role, tick = 0, onAdopted }
       {records.data?.map(row => <div className="studio-card" key={row.id}>
         <span>{row.data.provider} · {row.data.status === 'completed' ? `${row.data.pages} 页 · ${row.data.blocks} 个结构块` : row.data.status === 'failed' ? '解析失败' : '正在识别'}</span>
         {row.data.error && <p role="alert">{row.data.error}</p>}
-        <button className="btn" disabled={task.busy || row.data.status !== 'completed'} onClick={() => { setSelected(row.id); setOffset(0); }}>预览与采用解析</button>
+        <button className="btn" disabled={task.busy || !['completed','partial'].includes(row.data.status)} onClick={() => { setSelected(row.id); setOffset(0); }}>预览与采用解析</button>
       </div>)}
       {preview.data?.record.id === selected && preview.data.record.owner_id === fid && <div className="studio-card" aria-label="高级解析原文预览">
         <h4>{preview.data.file_name} · 解析原文</h4>
         {preview.data.blocks.map((block: Row, index: number) => <article key={offset + index}>
-          <small>第 {block.page} 页 · {block.type} · 阅读顺序 {block.order}</small><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{block.text}</p>
+          <small>第 {block.page} 页 · {block.type} · 阅读顺序 {block.order}</small>{block.image_asset?.sha256 && <img alt={`第${block.page}页解析图块，需与原件核对`} src={`/api/v1/projects/${pid}/core-research/parse-results/${selected}/images/${block.image_asset.sha256}`} style={{maxWidth:'100%'}} />}<p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{block.text}</p>
         </article>)}
         <div className="studio-toolbar">
           <button className="btn" disabled={offset === 0 || task.busy} onClick={() => setOffset(value => Math.max(0, value - 20))}>上一组原文</button>
           <span>{offset + 1}–{Math.min(offset + 20, preview.data.total)} / {preview.data.total} 个结构块</span>
           <button className="btn" disabled={offset + 20 >= preview.data.total || task.busy} onClick={() => setOffset(value => value + 20)}>下一组原文</button>
-          <button className="btn primary" disabled={task.busy || preview.data.adopted} onClick={() => void task.run(async () => {
+          <button className="btn primary" disabled={task.busy || preview.data.adopted || preview.data.can_adopt === false} onClick={() => void task.run(async () => {
             await send(base(pid) + `/parse-results/${selected}/adopt`, { revision: preview.data!.record.revision });
             await onAdopted?.();
             setNotice('已采用。后续规则整理、文献归纳和写作检索将读取这份解析原文。');
-          })}>{preview.data.adopted ? '已用于项目流程' : '采用并用于项目流程'}</button>
+          })}>{preview.data.can_adopt === false ? '解析缺页，需补齐后采用' : preview.data.adopted ? '已用于项目流程' : '采用并用于项目流程'}</button>
         </div>
       </div>}
     </section>}

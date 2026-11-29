@@ -3,6 +3,7 @@ import { api, send } from "../client";
 import { version as appVersion } from "../../package.json";
 import "./runtimeDiagnostics.css";
 import OptimizationControls from './OptimizationControls';
+import CooperationControls from './CooperationControls';
 
 type Row = Record<string, any>;
 declare const __RUNTIME_FRONTEND_BUILD__: Row | null;
@@ -72,6 +73,7 @@ export default function RuntimeDiagnostics({ pid, view = 'all' }: { pid: string;
     <p className="muted">{view === 'preferences' ? '设置用于之后创建的任务。已有任务继续使用创建时的设置。' : '查看本机服务、执行器状态与本地运行记录。'}</p>
     {error && <p role="alert" className="settings-feedback error">{error}</p>}
     {message && <p role="status" className="settings-feedback success">{message}</p>}
+    {view !== 'diagnostics' && <CooperationControls pid={pid} />}
     {view !== 'diagnostics' && <OptimizationControls pid={pid} />}
     {view !== 'diagnostics' && aiPolicy && <fieldset className="settings-fieldset" disabled={busy}>
       <legend>AI 写作与执行</legend>

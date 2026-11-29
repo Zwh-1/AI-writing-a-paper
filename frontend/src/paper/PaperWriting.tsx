@@ -1087,7 +1087,7 @@ function PaperWorkspace({
                 <CheckCircle2 size={20} />
                 <span>
                   已保存 {Object.keys(adopted.section_revisions ?? {}).length}{" "}
-                  个章节。可在写作工作台继续修改，历史版本保留。
+                  个章节。可在正文编辑继续修改，历史版本保留。
                 </span>
               </div>
             )}

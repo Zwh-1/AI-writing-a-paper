@@ -20,6 +20,15 @@ SCHEMA = 'runtime.build.v1'
 _LOADED = {}
 _GUARD = threading.RLock()
 CAPABILITIES = {
+    'writing_concurrency_v1':'backend/app/writing_concurrency.py',
+    'cooperative_execution_v1':'backend/app/ai_runtime/work_plan.py',
+    'resource_admission_v1':'backend/app/ai_runtime/admission.py',
+    'memory_context_protocol_v2':'backend/app/memory_store.py',
+    'immutable_context_bundles_v1':'backend/app/context_runtime.py',
+    'checkpoint_chunks_v1':'backend/app/deepagent_runtime/checkpoint_storage.py',
+    'project_retrieval_v2':'backend/app/project_retrieval.py',
+    'section_evidence_policy_v1':'backend/app/section_evidence_policy.py',
+    'source_dependent_fact_cards_v1':'backend/app/project_fact_memory.py',
     'paper_pipeline_v2':'backend/app/paper_unit_scheduler.py',
     'paper_review_locators_v2':'backend/app/paper_review_compact.py',
     'paper_check_obligations_v2':'backend/app/paper_review_obligations.py',
@@ -76,16 +85,17 @@ def _source_files(root):
         'frontend/package-lock.json', 'frontend/vite.config.ts', 'requirements.lock.txt')
         if (root / name).is_file())
     paths.update(path for pattern in ('requirements*.txt', '*.ps1', '*.cmd') for path in root.glob(pattern) if path.is_file())
+    resolved_root=root.resolve()
     for path in sorted(paths, key=lambda value:value.relative_to(root).as_posix()):
         relative = path.relative_to(root)
         if any(part in ('private', 'data', '.runtime', '__pycache__', 'node_modules') for part in relative.parts):
             continue
         # A symlink outside the declared source root must never disclose data.
-        if not path.resolve().is_relative_to(root.resolve()):continue
+        if not path.resolve().is_relative_to(resolved_root):continue
         yield path, relative.as_posix()
 
 
-def build_manifest(root=ROOT, include_frontend=True):
+def build_manifest(root=ROOT, include_frontend=True, *, include_git=True):
     """Read public build inputs only; no imports, database or network writes."""
     root = Path(root).resolve()
     source = [(relative, hashlib.sha256(path.read_bytes()).hexdigest())
@@ -107,6 +117,7 @@ def build_manifest(root=ROOT, include_frontend=True):
         except (OSError,SyntaxError):pass
     commit = dirty = None
     try:
+        if not include_git:raise ValueError('Git metadata not requested for source gate')
         def git(*args):
             result = subprocess.run(['git', '-C', str(root), *args], capture_output=True,
                 text=True, encoding='utf-8', errors='replace', timeout=5,
@@ -184,7 +195,7 @@ def assert_loaded_current():
     identities = list(_LOADED.values())
     if not identities:
         return
-    current = packaged_manifest() or build_manifest(include_frontend=False)
+    current = packaged_manifest() or build_manifest(include_frontend=False,include_git=False)
     if any(value['source_fingerprint'] != current['source_fingerprint'] for value in identities):
         error = ProviderError('运行进程尚未加载当前修复，已保留检查点；请完成服务与工作进程更新后继续')
         error.code = 'RUNTIME_BUILD_MISMATCH'

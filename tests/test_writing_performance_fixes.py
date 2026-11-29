@@ -28,37 +28,42 @@ def test_project_understanding_accepts_valid_read_only_request():
 def test_project_read_requests_split_into_exact_complete_line_evidence(monkeypatch):
     from app.writing_agent import repository
     lines=['outside requested range\n']*9+['中'*900+'\r\n']*3+['尾行无换行']
-    calls=[]
-    def read(pid,sid,path,line_start,line_end,remote=False):
+    body=''.join(lines);calls=[]
+    def read(pid,sid,path,line_start,line_end,remote=False,char_start=None,char_end=None):
         calls.append((pid,sid,path,line_start,line_end,remote))
-        return {'text':''.join(lines[line_start-1:line_end]),'line_start':line_start,
-                'line_end':min(line_end,len(lines))}
+        start=len(''.join(lines[:line_start-1]));text=''.join(lines[line_start-1:line_end])
+        return {'text':text,'line_start':line_start,'line_end':min(line_end,len(lines)),
+                'char_start':start,'char_end':start+len(text)}
     monkeypatch.setattr(repository,'read',read)
     request={'question_id':'business','path':'README.md','line_start':10,'line_end':20}
     ranges=project_understanding._read_request_ranges('p','s',[request])
     assert calls==[('p','s','README.md',10,20,True)]
-    assert ranges==[{**request,'line_end':11},{**request,'line_start':12,'line_end':13}]
-    fragments=[''.join(lines[row['line_start']-1:row['line_end']]) for row in ranges]
+    assert [(row['line_start'],row['line_end']) for row in ranges]==[(10,11),(12,13)]
+    fragments=[body[row['char_start']:row['char_end']] for row in ranges]
     assert ''.join(fragments)==''.join(lines[9:])
     assert all(len(text.encode('utf-8'))<=6000 for text in fragments)
     assert request['line_end']==20
 
 
 @pytest.mark.parametrize('line,requests,limit',[
-    ('x'*6001+'\n',1,'单行'),
+    ('x'*6001+'\n',1,None),
     ('x'*5999+'\n',6,None),
     ('x'*5999+'\n',7,'36000'),
-])
+],ids=['long-line-exact-ranges','six-complete-ranges','total-byte-cap'])
 def test_project_read_request_byte_limits_preserve_whole_source(monkeypatch,line,requests,limit):
     from app.writing_agent import repository
     from fastapi import HTTPException
-    monkeypatch.setattr(repository,'read',lambda *a,**k:{'text':line,'line_start':1,'line_end':1})
+    monkeypatch.setattr(repository,'read',lambda *a,**k:{'text':line,'line_start':1,'line_end':1,
+        'char_start':0,'char_end':len(line)})
     request={'question_id':'business','path':'service.py','line_start':1,'line_end':1}
     if limit:
         with pytest.raises(HTTPException,match=limit):
             project_understanding._read_request_ranges('p','s',[request]*requests)
     else:
-        assert project_understanding._read_request_ranges('p','s',[request]*requests)==[request]*requests
+        ranges=project_understanding._read_request_ranges('p','s',[request]*requests)
+        assert all(row['byte_count']<=6000 for row in ranges)
+        assert ''.join(line[row['char_start']:row['char_end']] for row in ranges)==line*requests
+        assert request=={'question_id':'business','path':'service.py','line_start':1,'line_end':1}
 
 
 def test_known_unit_in_source_field_is_typed_before_review():

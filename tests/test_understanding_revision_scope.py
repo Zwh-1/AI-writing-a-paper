@@ -41,13 +41,26 @@ def test_ordinary_generation_keeps_the_prior_request_and_cache_identity():
     assert 'revision_findings' not in before
 
 
-def test_task_scoped_original_pin_enters_actual_understanding_request(monkeypatch):
+def test_effective_retrieval_budget_is_explicit_without_database_access():
+    budget={'max_read_rounds':1,'max_read_bytes':16000,'max_observations':10,'max_followup_bytes':32000}
+    context={'instruction':'当前任务要求。','_retrieval_budget':budget}
+    before=deepcopy(context)
+    result=understanding._base_request({'project_id':'no-database'},{'id':'section'},context,
+        {'snapshot_id':'snapshot','questions':[],'coverage':{}},[])
+    assert result['retrieval_budget']==budget and context==before
+    assert '_retrieval_budget' not in result
+
+
+def test_task_scoped_original_pin_enters_actual_understanding_request(client,monkeypatch):
     section={'id':'implementation','kind':'implementation'}
     context={'operation':'revise','project_grounding':{'snapshot_id':'snapshot','readings':[{'evidence_id':'head'}]},
              'project_evidence':[{'id':'head','payload':{'text':'声明'}},
                                  {'id':'pinned-body','payload':{'text':'实际完整方法'}},
                                  {'id':'navigation-only','payload':{'text':'未选择导航'}}]}
     observed=[]
+    for item in context['project_evidence']:
+        item.update(origin_type='code',origin_id='snapshot',kind='code_observation')
+        item['payload']['path']='project.ts'
     def capture(task,section,context,grounding,originals):
         observed.extend(originals)
         raise RuntimeError('stop before any provider call')

@@ -250,7 +250,8 @@ def test_finish_applies_frozen_patch_or_retains_original_without_full_rewrite(wr
         approved=value['revision_patch_contract'];patch_calls.append(approved)
         if not valid_patch:return response(original)
         target=approved['paragraphs'][1]
-        paragraph={**original['paragraphs'][1],'text':'本文仅说明模块职责。'}
+        # Public patch fields, without parser-owned normalization metadata.
+        paragraph={'text':'本文仅说明模块职责。','source_ids':[sid]}
         return response({'schema':protocols.REVISION,'candidate_hash':approved['candidate_hash'],
             'patches':[{'paragraph_id':target['paragraph_id'],'old_hash':target['old_hash'],'paragraph':paragraph}]})
     monkeypatch.setattr(provider,'generate',transport)

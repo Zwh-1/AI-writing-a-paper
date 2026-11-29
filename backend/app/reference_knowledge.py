@@ -50,19 +50,23 @@ def sync_document(file_id):
     sources = [source for source in sources if source['text'].strip()]
     previous = {item['source_id']: item['source_hash'] for item in db.rows('SELECT * FROM knowledge_chunks WHERE document_id=?', (document['id'],))}
     expected={source['id']:text_hash(source['text']) for source in sources}
+    # FTS virtual tables cannot index equality on source_id. Scan once, then
+    # repair only missing rows instead of scanning the entire FTS per source.
+    indexed={r['source_id'] for r in db.rows('SELECT ft.source_id FROM source_fts ft CROSS JOIN sources s WHERE s.id=ft.source_id AND s.file_id=?',(file_id,))}
     expected_state='ready' if sources else 'empty' if original['status']=='ready' else 'pending'
     expected_digest=text_hash(db.dumps({'blob':original['sha256'],'chunks':expected}))
     if previous==expected and document['content_hash']==expected_digest and document['state']==expected_state:
-        present=db.one('SELECT COUNT(DISTINCT ft.source_id) AS n FROM source_fts ft JOIN knowledge_chunks kc ON kc.source_id=ft.source_id WHERE kc.document_id=?',(document['id'],))['n']
-        if present==len(expected):return document
+        if expected.keys()<=indexed:return document
     current = {}
     for source in sources:
         digest = text_hash(source['text'])
         current[source['id']] = digest
         if source['id'] in previous and previous[source['id']] != digest:
             db.execute('DELETE FROM source_fts WHERE source_id=?', (source['id'],))
-        if not db.one('SELECT source_id FROM source_fts WHERE source_id=? LIMIT 1', (source['id'],)):
+            indexed.discard(source['id'])
+        if source['id'] not in indexed:
             db.execute('INSERT INTO source_fts VALUES(?,?)', (source['id'], tokens(source['text'])))
+            indexed.add(source['id'])
         db.execute('INSERT INTO knowledge_chunks VALUES(?,?,?) ON CONFLICT(document_id,source_id) DO UPDATE SET source_hash=excluded.source_hash', (document['id'], source['id'], digest))
     for removed in set(previous) - set(current):
         db.execute('DELETE FROM knowledge_chunks WHERE document_id=? AND source_id=?', (document['id'], removed))
@@ -130,7 +134,7 @@ def search_legacy(pid, query, limit=10, remote=False, rerank_override=None,file_
     if enabled and ready and vectors:
         try:
             result = retrieval.hybrid(pid, query, 'research', limit, remote=remote, force=True, knowledge=True,**source_options,**({'rerank_override':rerank_override} if rerank_override is not None else {}))
-        except ValueError as error:
+        except (ValueError,RuntimeError,ImportError) as error:
             warning.append(str(error))
             result = {'items': parsers.keyword_search(pid, query, 'research', limit, remote, knowledge=True,**source_options), 'mode': 'keyword'}
     else:
@@ -207,9 +211,12 @@ def status(pid):
     }
 
 
-def schedule_index(pid):
+def schedule_index(pid,parent_task=None):
     from . import tasks
-    return tasks.enqueue(pid, 'knowledge_index', {})
+    if parent_task:
+        from .task_runtime.task_graph import spawn
+        return spawn(parent_task,'knowledge_index',{},relation='required',required=True)
+    return tasks.enqueue(pid, 'knowledge_index',{})
 
 
 def build_index(pid, progress=None):

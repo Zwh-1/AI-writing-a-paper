@@ -1,8 +1,27 @@
 import json
 import pytest
 from test_workbench import client  # noqa: F401
-from test_paper_writing import manuscript,finish  # noqa: F401
+from test_paper_writing import manuscript as base_manuscript,finish  # noqa: F401
 from app import db,provider
+from app.writing_agent import contracts
+from app.writing_agent.common import state
+
+
+@pytest.fixture
+def manuscript(base_manuscript):
+    # These tests exercise review transport and receipts, not code grounding.
+    # Keep the production implementation-evidence preflight enabled.
+    env=base_manuscript
+    db.execute("UPDATE sections SET kind='body',title='第二章 论述' WHERE project_id=? AND kind='implementation'",(env['pid'],))
+    for section in env['sections']:
+        if section['kind']=='implementation':section.update(kind='body',title='第二章 论述')
+    # The production review manifest carries the published chapter contract.
+    # Seed one per fixture section so this transport regression exercises the
+    # same provenance contract as a real project.
+    for section in env['sections']:
+        contracts.save_contract(env['pid'],section['id'],
+            {'goal':f"验证{section['title']}的章节范围与依据。"},state(env['pid'])['revision'])
+    return env
 
 
 def inner(user):
@@ -15,8 +34,20 @@ def envelope(value):
             'usage':{},'cost':.001,'remote_id':'coverage-fixture','request_hash':'fixture'}
 
 
-def test_complete_candidates_are_cross_checked_with_all_actual_original_blocks(manuscript):
+def test_complete_candidates_are_cross_checked_with_all_actual_original_blocks(manuscript,monkeypatch):
+    from app import paper_review_sources,paper_review_wire
+    original=paper_review_sources.prepared_input_estimate;chapter_budgets=[]
+    def measured(task,system,payload,manifest,cfg):
+        expanded=paper_review_wire.expand(payload)
+        if str(expanded.get('scope','')).startswith('连续原文单元') and expanded.get('passages'):
+            expected={p['section_id'] for p in expanded['passages']}
+            assert expected=={manifest.get('section_id')}
+            assert manifest.get('contract_version_id') and manifest.get('contract_versions')
+            chapter_budgets.append(manifest['section_id'])
+        return original(task,system,payload,manifest,cfg)
+    monkeypatch.setattr(paper_review_sources,'prepared_input_estimate',measured)
     _,out=finish(manuscript)
+    assert len(set(chapter_budgets))==5
     review=out['whole_paper_review']
     actual=next(p for p in manuscript['review_calls'] if p.get('scope')=='全部当前候选原文的联合跨章核对')
     assert {p['section_id'] for p in actual['passages']}=={s['section_id'] for s in out['paper_sections']}

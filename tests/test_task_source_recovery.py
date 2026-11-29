@@ -72,6 +72,22 @@ def test_foreign_project_task_payload_is_not_read(env):
     assert 'task_scoped_recovery_evidence_ids' not in manifest
 
 
+def test_old_contract_code_evidence_is_skipped_before_current_version_validation(env):
+    e=env;old=extra_code(e)
+    contract_row=db.one('SELECT content_json FROM section_contract_versions WHERE id=?',(e['contract']['id'],))
+    content=db.loads(contract_row['content_json'],{})
+    content['evidence_ids'].append(old['id'])
+    contracts.save_contract(e['pid'],e['sid'],content,state(e['pid'])['revision'])
+    current=repository.capture(e['pid'],e['binding']['id'])
+    update_state(e['pid'],state(e['pid'])['revision'],target_snapshot_id=current['id'])
+    task=tasks.enqueue(e['pid'],'write_paper',{})
+    payload,manifest,items=prepared(e,task)
+    assert old['id'] not in {item['id'] for item in items}
+    current_code=[item for item in items if item['origin_type']=='code']
+    assert current_code and all(item['origin_id']==current['id'] for item in current_code)
+    assert any('旧快照' in gap for gap in payload['project_input_gaps'])
+
+
 def test_recovery_evidence_cannot_come_from_another_project(env):
     e=env;other=e['client'].post('/api/v1/projects',json={'title':'其他项目'}).json()['id']
     foreign=evidence.create(other,{'kind':'author_statement','origin_type':'author',

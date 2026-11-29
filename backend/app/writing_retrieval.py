@@ -54,14 +54,18 @@ def _preview(pid, ref, title, text, channel, remote, **extra):
 
 @db.read_session()
 @units.cache_inputs()
-def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=True):
+def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=True,operation='generate'):
     """Discover current permitted materials; returns handles, never read receipts."""
     _, section = _section(pid, sid)
     query = _query(query, limit)
     if channels is not None and (not isinstance(channels, (list, tuple, set)) or len(channels) > len(CHANNELS) or any(not isinstance(c, str) for c in channels)):
         raise HTTPException(422, {'code':'INVALID_TOOL_ARGUMENTS','message':'写作素材检索通道无效；请按allowed_channels修正channels_json，不改变原检索问题。',
                                   'field':'channels_json','allowed_channels':sorted(CHANNELS)})
+    explicit_channels=channels is not None
     channels = set(CHANNELS if channels is None else channels)
+    from .writing_isolation import enabled as independent_writing,original_evidence
+    independent=independent_writing(project_id=pid)
+    if independent:channels.discard('products')
     if not channels <= CHANNELS:
         raise HTTPException(422, {'code':'INVALID_TOOL_ARGUMENTS','message':'写作素材检索通道无效；请按allowed_channels修正channels_json，不改变原检索问题。',
                                   'field':'channels_json','allowed_channels':sorted(CHANNELS)})
@@ -76,77 +80,121 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     hits = []; gaps = []; started = time.perf_counter()
     from .optimization import enabled
     v2=enabled('retrieval');pool_limit=30 if v2 else limit
-    if 'literature' in channels:
-        from .knowledge_service import search as lookup
-        result = lookup(pid, query[:5000], pool_limit, remote=remote)
-        for hit in result['items']:
-            kind = 'unit' if hit.get('knowledge_unit_id') else 'source'
-            identity = hit.get('knowledge_unit_id') or hit['id']
-            try:
-                ref = _ref(pid, kind, identity, remote, file_id=hit['file_id'])
-                hits.append(_preview(pid, ref, hit.get('reference_title') or hit['name'],
-                                     hit.get('text', ''), 'literature', remote,
-                                     locator=hit.get('locator', {}), file_id=hit['file_id'],
-                                     upstream={k:hit[k] for k in ('fusion_rank','rerank_rank','rerank_score','ranking_locator') if k in hit},matched_chunks=hit.get('matched_chunks',[])))
-            except HTTPException as exc:
-                if exc.status_code not in (403, 404, 409):raise
-        gaps.extend({'reason': warning, 'channel': 'literature'} for warning in result.get('warnings', []))
-    if 'guidance' in channels:
-        from .parsers import keyword_search
-        for hit in keyword_search(pid, query, kind='all', limit=30, remote=remote):
-            original = db.one('SELECT * FROM files WHERE id=? AND project_id=?', (hit['file_id'], pid))
-            if not original or not policy.source_context(original, 'guidance')['allowed_for_intent']:continue
-            try:
-                ref = _ref(pid, 'source', hit['id'], remote, file_id=hit['file_id'])
-                hits.append(_preview(pid, ref, hit['name'], hit['text'], 'guidance', remote,
-                                     file_id=hit['file_id'], locator=db.loads(hit['locator'], {})))
-            except HTTPException as exc:
-                if exc.status_code not in (403, 404, 409):raise
-    if 'project' in channels:
-        from .writing_agent import evidence
-        # Literature and guidance have their own channels. Filter before get():
-        # validating thousands of unrelated imported units can exhaust a worker
-        # even though every one of those records would be discarded below.
-        rows = db.rows("SELECT id FROM evidence_items WHERE project_id=? AND validity IN ('current','historical') AND kind NOT IN ('literature','guidance_observation') ORDER BY created_at DESC,id", (pid,))
-        for row in rows:
-            try:
-                item = evidence.get(pid, row['id'], remote)
-                if not item['version_current'] or item['kind'] in ('literature', 'guidance_observation'):continue
-                text = item['payload'].get('text') or db.dumps(item['payload'])
-                if not _score(text, query) and ('evidence', item['id']) not in allowed:continue
-                ref = _ref(pid, 'evidence', item['id'], remote)
-                hits.append(_preview(pid, ref, item['payload'].get('title') or item['kind'], text,
-                                     'project', remote, evidence_kind=item['kind'],_full_score=_score(text,query)))
-            except HTTPException as exc:
-                if exc.status_code not in (403, 404, 409):raise
-    if 'products' in channels:
-        from .product_catalog import sql
-        from .product_service import content
-        projection, count = sql()
-        rows = db.rows('SELECT kind,id,title,search_text,section_id FROM (' + projection + ')', [pid] * count)
-        ranked = sorted((row for row in rows if row['kind'] in PRODUCT_KINDS),
-                        key=lambda row: (-_score(row['title'] + ' ' + row['search_text'], query), row['kind'], row['id']))
-        for row in ranked:
-            if not _score(row['title'] + ' ' + row['search_text'], query) and (row['kind'], row['id']) not in allowed:continue
-            try:
-                ref = _ref(pid, row['kind'], row['id'], remote)
-                if row['kind'] in refs.RECORD_TYPES:
-                    record = db.one('SELECT data FROM studio_records WHERE id=?', (row['id'],))
-                    if remote and db.loads(record['data'], {}).get('egress') == 'local_only':continue
-                value = content(pid, ref, remote)
-                hits.append(_preview(pid, ref, value['title'], value['text'], 'products', remote))
-            except HTTPException as exc:
-                if exc.status_code not in (403, 404, 409, 422):raise
-            if sum(h['channel'] == 'products' for h in hits) >= pool_limit:break
-    if 'rules' in channels:
-        project = security.require_project(pid)
-        package = db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?', (project['rule_package_id'], pid))
-        if package:
-            from .rules import applicable
-            ref = _ref(pid, 'rule_package', package['id'], remote)
-            for rule in applicable(package, section, 'generate'):
-                hits.append(_preview(pid, ref, '已发布论文规则', rule['statement'], 'rules', remote,
-                                     rule_id=rule['id'], modality=rule['modality']))
+    def recall_literature():
+        hits=[];gaps=[]
+        if 'literature' in channels:
+            from .knowledge_service import search as lookup
+            result = lookup(pid, query[:5000], pool_limit, remote=remote)
+            for hit in result['items']:
+                kind = 'unit' if hit.get('knowledge_unit_id') else 'source'
+                identity = hit.get('knowledge_unit_id') or hit['id']
+                try:
+                    ref = _ref(pid, kind, identity, remote, file_id=hit['file_id'])
+                    hits.append(_preview(pid, ref, hit.get('reference_title') or hit['name'],
+                                         hit.get('text', ''), 'literature', remote,
+                                         locator=hit.get('locator', {}), file_id=hit['file_id'],
+                                         upstream={k:hit[k] for k in ('fusion_rank','rerank_rank','rerank_score','ranking_locator') if k in hit},matched_chunks=hit.get('matched_chunks',[])))
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404, 409):raise
+            gaps.extend({'reason': warning, 'channel': 'literature'} for warning in result.get('warnings', []))
+        return hits,gaps
+    def recall_guidance():
+        hits=[];gaps=[]
+        if 'guidance' in channels:
+            from .parsers import keyword_search
+            for hit in keyword_search(pid, query, kind='guidance', limit=30, remote=remote):
+                original = db.one('SELECT * FROM files WHERE id=? AND project_id=?', (hit['file_id'], pid))
+                if not original or not policy.source_context(original, 'guidance')['allowed_for_intent']:continue
+                try:
+                    ref = _ref(pid, 'source', hit['id'], remote, file_id=hit['file_id'])
+                    hits.append(_preview(pid, ref, hit['name'], hit['text'], 'guidance', remote,
+                                         file_id=hit['file_id'], locator=db.loads(hit['locator'], {}),
+                                         guidance_score=hit.get('guidance_score'),evidence_cluster=hit.get('evidence_cluster'),
+                                         document_profile=hit.get('document_profile'),ranking_basis=hit.get('ranking_basis'),
+                                         retrieval_pipeline=hit.get('retrieval_pipeline'),
+                                         upstream={k:hit[k] for k in ('fusion_rank','rerank_rank','rerank_score','ranking_locator') if k in hit}))
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404, 409):raise
+        return hits,gaps
+    def recall_project():
+        hits=[];gaps=[]
+        if 'project' in channels:
+            from .writing_agent import evidence
+            # Literature and guidance have their own channels. Filter before get():
+            # validating thousands of unrelated imported units can exhaust a worker
+            # even though every one of those records would be discarded below.
+            head=db.one('SELECT target_snapshot_id,contract_heads_json FROM writing_project_state WHERE project_id=?',(pid,))
+            snapshot_id=head['target_snapshot_id'] if head else None
+            from .project_evidence_search import search as search_evidence
+            rows=search_evidence(pid,query,limit=max(30,pool_limit),snapshot_id=snapshot_id)
+            explicit=[identity for typ,identity in allowed if typ=='evidence']
+            known={row['id'] for row in rows}
+            rows.extend({'id':identity} for identity in explicit if identity not in known)
+            from .section_evidence_policy import resolve as evidence_policy
+            contract_id=db.loads(head['contract_heads_json'],{}).get(sid) if head else None
+            contract_row=db.one('SELECT content_json FROM section_contract_versions WHERE id=? AND project_id=?',(contract_id,pid)) if contract_id else None
+            section_policy=evidence_policy(section,db.loads(contract_row['content_json'],{}) if contract_row else {},operation=operation)
+            allow_code=explicit_channels or (operation not in {'translate','polish'} and
+                (section_policy['intent']!='literature' or section_policy['code_required']))
+            if snapshot_id and allow_code:
+                binding=db.one('SELECT b.egress_policy FROM repository_snapshots s JOIN repository_bindings b ON b.id=s.binding_id '
+                    'WHERE s.id=? AND s.project_id=?',(snapshot_id,pid))
+                if binding and (not remote or binding['egress_policy']=='selected_content'):
+                    from .project_map import ensure_snapshot
+                    from .project_retrieval import candidates as code_candidates
+                    ensure_snapshot(pid,snapshot_id)
+                    hits.extend(code_candidates(pid,snapshot_id,query,limit=pool_limit,remote=remote))
+            for row in rows:
+                try:
+                    item = evidence.get(pid, row['id'], remote)
+                    if independent and not original_evidence(item):continue
+                    if not item['version_current'] or item['kind'] in ('literature', 'guidance_observation'):continue
+                    text = item['payload'].get('text') or db.dumps(item['payload'])
+                    if not _score(text, query) and 'score' not in row and ('evidence', item['id']) not in allowed:continue
+                    ref = _ref(pid, 'evidence', item['id'], remote)
+                    hits.append(_preview(pid, ref, item['payload'].get('title') or item['kind'], text,
+                                         'project', remote, evidence_kind=item['kind'],_full_score=_score(text,query)))
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404, 409):raise
+        return hits,gaps
+    def recall_products():
+        hits=[];gaps=[]
+        if 'products' in channels:
+            from .product_catalog import sql
+            from .product_service import content
+            projection, count = sql()
+            rows = db.rows('SELECT kind,id,title,search_text,section_id FROM (' + projection + ')', [pid] * count)
+            ranked = sorted((row for row in rows if row['kind'] in PRODUCT_KINDS),
+                            key=lambda row: (-_score(row['title'] + ' ' + row['search_text'], query), row['kind'], row['id']))
+            for row in ranked:
+                if not _score(row['title'] + ' ' + row['search_text'], query) and (row['kind'], row['id']) not in allowed:continue
+                try:
+                    ref = _ref(pid, row['kind'], row['id'], remote)
+                    if row['kind'] in refs.RECORD_TYPES:
+                        record = db.one('SELECT data FROM studio_records WHERE id=?', (row['id'],))
+                        if remote and db.loads(record['data'], {}).get('egress') == 'local_only':continue
+                    value = content(pid, ref, remote)
+                    hits.append(_preview(pid, ref, value['title'], value['text'], 'products', remote))
+                except HTTPException as exc:
+                    if exc.status_code not in (403, 404, 409, 422):raise
+                if sum(h['channel'] == 'products' for h in hits) >= pool_limit:break
+        return hits,gaps
+    def recall_rules():
+        hits=[];gaps=[]
+        if 'rules' in channels:
+            project = security.require_project(pid)
+            package = db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?', (project['rule_package_id'], pid))
+            if package:
+                from .rules import applicable
+                ref = _ref(pid, 'rule_package', package['id'], remote)
+                for rule in applicable(package, section, operation):
+                    hits.append(_preview(pid, ref, '已发布论文规则', rule['statement'], 'rules', remote,
+                                         rule_id=rule['id'], modality=rule['modality']))
+        return hits,gaps
+    from .ai_runtime.fanout import run as recall
+    branches=recall(pid,{'literature':recall_literature,'guidance':recall_guidance,'project':recall_project,'products':recall_products,'rules':recall_rules})
+    for channel in ["literature","guidance","project","products","rules"]:
+        selected_hits,selected_gaps=branches[channel];hits.extend(selected_hits);gaps.extend(selected_gaps)
     if source_refs is not None:
         hits = [h for h in hits if (h['source_ref']['type'], h['source_ref']['id']) in allowed or
                 h.get('file_id') and ('file', h['file_id']) in allowed]
@@ -155,7 +203,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     for hit in hits:
         key = (hit['source_ref']['type'], hit['source_ref']['id'], hit.get('rule_id'))
         unique.setdefault(key, hit)
-    ranked = sorted(unique.values(), key=lambda hit: (-_score(hit['preview_text'] + hit['title'], query), hit['channel'], hit['id']))
+    ranked = sorted(unique.values(), key=lambda hit: (-(hit['guidance_score'] if hit.get('guidance_score') is not None else _score(hit['preview_text'] + hit['title'], query)), hit['channel'], hit['id']))
     # Round-robin the channels so large document collections cannot suppress
     # the current project's observations and research products.
     chosen = []; groups = {channel: [h for h in ranked if h['channel'] == channel] for channel in sorted(channels)}
@@ -287,11 +335,28 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
         ref = candidate.get('source_ref', candidate)
         if experiment_scope is not None and not any(all(ref.get(k)==r.get(k) for k in ('type','id','version')) for r in experiment_scope):raise HTTPException(403,'材料超出实验登记范围')
         refs.validate(pid, [ref], remote=remote)
-        key = (ref['type'], ref['id'])
+        key = (ref['type'], ref['id'],candidate.get('rule_id'))
         if key in seen:continue
-        seen.add(key); kind, identity = key
+        seen.add(key); kind, identity = key[:2]
         entry = None; target = 'derived_context'; additions = _empty_patch()
         try:
+            if kind=='rule_package':
+                package=db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?',(identity,pid))
+                from .rules import applicable as select_rules
+                from .writing_rule_use import application
+                _,selected_section=_section(pid,sid)
+                rows=select_rules(package,selected_section,operation) if package else []
+                requested=candidate.get('rule_id')
+                if requested:rows=[r for r in rows if r['id']==requested]
+                for rule in sorted(rows,key=lambda r:r['modality']!='mandatory'):
+                    text=rule['statement'];size=len(text)
+                    if size>remaining:
+                        gaps.append({'source_ref':ref,'rule_id':rule['id'],'reason':'完整规则超过读取预算，未截断或计作已读'});continue
+                    entry=_entry(pid,ref,'论文规则',text,'rule',rule_id=rule['id'],modality=rule['modality'],conditions=[rule.get('scope','global')],rule_application=application(rule,include_statement=True))
+                    groups['constraints'].append(entry);remaining-=size
+                    trace.append({'action':'read','source_ref':ref,'rule_id':rule['id'],'characters':size,'read_scope':'exact_applicable_rule','actual_use':False})
+                if not rows:gaps.append({'source_ref':ref,'rule_id':requested,'reason':'所选规则不适用于本次章节和操作'})
+                continue
             if kind in ('unit', 'source'):
                 from . import knowledge_units as units
                 if kind == 'unit':
@@ -305,6 +370,21 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                                file_id=original['id'], locator=locator, reference_ids=_book_ids(pid, original['id']) if intent == 'research' else [],
                                material_use=policy.source_context(original, intent))
                 target = 'primary_evidence' if intent == 'research' else 'guidance'
+                if intent=='guidance' and source.get('page_id'):
+                    page_row=db.one('SELECT page_number,review_state FROM pages WHERE id=?',(source['page_id'],))
+                    if page_row and page_row['review_state']=='not_applicable':raise HTTPException(409,'原件页已撤回')
+                    if page_row:
+                        from .rule_source_management import native_pages
+                        from .rule_document_profiles import profile
+                        native=native_pages(original['sha256'],original['extension'])
+                        number=page_row['page_number']
+                        context=native[number-1] if 1<=number<=len(native) else ''
+                        if context and context.strip()!=text.strip():
+                            if len(context)+len(text)<=remaining:
+                                entry['guidance_context']={'text':context,'file_sha256':original['sha256'],'page':number,
+                                    'role':'interpretation_only_not_project_evidence','scope':'native_page_not_full_image_transcription'}
+                                entry['document_profile']=profile({**original,'file_id':original['id'],'source_file':original['name'],'page_text':context})
+                            else:gaps.append({'source_ref':ref,'reason':'原页上下文超出剩余预算，本片段不认证语义完整'})
                 if kind == 'unit':
                     read_kwargs={}
                     from .optimization import enabled
@@ -342,6 +422,17 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                                file_id=value['payload'].get('file_id'))
                 target = 'guidance' if value['kind'] == 'guidance_observation' else 'primary_evidence'
                 if target == 'primary_evidence':additions['project_evidence'].append(value)
+            elif kind == 'code_range':
+                from .project_retrieval import resolve_range,observe
+                original=resolve_range(pid,identity,remote=remote)
+                head=db.one('SELECT target_snapshot_id FROM writing_project_state WHERE project_id=?',(pid,))
+                if not head or head['target_snapshot_id']!=original['snapshot_id']:
+                    raise HTTPException(409,{'code':'SNAPSHOT_MISMATCH','message':'检索范围不属于当前写作基线，请重新检索'})
+                value,receipt=observe(pid,original['snapshot_id'],original['relative_path'],original,remote=remote)
+                entry=_entry(pid,ref,original['relative_path'],value['payload']['text'],value['kind'],
+                    locator={key:receipt[key] for key in ('path','line_start','line_end','char_start','char_end')},
+                    evidence_id=value['id'],reading_receipt_ref=receipt['reading_receipt_id'],conditions=value['conditions'])
+                target='primary_evidence';additions['project_evidence'].append(value)
             else:
                 from .product_service import content
                 if kind in refs.RECORD_TYPES:
@@ -358,7 +449,7 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                 elif kind == 'fact':
                     row = db.one('SELECT * FROM facts WHERE id=? AND project_id=?', (identity, pid));additions['facts'].append(row)
                 additions['research_products'].append({key: value[key] for key in ('title', 'text', 'source_ref', 'kind', 'classification')})
-            size = len(entry['text'])
+            size = len(entry['text'])+len(entry.get('guidance_context',{}).get('text',''))
             if size > remaining:
                 gaps.append({'source_ref': ref, 'reason': '完整素材超过剩余读取预算，未截取内容'});continue
             remaining -= size; groups[target].append(entry)
@@ -381,7 +472,7 @@ def prepare(pid, sid, query, *, operation='generate', limit=8, max_chars=24000,
     """Prepare all writing lanes, reusing already read library/guidance contexts."""
     project, section = _section(pid, sid); query = _query(query, limit)
     if type(max_chars) is not int or not 200 <= max_chars <= 200000:raise HTTPException(422, '素材读取预算须为200至200000字')
-    findings = search(pid, sid, query, limit=limit, channels=channels, source_refs=source_refs, remote=remote)
+    findings = search(pid, sid, query, limit=limit, channels=channels, source_refs=source_refs, remote=remote,operation=operation)
     # Explicit handles are selected by the human/runtime; automatic search
     # results are navigation candidates and require server-side resolution.
     from .quality_experiments import scoped_refs
@@ -443,7 +534,8 @@ def prepare(pid, sid, query, *, operation='generate', limit=8, max_chars=24000,
         ref = _ref(pid, 'rule_package', package['id'], remote)
         for rule in applicable(package, section, operation):
             groups['constraints'].append(_entry(pid, ref, '论文规则', rule['statement'], 'rule', rule_id=rule['id'],
-                                                modality=rule['modality'], conditions=[rule.get('scope', 'global')]))
+                                                modality=rule['modality'], conditions=[rule.get('scope', 'global')],
+                                                rule_application=__import__('app.writing_rule_use',fromlist=['application']).application(rule,include_statement=True)))
     fids = {entry.get('file_id') for entry in groups['primary_evidence'] if entry.get('reference_ids')}
     patch['references'] = [row for row in db.rows('SELECT * FROM bibliography WHERE project_id=?', (pid,)) if row['file_id'] in fids and not db.loads(row['metadata'], {}).get('_studio_deleted')]
     trace.extend({'action': 'read', 'source_ref': entry['source_ref'], 'characters': len(entry['text']),
@@ -554,7 +646,7 @@ def for_model(bundle):
     # Every applicable rule points at the same immutable rule-package version.
     # Keep that provenance once; full rule statements already have their own
     # mandatory context field and the sealed bundle stays in the local manifest.
-    constraint_sources={};constraint_groups={};view['constraints']=[]
+    constraint_sources={};constraint_groups={};application_keys={};view['constraints']=[]
     for item in bundle['constraints']:
         if item.get('rule_id'):
             ref=item['source_ref'];constraint_sources[(ref['type'],ref['id'],ref['version'])]=deepcopy(ref)
@@ -562,6 +654,12 @@ def for_model(bundle):
             if key not in constraint_groups:
                 group={name:deepcopy(item[name]) for name in ('modality','conditions') if item.get(name)}
                 group['rule_ids']=[];constraint_groups[key]=group;view['constraints'].append(group)
+            if item.get('rule_application'):
+                application_key=db.dumps(item['rule_application'])
+                seen=application_keys.setdefault(key,set())
+                if application_key not in seen:
+                    constraint_groups[key].setdefault('rule_applications',[]).append(deepcopy(item['rule_application']))
+                    seen.add(application_key)
             if item['rule_id'] not in constraint_groups[key]['rule_ids']:
                 constraint_groups[key]['rule_ids'].append(item['rule_id'])
         else:

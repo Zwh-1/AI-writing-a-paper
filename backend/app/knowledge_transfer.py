@@ -10,7 +10,10 @@ from fastapi import HTTPException
 from . import db,security
 
 FORMAT='paper-knowledge-bundle-v3'
-EXCLUDE={'settings','schema_migrations','backups','format_profiles','collaboration_users','collaboration_sessions','project_members','collaboration_presence','collaboration_events','sync_operations','sync_conflicts','sync_record_conflicts','knowledge_transfer_receipts','studio_oauth','mcp_auth_sessions','mcp_server_grants','mcp_server_requests','mcp_legacy_inputs'}
+EXCLUDE={'expense_manifest_cache_v1','settings','schema_migrations','backups','format_profiles','collaboration_users','collaboration_sessions','project_members','collaboration_presence','collaboration_events','sync_operations','sync_conflicts','sync_record_conflicts','knowledge_transfer_receipts','studio_oauth','mcp_auth_sessions','mcp_server_grants','mcp_server_requests','mcp_legacy_inputs'}
+EXCLUDE.update({'runtime_resource_leases','runtime_rate_events','runtime_resource_metrics'})
+EXCLUDE.update({'project_retrieval_indexes','project_search_contents','project_search_units',
+    'project_search_files','project_evidence_search'})
 SETTING_PREFIXES=('rule_source_precedence:','research_policy:','format:','template:','graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:','knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:','expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:')
 MAX_RAW=2_000_000_000
 
@@ -228,7 +231,7 @@ def validate(raw):
         manifest=json.loads(z.read('manifest.json'))
         if manifest.get('format')!=FORMAT or not re.fullmatch('[a-f0-9]{32}',manifest.get('project_id','')):raise ValueError('完整知识包格式无效')
         from .writing_agent.migrations import CURRENT
-        if manifest.get('schema') not in (16,17,CURRENT):raise ValueError('此知识包版本需要先由兼容版本升级')
+        if manifest.get('schema') not in (16,17,28,CURRENT):raise ValueError('此知识包版本需要先由兼容版本升级')
         if set(names)!=set(manifest.get('files',{}))|{'manifest.json'}:raise ValueError('知识包清单不完整')
         with db.connect() as c:specs=schema(c)
         if set(manifest.get('tables',{}))-set(specs):raise ValueError('知识包包含不允许的表')
@@ -271,7 +274,7 @@ def restore(raw,body):
     if body.get('expected_sha256')!=digest:raise ValueError('请先预览并核对知识包哈希')
     mode=body.get('mode','isolated')
     if mode not in ('isolated','restore','fork'):raise ValueError('导入策略无效')
-    if mode=='fork' and any(tables.get(table) for table in ('ai_context_receipts','quality_experiments','provider_attempt_details','ai_task_execution','deepagent_runs')):
+    if mode=='fork' and any(tables.get(table) for table in ('ai_context_receipts','quality_experiments','provider_attempt_details','ai_task_execution','deepagent_runs','context_bundles')):
         raise HTTPException(409,'该知识包包含绑定原项目和请求hash的执行证据，不能改写为新项目身份；请使用隔离恢复或原身份恢复。')
     pid=manifest['project_id']
     if mode=='restore' and db.one('SELECT id FROM projects WHERE id=?',(pid,)):raise HTTPException(409,'本机已有该项目，请使用隔离恢复或新项目分支')
@@ -302,6 +305,9 @@ def restore(raw,body):
                 if table=='project_map_contents':continue
                 for row in rows:
                     if table=='project_map_files':row={**row,'content_id':content_mapping[row['content_id']]}
+                    if table=='work_units' and db.loads(row.get('contract_json'),{}).get('scheduler')=='cooperation.v1' and row['status']=='running':
+                        row={**row,'status':'ready','execution_state':'ready','lease_epoch':row['lease_epoch']+1}
+                    if table=='memory_derivations' and row['state']=='running':row={**row,'state':'queued','lease_epoch':row['lease_epoch']+1,'lease_until':None}
                     if table in ('audit','task_events','rule_decisions','request_execution_events','ai_runtime_events') and isinstance(row.get('id'),int):row={k:v for k,v in row.items() if k!='id'}
                     columns=list(row);verb='INSERT OR REPLACE' if table=='project_change_clock' else 'INSERT'
                     target.execute(verb+' INTO "'+table+'"('+','.join('"'+c+'"' for c in columns)+') VALUES('+','.join('?' for _ in columns)+')',tuple(row[c] for c in columns))

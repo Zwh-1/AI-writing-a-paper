@@ -1,3 +1,4 @@
+import RuleSemanticEditor from "./rules/RuleSemanticEditor";
 import { useEffect, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
 import { api, send } from "./client";
@@ -8,6 +9,10 @@ export const checkerLabels: Record<string, string> = {
   word_max: "最多字数",
   word_range: "字数范围",
   reference_min: "最少引用文献",
+  reference_foreign_min: "最少外文文献篇数",
+  keyword_min: "最少关键词数量",
+  keyword_max: "最多关键词数量",
+  section_order: "章节先后顺序",
   reference_recent: "近年文献比例",
   reference_foreign_ratio: "外文文献比例",
   required_sections: "必需章节",
@@ -26,6 +31,7 @@ export const scopeLabels: Record<string, string> = {
   introduction: "绪论",
   literature: "文献综述",
   literature_review: "文献综述",
+  requirements: "需求分析",
   system_design: "系统设计",
   implementation: "系统实现",
   results: "结果 / 测试",
@@ -103,7 +109,7 @@ export function defaultValue(checker: string): any {
     return { years: 5, minimum: 0.5, anchor_year: new Date().getFullYear() };
   if (checker === "format_value") return { key: "font_size", expected: 12 };
   if (
-    ["required_terms", "forbidden_terms", "required_sections"].includes(checker)
+    ["required_terms", "forbidden_terms", "required_sections", "section_order"].includes(checker)
   )
     return [];
   if (checker === "reference_foreign_ratio") return 0.2;
@@ -149,7 +155,7 @@ export default function RuleEditor({
   const numeric = [
     "word_min",
     "word_max",
-    "reference_min",
+    "reference_min", "reference_foreign_min", "keyword_min", "keyword_max",
     "heading_min",
     "figure_min",
     "table_min",
@@ -427,7 +433,7 @@ export default function RuleEditor({
             {[
               "required_terms",
               "forbidden_terms",
-              "required_sections",
+              "required_sections", "section_order",
             ].includes(draft.checker) && (
               <label className="field">
                 <span>
@@ -618,6 +624,7 @@ export default function RuleEditor({
                 placeholder="记录适用条件、取舍原因或导师的明确说明"
               />
             </label>
+            <RuleSemanticEditor rule={rule} chapterOptions={scopeLabels} onSaved={() => { onSaved?.(); onClose(); }} />
             {error && (
               <p className="alert" role="alert">
                 {error}

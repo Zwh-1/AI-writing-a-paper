@@ -250,7 +250,9 @@ def test_scoped_live_versions_still_reject_changes_to_a_supplied_file():
 
 
 @pytest.mark.parametrize('directed_read',[False,True])
-def test_real_writer_understands_code_before_draft_and_audits_rules(env,monkeypatch,directed_read):
+@pytest.mark.parametrize('force_fresh',[False,True])
+def test_real_writer_understands_code_before_draft_and_audits_rules(env,monkeypatch,directed_read,force_fresh):
+    db.set_setting('provider',{**provider.config(),'context_limit':128000})
     calls=[]
     def transport(system,user,images=None):
         payload=db.loads(user);calls.append(payload)
@@ -278,7 +280,7 @@ def test_real_writer_understands_code_before_draft_and_audits_rules(env,monkeypa
             'brief_points':[p['id'] for p in payload['writing_brief']['points']],
             'claim_spans':[{'local_id':'c','text':text,'evidence_ids':[code['id']]}]}]})
     monkeypatch.setattr(provider,'generate',transport)
-    task=tasks.enqueue(env['pid'],'write',{'section_id':env['sid'],'base_revision_id':None,'operation':'generate'})
+    task=tasks.enqueue(env['pid'],'write',{'section_id':env['sid'],'base_revision_id':None,'operation':'generate','force_project_understanding':force_fresh})
     assert tasks.run_one()
     stored=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
     assert stored['status']=='succeeded',stored['error']
@@ -291,6 +293,7 @@ def test_real_writer_understands_code_before_draft_and_audits_rules(env,monkeypa
 
 
 def test_failed_project_understanding_stops_before_generic_drafting(env,monkeypatch):
+    db.set_setting('provider',{**provider.config(),'context_limit':128000})
     calls=[]
     def transport(system,user,images=None):
         payload=db.loads(user);calls.append(payload)
@@ -335,6 +338,9 @@ def test_repeated_writing_reuses_persistent_project_understanding(env,monkeypatc
     monkeypatch.setattr(provider,'generate',transport)
     results=[]
     for _ in range(2):
+        if results:
+            # A complete legacy-style cache hit must also populate the new shared cards.
+            db.execute('DELETE FROM project_fact_cards WHERE project_id=?',(env['pid'],))
         task=tasks.enqueue(env['pid'],'write',{'section_id':env['sid'],'base_revision_id':None,'operation':'generate'})
         assert tasks.run_one()
         result=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
@@ -345,6 +351,7 @@ def test_repeated_writing_reuses_persistent_project_understanding(env,monkeypatc
     assert cache and db.loads(cache['packet_json'])['status']=='complete'
     assert db.loads(cache['packet_json'])['chapter_read_requests']==[]
     assert results[1]['manifest']['project_understanding_cache_hit'] is True
+    assert db.one('SELECT COUNT(*) n FROM project_fact_cards WHERE project_id=?',(env['pid'],))['n']>0
     from app import project_map
     view=project_map.snapshot_view(env['pid'],env['snapshot']['id'])
     assert any(feature['kind']=='workflow' and feature['name']=='权限判断' for feature in view['features'])
@@ -523,6 +530,8 @@ def test_diagnostic_frozen_binding_is_visible_in_reading_and_preflight(env):
     from app.paper_study import inventory,risks_for
     db.execute('UPDATE repository_bindings SET root_path_local=? WHERE id=?',
                ('D:/workspace/.runtime/diagnostics/frozen-source-example',env['binding']['id']))
+    from app.project_source_identity import set_identity
+    set_identity(env['pid'],env['binding']['id'],{'source_kind':'frozen_copy','copied_from':'D:/workspace/actual-project'})
     dossier,_=grounding.collect(env['pid'],env['snapshot']['id'],{'kind':'body'},'allowed')
     assert dossier['source_binding_kind']=='diagnostic_frozen_copy'
     inv=inventory(env['pid'],env['snapshot']['id'])
@@ -535,3 +544,28 @@ def test_diagnostic_frozen_binding_is_visible_in_reading_and_preflight(env):
 def reply(value):
     return {'text':db.dumps(value),'usage':{'input_tokens':1,'output_tokens':1},'cost':0,
             'remote_id':'synthetic','request_hash':'synthetic'}
+
+
+def test_forced_understanding_only_reuses_completed_requests_from_its_own_task(monkeypatch):
+    context={'project_understanding':{'hash':'verified','run_ids':['completed-run']}}
+    manifest={'project_understanding_hash':'verified'}
+    monkeypatch.setattr(db,'one',lambda sql,args:{'id':args[0]} if args[1]=='current-task' else None)
+    assert understanding._understood_in_this_task({'id':'current-task'},context,manifest)
+    assert not understanding._understood_in_this_task({'id':'new-task'},context,manifest)
+    assert not understanding._understood_in_this_task({'id':'current-task'},context,{'project_understanding_hash':'changed'})
+
+
+def test_preparation_checkpoint_covers_only_returned_priced_owned_responses(client,monkeypatch):
+    pid=project(client);t=tasks.enqueue(pid,'write_paper',{})
+    monkeypatch.setattr(tasks,'_validate_model_source_inputs',lambda *a:None)
+    monkeypatch.setattr(tasks,'_validate_model_presend',lambda *a:None)
+    response=security.put_blob(db.dumps({'observations':[]}).encode())
+    for identity,status,cost,stage in [('known','completed',.1,'project_understanding'),
+            ('unknown','outcome_unknown',None,'project_understanding'),
+            ('unpriced','completed',None,'project_understanding'),
+            ('draft','completed',.1,'draft'),('unreferenced','completed',.1,'project_understanding')]:
+        db.execute('INSERT INTO generation_runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (identity,t['id'],pid,status,'mock','openai',db.dumps({'writing_stage':stage,'output_blob':response}),'{}',cost,.2,None,None,db.now()))
+    output={'project_understanding_checkpoint':{'version':understanding.CHECKPOINT_VERSION,'status':'complete',
+            'run_ids':['known','unknown','unpriced','draft']}}
+    assert understanding.checkpointed_run_ids(t,output)=={'known'}

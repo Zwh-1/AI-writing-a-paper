@@ -121,29 +121,30 @@ def generate(system,user,images=None,on_delta=lambda text:None):
 @provider.with_attempt_budget
 def pool_generate(system,user,on_delta=lambda text:None):
     from . import deepseek_pool
-    cfg=deepseek_pool.config();snapshot=provider._REQUEST.get() or {}
+    cfg=deepseek_pool.execution_config();snapshot=provider._REQUEST.get() or {}
     endpoints=[] if cfg['strategy'].get('mode')=='manual' or snapshot.get('config',{}).get('provider_endpoint_id') or snapshot.get('route') not in (None,'deepseek') else deepseek_pool.endpoints()
     if not endpoints:
         result=generate(system,user,on_delta=on_delta);result['pool_used']='legacy';return result
     strategy=cfg['strategy'];same_retry=int(strategy.get('retry_same_endpoint',2));last_error=None
     tried=[ep for ep in endpoints if deepseek_pool._healthy(ep)]
-    for ep in tried:
-        for attempt in range(same_retry+1):
-            try:
-                with provider._model_attempt(ep.get('id')):result,endpoint,key=_stream_generate_once(system,user,on_delta,ep)
-                deepseek_pool.mark_success(ep.get('id'))
-                if strategy.get('mode')=='round_robin':deepseek_pool.rotate()
-                result.update(pool_used='pool',pool_endpoint=endpoint.get('name') or endpoint.get('id'),pool_attempt=attempt+1)
-                return result
-            except provider.ProviderError as e:
-                last_error=e;kind=deepseek_pool.classify_error(e)
-                deepseek_pool.mark_failure(ep.get('id'),kind or 'unknown')
-                if e.unknown or e.response_result is not None or not provider.attempts_remaining():raise
-                if kind not in strategy.get('failover_on',[]):raise
-                from .retry_policy import wait_before_retry
-                wait_before_retry(e,attempt,ep=ep)
-                if not deepseek_pool._healthy(ep):break
-        if strategy.get('mode')=='round_robin':deepseek_pool.rotate()
+    with deepseek_pool.schedule(tried) as scheduled:
+        for ep in scheduled:
+            for attempt in range(same_retry+1):
+                try:
+                    with provider._model_attempt(ep.get('id')):result,endpoint,key=_stream_generate_once(system,user,on_delta,ep)
+                    deepseek_pool.mark_success(ep.get('id'))
+                    if strategy.get('mode')=='round_robin':deepseek_pool.rotate()
+                    result.update(pool_used='pool',pool_endpoint=endpoint.get('name') or endpoint.get('id'),pool_attempt=attempt+1)
+                    return result
+                except provider.ProviderError as e:
+                    last_error=e;kind=deepseek_pool.classify_error(e)
+                    deepseek_pool.mark_failure(ep.get('id'),kind or 'unknown')
+                    if e.unknown or e.response_result is not None or not provider.attempts_remaining():raise
+                    if kind not in strategy.get('failover_on',[]):raise
+                    from .retry_policy import wait_before_retry
+                    wait_before_retry(e,attempt,ep=ep)
+                    if not deepseek_pool._healthy(ep):break
+            if strategy.get('mode')=='round_robin':deepseek_pool.rotate()
     if last_error:raise last_error
     raise provider.ProviderError('DeepSeek 多端点池没有可用的端点配置')
 

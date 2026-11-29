@@ -1,5 +1,6 @@
 """Versioned advanced layout providers and explicit adoption into the knowledge head."""
 import io
+import re
 import json
 import math
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import HTTPException
 from . import db, security, tasks
+from . import provider as model_provider
 from . import research_records as store
 from .literature_connectors import http_client,download,public_url
 
@@ -23,15 +25,24 @@ def settings(pid,body=None):
     security.require_project(pid);key='studio:parsing:'+pid;cfg=db.setting(key,{'provider':'surya-local','providers':{'surya-local':{'url':'http://127.0.0.1:8769'},'surya-modal':{'url':''},'mineru':{'url':'https://mineru.net','model':'vlm'}}})
     if body is not None:
         if body.get('provider') not in PROVIDERS:raise HTTPException(422,'解析服务类型无效')
-        values={}
+        values={};secrets={}
+        routing=body.get('routing',cfg.get('routing','selected'))
+        if routing not in ('selected','capacity'):raise HTTPException(422,'解析协同策略无效')
         for provider,data in body.get('providers',{}).items():
             if provider not in PROVIDERS or not isinstance(data,dict):raise HTTPException(422,'解析服务配置无效')
             url=str(data.get('url','')).strip().rstrip('/')
             if url and (urlsplit(url).scheme not in ('https','http') or not urlsplit(url).hostname or urlsplit(url).username):raise HTTPException(422,'解析服务地址无效')
             if provider!='surya-local' and url and urlsplit(url).scheme!='https':raise HTTPException(422,'云解析服务需要 HTTPS')
-            if 'api_key' in data:store.write_secret('parse:'+pid+':'+provider,data['api_key'])
-            values[provider]={'url':url,'model':str(data.get('model','vlm'))[:100]}
-        cfg={'provider':body['provider'],'providers':{**cfg.get('providers',{}),**values}};db.set_setting(key,cfg)
+            if 'api_key' in data:
+                if not isinstance(data['api_key'],str) or len(data['api_key'])>8192 or '\n' in data['api_key'] or '\r' in data['api_key']:raise HTTPException(422,'解析凭证须为单行文字')
+                secrets[provider]=data['api_key']
+            capacity=data.get('max_concurrency',1)
+            if type(capacity) is not int or not 1<=capacity<=4:raise HTTPException(422,'解析服务并发容量须为1至4')
+            group=data.get('resource_group','')
+            if not isinstance(group,str) or len(group)>100:raise HTTPException(422,'解析服务资源组无效')
+            values[provider]={'url':url,'model':str(data.get('model','vlm'))[:100],'max_concurrency':capacity,'resource_group':group}
+        for provider,secret in secrets.items():store.write_secret('parse:'+pid+':'+provider,secret)
+        cfg={'provider':body['provider'],'routing':routing,'providers':{**cfg.get('providers',{}),**values}};db.set_setting(key,cfg)
     return {**cfg,'providers':{provider:{**data,'key_configured':bool(store.read_secret('parse:'+pid+':'+provider))} for provider,data in cfg.get('providers',{}).items()}}
 
 def health(pid):
@@ -72,8 +83,10 @@ def document_pdf(task,original):
     return Path(original['name']).with_suffix('.pdf').name,raw
 
 def check_cancel(task):
-    row=db.one('SELECT cancel_requested FROM tasks WHERE id=?',(task['id'],))
-    if tasks.STOP.is_set() or row and row['cancel_requested']:raise InterruptedError('解析已停止；远端任务可能仍在处理，可用已保存的任务编号继续查询')
+    row=db.one('SELECT cancel_requested,attempt FROM tasks WHERE id=?',(task['id'],))
+    from .ai_runtime.admission import assert_held
+    assert_held()
+    if tasks.STOP.is_set() or row and (row['cancel_requested'] or row['attempt']!=task.get('attempt',row['attempt'])):raise InterruptedError('解析已停止；远端任务可能仍在处理，可用已保存的任务编号继续查询')
 
 def normalize_blocks(payload):
     from services.pdf_layout import text_issues
@@ -96,21 +109,39 @@ def normalize_blocks(payload):
         if (not text or isinstance(text,str) and not text.strip()) and (figure or formula):text='[图片区域，需对照原页查看]' if figure else '[公式区域，需对照原页核对]'
         if not isinstance(text,str) or len(text)>200000:raise ValueError('解析结果文本过长')
         if not text.strip():continue
+        structure=raw.get('table_structure')
+        if 'table' in label and re.search(r'<table(?:\s|>)',text,re.I):
+            from services.document_tables import html_table
+            structure=html_table(text)
+            if structure:text=structure['text']
+        if isinstance(raw.get('page'),bool) or isinstance(raw.get('page_idx'),bool):raise ValueError('解析页码不能是布尔值')
         page=int(raw.get('page',raw.get('page_idx',0)+1));bbox=raw.get('bbox')
         if page<1 or page>10000:raise ValueError('解析页码无效')
         if bbox is not None and (not isinstance(bbox,list) or len(bbox)!=4 or any(isinstance(n,bool) or not isinstance(n,(int,float)) or not math.isfinite(n) for n in bbox)):raise ValueError('解析区域坐标无效')
+        from .parse_contracts import geometry
+        geometry({'bbox':bbox,'page_size':raw.get('page_size'),'confidence':raw.get('confidence')})
         kind='figure' if figure else 'formula' if formula else ('footer' if 'footer' in label or label in ('pagenumber','page_number') else 'header') if marginal else 'heading' if label in ('heading','title','sectionheader','section_header') or raw.get('text_level') else 'table' if 'table' in label else 'paragraph'
         result.append({'page':page,'type':kind,'text':text,'bbox':bbox,'page_size':raw.get('page_size'),'order':int(raw.get('order',raw.get('position',index))),
-                       'confidence':raw.get('confidence'),'original_label':label,'coordinate_system':raw.get('coordinate_system','provider_coordinates'),
+                       'confidence':raw.get('confidence'),'image_asset':raw.get('image_asset'),'canonical_geometry':raw.get('canonical_geometry'),'canonical_cells':raw.get('canonical_cells'),'cells':structure.get('cells',[]) if structure else raw.get('cells',[]),'table_structure':structure,'original_label':label,'coordinate_system':raw.get('coordinate_system','provider_coordinates'),
                        'excluded_from_body':bool(raw.get('excluded_from_body')) or marginal,'image_path':raw.get('image_path',raw.get('img_path')),
                        'issues':list(dict.fromkeys(raw.get('issues',[])+text_issues(text)+(['figure_requires_original_view'] if figure else ['formula_needs_original_review'] if formula else [])))})
     if not result:raise ValueError('解析服务未返回可用的结构化文本')
     return sorted(result,key=lambda item:(item['page'],item['order']))
 
 def parse(task,body):
+    body={key:value for key,value in body.items() if not key.startswith('_')}
+    if 'file_ids' in body:return parse_batch(task,body)
+    from .ai_runtime import cooperation_policy
+    if cooperation_policy.for_task(task)['enabled']:return coordinated_parse(task,body)
+    return selected_parse(task,body)
+
+
+def selected_parse(task,body):
     try:
         return _parse(task,body)
     except Exception as error:
+        live=db.one('SELECT attempt FROM tasks WHERE id=?',(task['id'],))
+        if live and live['attempt']!=task.get('attempt',live['attempt']):raise
         for record in store.list_records(task['project_id'],'parse_result',body['file_id']):
             if record['data'].get('task_id')==task['id'] and record['data'].get('status')=='processing':
                 store.save(task['project_id'],'parse_result',{**record['data'],'status':'failed','error':security.redact(error)[:1500]},record['id'],record['owner_id'],record['revision'])
@@ -118,7 +149,7 @@ def parse(task,body):
 
 
 def _parse(task,body):
-    pid=task['project_id'];cfg=settings(pid);provider=body.get('provider') or cfg['provider']
+    pid=task['project_id'];cfg=body.get('_configuration') or settings(pid);provider=body.get('provider') or cfg['provider']
     if provider not in PROVIDERS:raise ValueError('解析 provider 无效')
     config=cfg['providers'].get(provider,{});base=config.get('url','').rstrip('/')
     if not base:raise ValueError('请先填写解析服务地址')
@@ -129,11 +160,23 @@ def _parse(task,body):
     job=None
     existing=store.list_records(pid,'parse_result',original['id'])
     fingerprint=store.digest([provider,base,config.get('model'),original['sha256']])
-    previous=next((row for row in reversed(existing) if row['data'].get('task_id')==task['id'] and row['data'].get('job_id') and row['data'].get('provider')==provider and row['data'].get('provider_fingerprint') in (None,fingerprint)),None)
+    previous=next((row for row in reversed(existing) if row['data'].get('task_id')==task['id'] and row['data'].get('provider')==provider and row['data'].get('provider_fingerprint') in (None,fingerprint)),None)
+    if body.get('_resume_record_id'):
+        pinned=db.one("SELECT * FROM studio_records WHERE id=? AND project_id=? AND owner_id=? AND kind='parse_result' AND deleted_at IS NULL",(body['_resume_record_id'],pid,original['id']))
+        pinned=store.unpack(pinned) if pinned else None
+        if not pinned or pinned['data'].get('provider')!=provider or pinned['data'].get('provider_fingerprint') not in (None,fingerprint):raise ValueError('原解析作业身份不一致，未新建作业')
+        previous=pinned
+    if previous:
+        from .ai_runtime.admission import bind_parser_receipt
+        bind_parser_receipt(previous['id'])
+    if previous and previous['data'].get('phase')=='submission_unknown' and not previous['data'].get('job_id'):raise ValueError('此前提交结果未明，请先核对远端状态，未重复创建任务')
+    if not previous:
+        previous=next((r for r in reversed(existing) if r['data'].get('provider')==provider and r['data'].get('provider_fingerprint')==fingerprint and r['data'].get('phase') in ('submission_unknown','uploading','processing','remote_completed') and r['data'].get('status')!='completed'),None)
+    if previous and previous['data'].get('phase')=='submission_unknown' and not previous['data'].get('job_id'):raise ValueError('相同原件提交结果未明，未重复创建远端任务')
     if previous and previous['data'].get('status')=='completed':return previous
-    if previous:job=previous['data']['job_id']
+    if previous:job=previous['data'].get('job_id')
     check_cancel(task)
-    name,data=document_pdf(task,original) if not job else (None,None)
+    name,data=document_pdf(task,original) if not job or previous['data'].get('upload_state') in ('pending','unknown') else (None,None)
     check_cancel(task)
     current=store.require_file(pid,original['id'],not local)
     if current['sha256']!=original['sha256']:raise ValueError('原件已变化，请重新提交解析。')
@@ -143,18 +186,30 @@ def _parse(task,body):
             if not key:raise ValueError('MinerU API Key 未配置')
             public_url(base);api=base if base.endswith('/api/v4') else base+'/api/v4'
             if not job:
+                intent={'provider':provider,'provider_fingerprint':fingerprint,'task_id':task['id'],'file_hash':original['sha256'],'status':'processing','phase':'submission_unknown','request_id':db.uid()}
+                previous=store.save(pid,'parse_result',intent,previous['id'] if previous else None,original['id'],previous['revision'] if previous else None)
+                before_parser_submit(task,previous)
                 response=client.post(api+'/file-urls/batch',headers=headers,json={'files':[{'name':name,'data_id':original['id']}],'enable_formula':True,'model_version':config.get('model','vlm')});response.raise_for_status();value=response.json()
                 if value.get('code') not in (None,0):raise ValueError('MinerU 拒绝任务：'+str(value.get('msg','')))
                 job=value['data']['batch_id'];upload=value['data']['file_urls'][0];public_url(upload)
+                previous=store.save(pid,'parse_result',{**previous['data'],'job_id':job,'upload_url':upload,'upload_state':'unknown','phase':'uploading'},previous['id'],original['id'],previous['revision'])
+            if previous and previous['data'].get('upload_state') in ('pending','unknown'):
+                upload=previous['data']['upload_url'];public_url(upload)
+                check_cancel(task)
                 response=client.put(upload,content=data);response.raise_for_status()
+                previous=store.save(pid,'parse_result',{**previous['data'],'upload_state':'completed','phase':'processing'},previous['id'],original['id'],previous['revision'])
         else:
             if provider=='surya-modal':public_url(base)
             if not job:
+                previous=store.save(pid,'parse_result',{'provider':provider,'provider_fingerprint':fingerprint,'task_id':task['id'],'file_hash':original['sha256'],'status':'processing','phase':'submission_unknown','request_id':db.uid()},previous['id'] if previous else None,original['id'],previous['revision'] if previous else None)
+                before_parser_submit(task,previous)
                 response=client.post(base+'/parse',headers=headers,files={'file':(name,data,'application/pdf')});response.raise_for_status();value=response.json()
-                if value.get('blocks') or value.get('pages'):return save_result(task,original,provider,value,None)
+                if value.get('blocks') or value.get('pages'):
+                    previous=remote_phase(pid,previous,'remote_completed')
+                    return save_result(task,original,provider,value,previous)
                 job=value.get('job_id') or value.get('id')
                 if not job:raise ValueError('Surya 服务未返回任务编号')
-        record=store.save(pid,'parse_result',{'provider':provider,'provider_fingerprint':fingerprint,'job_id':job,'task_id':task['id'],'file_hash':original['sha256'],'status':'processing'},previous['id'] if previous else None,original['id'],previous['revision'] if previous else None)
+        record=store.save(pid,'parse_result',{**(previous['data'] if previous else {}),'provider':provider,'provider_fingerprint':fingerprint,'job_id':job,'task_id':task['id'],'file_hash':original['sha256'],'status':'processing','phase':'processing'},previous['id'] if previous else None,original['id'],previous['revision'] if previous else None)
         deadline=time.monotonic()+max(60,min(3600,int(body.get('timeout_seconds',1800))))
         while time.monotonic()<deadline:
             check_cancel(task)
@@ -165,51 +220,93 @@ def _parse(task,body):
                 items=value.get('data',{}).get('extract_result',[])
                 item=next((item for item in items if item.get('data_id')==original['id']),items[0] if items else {});state=item.get('state')
                 if state=='done':
+                    record=remote_phase(pid,record,'remote_completed')
                     raw,_,_=download(item['full_zip_url'],maximum=300*1024*1024)
                     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                         if sum(info.file_size for info in archive.infolist())>600*1024*1024:raise ValueError('MinerU 结果解压体积过大')
                         name=next((name for name in archive.namelist() if name.endswith('_content_list.json') or name.endswith('content_list.json')),None)
                         if not name:raise ValueError('MinerU 结果缺少结构化 content_list.json')
-                        payload={'blocks':json.loads(archive.read(name))}
+                        payload={'blocks':json.loads(archive.read(name)),'_assets':import_result_assets(archive,original,task)}
                     return save_result(task,original,provider,payload,record)
-                if state in ('failed','error'):raise ValueError(str(item.get('err_msg','MinerU 解析失败')))
+                if state in ('failed','error'):
+                    record=remote_phase(pid,record,'remote_failed')
+                    raise ValueError(str(item.get('err_msg','MinerU 解析失败')))
             else:
                 state=value.get('status') or value.get('state')
                 if state in ('completed','done','succeeded'):
+                    record=remote_phase(pid,record,'remote_completed')
                     result=value.get('result')
                     if not result:
                         response=client.get(base+'/jobs/'+job+'/result',headers=headers);response.raise_for_status();result=response.json()
                     return save_result(task,original,provider,result,record)
-                if state in ('failed','error'):raise ValueError(str(value.get('error','Surya 解析失败')))
+                if state in ('failed','error'):
+                    record=remote_phase(pid,record,'remote_failed')
+                    raise ValueError(str(value.get('error','Surya 解析失败')))
             tasks.event(task['id'],'解析服务处理中',45,{'provider':provider,'job_id':job});tasks.STOP.wait(2)
     raise TimeoutError('解析等待超时，远端任务编号已保存，可从任务中心重试查询')
 
+def before_parser_submit(task,record):
+    try:
+        from .ai_runtime.admission import bind_parser_receipt
+        bind_parser_receipt(record['id']);check_cancel(task)
+    except Exception as error:
+        error.failure_phase='parser_before_submit';error.parse_request_id=record['data'].get('request_id')
+        raise
+
+
+def remote_phase(pid,record,phase):
+    if not record:return record
+    return store.save(pid,'parse_result',{**record['data'],'phase':phase},record['id'],record['owner_id'],record['revision'])
+
+
 def save_result(task,original,provider,payload,record):
+    from .parse_contracts import coverage, VERSION
     current=store.require_file(task['project_id'],original['id'])
     if current['sha256']!=original['sha256']:raise ValueError('原件已变化')
-    blocks=normalize_blocks(payload);raw=db.dumps({'blocks':blocks,'provider':provider,'file_hash':original['sha256']}).encode()
-    value={'provider':provider,'file_hash':original['sha256'],'blob_sha256':security.put_blob(raw),'status':'completed','blocks':len(blocks),'pages':max(item['page'] for item in blocks),'task_id':task['id'],'human_reviewed':False}
-    if record:value.update(job_id=record['data'].get('job_id'),provider_fingerprint=record['data'].get('provider_fingerprint'))
+    blocks=normalize_blocks(payload)
+    receipt=db.setting('parse_assets:'+task['id']+':'+original['id'],{})
+    assets=receipt.get('assets',{}) if receipt.get('file_hash')==original['sha256'] else {}
+    for block in blocks:
+        path=str(block.get('image_path') or '').replace('\\','/')
+        matches=[asset for name,asset in assets.items() if name==path or name.endswith('/'+path)] if path else []
+        block['image_asset']=matches[0] if len(matches)==1 else None
+    ledger=coverage(original,blocks)
+    from .parse_contracts import canonical_geometry
+    for block in blocks:
+        mapping=canonical_geometry(block,ledger);block['canonical_geometry']=mapping
+        if mapping['status']=='mapped':
+            sx,sy=mapping['scale'];block['canonical_cells']=[{**cell,'provider_bbox':cell.get('bbox'),'bbox':[cell['bbox'][0]*sx,cell['bbox'][1]*sy,cell['bbox'][2]*sx,cell['bbox'][3]*sy] if cell.get('bbox') else None} for cell in block.get('cells',[])]
+        elif block.get('bbox'):block['issues']=list(dict.fromkeys([*block['issues'],'geometry_mapping_required']))
+    raw=db.dumps({'blocks':blocks,'provider':provider,'file_hash':original['sha256'],'coverage':ledger,'contract':VERSION}).encode()
+    value={'provider':provider,'file_hash':original['sha256'],'blob_sha256':security.put_blob(raw),
+        'status':'completed' if ledger['complete'] else 'partial','blocks':len(blocks),'pages':len(ledger['body_pages']),
+        'coverage':ledger,'contract':VERSION,'task_id':task['id'],'human_reviewed':False}
+    if record:value.update({k:record['data'][k] for k in ('job_id','provider_fingerprint','request_id','upload_state') if k in record['data']})
     return store.save(task['project_id'],'parse_result',value,record['id'] if record else None,original['id'],record['revision'] if record else None)
 
 
 def result_preview(pid,identity,offset=0,limit=20):
     record=store.get(pid,identity,'parse_result')
     original=store.require_file(pid,record['owner_id'])
-    if record['data'].get('status')!='completed':raise HTTPException(409,'解析结果尚未完成')
+    if record['data'].get('status') not in ('completed','partial'):raise HTTPException(409,'解析结果尚未完成')
     if original['sha256']!=record['data']['file_hash']:raise HTTPException(409,'原件版本已变化，请重新解析')
     data=json.loads(security.safe_object(record['data']['blob_sha256']).read_bytes())
     blocks=normalize_blocks(data)
+    from .parse_contracts import coverage
+    ledger=coverage(original,blocks)
     head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(original['id'],))
     from .knowledge_units import parse_current
     current=bool(head and head['engine']=='studio:'+record['data']['provider']+':'+record['data']['blob_sha256'][:16] and parse_current(head,original))
     if current and original['role']=='rules' and not db.one("SELECT id FROM sources WHERE file_id=? AND method='advanced_layout' AND json_extract(locator,'$.parse_id')=?",(original['id'],head['id'])):current=False
     return {'record':record,'file_name':original['name'],'blocks':blocks[offset:offset+limit],'offset':offset,'total':len(blocks),'adopted':current,
-            'uses':['资料识别','规则整理','文献归纳','写作证据检索']}
+            'coverage':ledger,'can_adopt':ledger['complete'],'uses':['资料识别','规则整理','文献归纳','写作证据检索']}
 
 
-def layout_pages(original,blocks):
-    for number in sorted({block['page'] for block in blocks}):
+def layout_pages(original,blocks,ledger=None):
+    if ledger is None:
+        from .parse_contracts import coverage
+        ledger=coverage(original,blocks)
+    for number in range(1,ledger['expected_pages']+1):
         if not db.one('SELECT id FROM pages WHERE file_id=? AND page_number=?',(original['id'],number)):
             db.execute('INSERT INTO pages(id,file_id,page_number,title,text,images,notes,has_visual) VALUES(?,?,?,?,?,?,?,?)',
                        (db.uid(),original['id'],number,f'第 {number} 页','','[]','',1))
@@ -231,15 +328,21 @@ def project_rule_sources(original,parse_id,blocks):
         db.execute('INSERT INTO source_fts VALUES(?,?)',(identity,tokens(text)))
 
 @db.atomic
-def adopt(pid,identity,expected_revision):
+def adopt(pid,identity,expected_revision,expected_head_id=None):
     from . import knowledge_units as units
     from .parsers import tokens
     record=store.get(pid,identity,'parse_result')
+    if expected_head_id is not None:
+        selected=db.one('SELECT parse_id FROM knowledge_heads WHERE file_id=?',(record['owner_id'],))
+        if not selected or selected['parse_id']!=expected_head_id:raise HTTPException(409,'原文选择已变化，未覆盖新的人工选择')
     if record['revision']!=expected_revision or record['data'].get('status')!='completed':raise HTTPException(409,'解析结果尚未就绪或已更新')
     original=store.require_file(pid,record['owner_id'])
     if original['sha256']!=record['data']['file_hash']:raise HTTPException(409,'原文版本已变化')
     data=json.loads(security.safe_object(record['data']['blob_sha256']).read_bytes());blocks=normalize_blocks(data)
-    layout_pages(original,blocks)
+    from .parse_contracts import coverage
+    ledger=coverage(original,blocks)
+    if not ledger['complete']:raise HTTPException(409,'解析缺页，未替换原文：'+','.join(map(str,ledger['missing_pages'])))
+    layout_pages(original,blocks,ledger)
     engine='studio:'+record['data']['provider']+':'+record['data']['blob_sha256'][:16];stamp=units.input_stamp(original)
     old=db.one('SELECT id FROM knowledge_parses WHERE file_id=? AND input_hash=? AND engine=?',(original['id'],stamp,engine))
     if old:
@@ -250,17 +353,167 @@ def adopt(pid,identity,expected_revision):
     for index,block in enumerate(blocks,1):
         if block.get('excluded_from_body'):continue
         if block['type']=='heading':headings=[block['text'][:200]]
-        uid=db.uid();locator={'page':block['page'],'bbox':block['bbox'],'physical_page':original['extension']=='.pdf','coordinate_system':block['coordinate_system'],'page_size':block['page_size'],'extraction_origin':record['data']['provider'],'layout_order':block['order'],'confidence':block.get('confidence'),'image_path':block.get('image_path')}
+        uid=db.uid();mapping=block.get('canonical_geometry') or {};locator={'page':block['page'],'bbox':mapping.get('bbox'),'provider_bbox':block['bbox'],'geometry_status':mapping.get('status','unmapped'),'physical_page':ledger['physical'],'original_physical_page':original['extension']=='.pdf','coordinate_system':'pdf_points_top_left' if mapping.get('bbox') else block['coordinate_system'],'page_size':mapping.get('page_size',block['page_size']),'extraction_origin':record['data']['provider'],'layout_order':block['order'],'confidence':block.get('confidence'),'image_path':block.get('image_path'),'image_asset':block.get('image_asset'),'cells':block.get('canonical_cells') or block.get('cells',[]),'table_structure':{**block['table_structure'],'cells':block.get('canonical_cells') or block.get('cells',[])} if block.get('table_structure') else None,'rendition_id':ledger['rendition_id']}
         db.execute('INSERT INTO knowledge_units(id,parse_id,ordinal,kind,text,content_hash,locator,heading_path,origin,issues) VALUES(?,?,?,?,?,?,?,?,?,?)',(uid,parse_id,index,block['type'],block['text'],units.digest(block['text']),db.dumps(locator),db.dumps(headings),record['data']['provider'],db.dumps(['layout_and_recognition_need_original_review',*block.get('issues',[])])))
         db.execute('INSERT INTO knowledge_unit_fts VALUES(?,?)',(uid,tokens(block['text'])));units.index_chunks(uid,block['text'])
+    # Human observations remain separately addressable when a machine head changes.
+    from .document_observations import observations
+    sources=db.rows("SELECT s.*,p.page_number FROM sources s JOIN pages p ON p.id=s.page_id WHERE s.file_id=? AND s.method NOT IN ('native','native_supplement','document_rule_context','advanced_layout')",(original['id'],))
+    for offset,observation in enumerate(observations(sources,db.setting('document_observation_supersessions',{}),preserve_unverified=True),len(blocks)+1):
+        if not observation['text'].strip():continue
+        source=next((s for s in sources if s['id'] in observation['source_ids']),None)
+        if source is None:continue
+        uid=db.uid();loc={**observation['locator'],'page':source['page_number'],'source_id':source['id'],'evidence_role':'independent_human_observation','context_stream':observation['origin']+':'+source['id']}
+        db.execute('INSERT INTO knowledge_units(id,parse_id,ordinal,kind,text,content_hash,locator,heading_path,origin,issues) VALUES(?,?,?,?,?,?,?,?,?,?)',(uid,parse_id,offset,'image_observation',observation['text'],units.digest(observation['text']),db.dumps(loc),'[]',observation['origin'],db.dumps(observation['issues'])))
+        db.execute('INSERT INTO knowledge_unit_fts VALUES(?,?)',(uid,tokens(observation['text'])));units.index_chunks(uid,observation['text'])
+    db.set_setting('parse_contract:'+parse_id,ledger)
     project_rule_sources(original,parse_id,blocks)
     units.activate_parse(pid,parse_id)
     from .knowledge_lineage import changed
     changed(pid,'file',original['id'],'当前解析版本已切换，译文、随记和派生内容需复查')
-    from .knowledge_service import index_units
-    index_units(pid)
-    return {'parse_id':parse_id,'units':len(blocks),'human_reviewed':False}
+    # Structure adoption is independent of optional model availability.
+    index_job=None
+    with db.transaction() as connection:
+        connection.execute('SAVEPOINT parse_optional_index')
+        try:
+            index_job=tasks.enqueue(pid,'evidence_knowledge_build',{'file_id':original['id'],'preserve_head':True})
+        except Exception as error:
+            connection.execute('ROLLBACK TO parse_optional_index')
+            index_state={'state':'deferred','task_id':None,'full_text_available':True,'reason':security.redact(error.detail if isinstance(error,HTTPException) else error)[:500]}
+        else:index_state={'state':'queued','task_id':index_job['id'],'full_text_available':True}
+        finally:connection.execute('RELEASE parse_optional_index')
+        db.set_setting('parse_index:'+parse_id,index_state)
+    return {'parse_id':parse_id,'units':sum(not b.get('excluded_from_body') for b in blocks),'index_task_id':index_job['id'] if index_job else None,'indexing':index_state,'human_reviewed':False}
 
 def convert_doc(data):
     from .word_conversion import convert_doc as convert
     return convert(data)
+
+
+def import_result_assets(archive,original=None,task=None):
+    from pathlib import PurePosixPath
+    assets={}
+    for entry in archive.infolist():
+        path=PurePosixPath(entry.filename.replace('\\','/'))
+        if path.is_absolute() or '..' in path.parts or ':' in str(path):raise ValueError('解析结果图片路径无效')
+        if path.suffix.lower() not in ('.png','.jpg','.jpeg','.webp','.tif','.tiff','.bmp'):continue
+        if entry.file_size>50*1024*1024:raise ValueError('解析结果图片过大')
+        data=archive.read(entry)
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width*image.height>50_000_000:raise ValueError('解析结果图片像素过大')
+            image.verify()
+        assets[str(path)]={'sha256':security.put_blob(data),'extension':path.suffix.lower(),'archive_member':str(path)}
+    if original and task:db.set_setting('parse_assets:'+task['id']+':'+original['id'],{'file_hash':original['sha256'],'assets':assets})
+    return assets
+
+
+def coordinated_parse(task,body):
+    from .ai_runtime import cooperation_policy,admission
+    policy=cooperation_policy.for_task(task);pid=task['project_id']
+    snapshot=policy.get('parser_snapshot');cfg=(snapshot or {}).get('configuration') or settings(pid)
+    live=settings(pid);selected=body.get('provider')
+    candidates=[selected] if selected else ([cfg['provider']] if cfg.get('routing','selected')=='selected' else [cfg['provider'],*sorted(PROVIDERS-{cfg['provider']})])
+    # A saved remote job always pins its provider; recovery polls it rather than resubmitting elsewhere.
+    records=store.list_records(pid,'parse_result',body['file_id'])
+    prior=next((row for row in reversed(records) if row['data'].get('task_id')==task['id'] and row['data'].get('provider') in PROVIDERS and (row['data'].get('status') in ('completed','partial') or row['data'].get('phase') in ('submission_unknown','uploading','processing','remote_completed'))),None)
+    unresolved=db.one("SELECT * FROM studio_records WHERE project_id=? AND kind='parse_result' AND owner_id=? AND json_extract(data,'$.phase') IN ('submission_unknown','uploading','processing','remote_completed') AND COALESCE(json_extract(data,'$.status'),'') NOT IN ('completed','partial') ORDER BY created_at DESC,rowid DESC LIMIT 1",(pid,body['file_id']))
+    if unresolved:
+        if unresolved.get('deleted_at'):raise model_provider.ProviderError('此前解析作业仍待核对，原记录已移除；未新建作业',unknown=True)
+        prior=store.unpack(unresolved)
+    if prior:candidates=[prior['data']['provider']]
+    eligible=[]
+    for name in candidates:
+        if name not in PROVIDERS:raise ValueError('解析provider无效')
+        data=cfg.get('providers',{}).get(name,{})
+        if not data.get('url'):continue
+        current=live.get('providers',{}).get(name,{})
+        if snapshot and {k:v for k,v in data.items() if k!='key_configured'}!={k:v for k,v in current.items() if k!='key_configured'}:
+            continue
+        secret=store.read_secret('parse:'+pid+':'+name)
+        if snapshot:
+            import hashlib
+            if hashlib.sha256(secret.encode()).hexdigest()!=snapshot['credentials'].get(name):continue
+        local=name=='surya-local' and urlsplit(data['url']).hostname in ('127.0.0.1','localhost','::1')
+        if not local and not secret:continue
+        original=store.require_file(pid,body['file_id'])
+        if not local and not security.file_allows_remote(original['id'],pid):continue
+        group=data.get('resource_group') or store.digest([data['url'],data.get('model'),'local' if local else secret])
+        eligible.append((name,data,'parser:'+group))
+    if not eligible:raise ValueError('没有符合任务配置快照、凭证及外发权限的解析服务')
+    from .ai_runtime.work_plan import CURRENT
+    unit=CURRENT.get();unit_id=(unit or {}).get('id')
+    started=time.monotonic()
+    while True:
+        admission.check(task)
+        with db.transaction():
+            def load(item):return db.one("SELECT COUNT(*) AS n FROM runtime_resource_leases WHERE resource_key=? AND state IN ('active','unknown')",(item[2],))['n']
+            for name,data,resource in sorted(eligible,key=load):
+                original=store.require_file(pid,body['file_id'])
+                fingerprint=store.digest([name,data['url'],data.get('model'),original['sha256']])
+                context_key='parse-job:'+store.digest([pid,body['file_id'],name,fingerprint])
+                unknown=db.one("SELECT lease_id,task_id,task_epoch FROM runtime_resource_leases WHERE resource_key=? AND state='unknown'",(context_key,))
+                if unknown and not prior:
+                    previous_task=db.one('SELECT status,attempt FROM tasks WHERE id=?',(unknown['task_id'],))
+                    history=db.one("SELECT id FROM studio_records WHERE project_id=? AND owner_id=? AND kind='parse_result' AND json_extract(data,'$.provider')=? AND json_extract(data,'$.phase') IN ('submission_unknown','uploading','processing') LIMIT 1",(pid,body['file_id'],name))
+                    if not history and previous_task and (previous_task['status']!='running' or previous_task['attempt']!=unknown['task_epoch']):
+                        db.execute("UPDATE runtime_resource_leases SET state='released',updated_at=? WHERE lease_id=?",(time.time(),unknown['lease_id']))
+                grant=admission.resume_parser_lease(task,context_key,unit_id) if prior else None
+                if grant:break
+                grant,_=admission._try(task,[('global:parsing',policy['parsing']),(resource,int(data.get('max_concurrency',1))),(context_key,1)],unit_id=unit_id)
+                if grant:break
+            else:grant=None
+        if grant:
+            from .ai_runtime.work_plan import CURRENT
+            unit=CURRENT.get()
+            if unit and unit.get('id'):db.execute("UPDATE work_units SET contract_json=json_set(contract_json,'$.implementation',?),updated_at=? WHERE id=?",(name,db.now(),unit['id']))
+            safe_failure=False
+            try:
+                with admission.holding(grant):
+                    try:return selected_parse(task,{**body,'provider':name,'_configuration':cfg,**({'_resume_record_id':prior['id']} if prior else {})})
+                    except Exception as error:
+                        if prior:row=db.one("SELECT * FROM studio_records WHERE id=? AND project_id=? AND owner_id=?",(prior['id'],pid,body['file_id']))
+                        else:row=db.one("SELECT * FROM studio_records WHERE project_id=? AND owner_id=? AND kind='parse_result' AND json_extract(data,'$.task_id')=? AND json_extract(data,'$.provider')=? ORDER BY created_at DESC,rowid DESC LIMIT 1",(pid,body['file_id'],task['id'],name))
+                        current=store.unpack(row) if row else None
+                        pending=current and current['data'].get('phase') in ('submission_unknown','uploading','processing') and current['data'].get('status') not in ('completed','partial')
+                        live=db.one('SELECT attempt FROM tasks WHERE id=?',(task['id'],))
+                        if live and live['attempt']!=task.get('attempt',live['attempt']):
+                            if pending and getattr(error,'failure_phase',None)!='parser_before_submit':error.unknown=True
+                            raise
+                        rejection=isinstance(error,httpx.HTTPStatusError) and 400<=error.response.status_code<500
+                        safe_failure=bool(not (current or {}).get('data',{}).get('job_id') and (isinstance(error,(httpx.ConnectError,httpx.ConnectTimeout)) or rejection or getattr(error,'failure_phase',None)=='parser_before_submit'))
+                        if safe_failure and current:remote_phase(pid,current,'failed_before_submit')
+                        if pending and not safe_failure:
+                            admission.bind_parser_receipt(current['id'])
+                            raise model_provider.ProviderError('解析作业结果尚未确认，已保留原服务与容量；请恢复查询原任务。'+security.redact(error)[:500],unknown=True) from error
+                        raise
+            except Exception:
+                if safe_failure and cfg.get('routing')=='capacity' and not selected:
+                    eligible=[item for item in eligible if item[0]!=name]
+                    if eligible:prior=None;continue
+                raise
+        if time.monotonic()-started>=policy['wait_seconds']:raise TimeoutError('等待高级解析服务容量超时，未提交新任务')
+        if tasks.STOP.wait(.05):raise InterruptedError('解析执行器正在停止')
+
+
+def parse_batch(task,body):
+    from .ai_runtime.work_plan import run
+    identities=body.get('file_ids')
+    if not isinstance(identities,list) or not 1<=len(identities)<=100 or any(not isinstance(identity,str) for identity in identities):raise ValueError('批量解析需要1至100个原件ID')
+    identities=list(dict.fromkeys(identities));operations={};inputs={};expected={}
+    for identity in identities:
+        original=store.require_file(task['project_id'],identity);validate_original(original);expected[identity]=original['sha256']
+        def operation(identity=identity,original=original):
+            if body.get('only_missing'):
+                from .material_quality import summary
+                quality=summary(original)
+                visual=db.one('SELECT COUNT(*) AS n FROM pages WHERE file_id=? AND has_visual=1',(identity,))['n']
+                if quality['state']=='extracted' and quality['pages'] and not quality['sparse_pages'] and not visual:
+                    return {'file_id':identity,'skipped':'现有原文无待增强页面','requires_human_review':True}
+            return parse(task,{key:value for key,value in {**body,'file_id':identity}.items() if key!='file_ids'})
+        operations[identity]=operation;inputs[identity]={'file_id':identity,'sha256':original['sha256'],'provider':body.get('provider'),'only_missing':bool(body.get('only_missing'))}
+    def guard():
+        for identity,sha in expected.items():
+            if store.require_file(task['project_id'],identity)['sha256']!=sha:raise ValueError('批量解析原件已变化')
+    results=run(task,'advanced-parse','parsing',operations,inputs=inputs,guard=guard)
+    return {'files':len(identities),'results':list(results.values()),'requires_adoption':True,'requires_human_review':True}

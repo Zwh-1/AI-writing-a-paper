@@ -14,6 +14,8 @@ SPECS={
  'get_knowledge_lineage':({'kind':'string','identity':'string'},{}),
  'list_repository':({'snapshot_id':'string'},{'prefix':'string','cursor':'string'}),
  'search_code':({'snapshot_id':'string','query':'string'},{}),
+ 'search_capabilities':({'snapshot_id':'string','query':'string'},{'limit':'integer','kinds':'string'}),
+ 'read_capability':({'snapshot_id':'string','capability_id':'string'},{'token_budget':'integer','include_dependencies':'boolean'}),
  'search_literature':({'query':'string'},{'limit':'integer'}),
  'read_literature':({'source_id':'string'},{'before':'integer','after':'integer','max_chars':'integer','start':'integer','end':'integer'}),
  'list_literature_documents':({}, {'query':'string','intent':'string','limit':'integer'}),
@@ -21,16 +23,21 @@ SPECS={
  'read_document_outline':({'reading_id':'string'},{'offset':'integer','limit':'integer'}),
  'read_document_range':({'reading_id':'string','ordinal_start':'integer','ordinal_end':'integer'},{'max_chars':'integer','char_start':'integer','char_end':'integer'}),
  'record_document_findings':({'reading_id':'string','findings_json':'string'},{}),
- 'read_code':({'snapshot_id':'string','relative_path':'string','line_start':'integer','line_end':'integer'},{}),
+ 'read_code':({'snapshot_id':'string','relative_path':'string','line_start':'integer','line_end':'integer'},{'char_start':'integer','char_end':'integer'}),
  'resolve_symbol':({'snapshot_id':'string','unit_id':'string'},{}),
  'get_evidence':({'evidence_id':'string'},{}),
  'read_section':({'section_id':'string','revision_id':'string'},{}),
  'read_section_range':({'section_id':'string','revision_id':'string','node_id':'string'},{'before':'integer','after':'integer'}),
  'get_run_evidence':({'evidence_id':'string'},{}),
  'request_check':({'registered_check_id':'string','snapshot_id':'string'},{}),
+ 'read_memory':({'memory_id':'string'},{}),
+ 'search_memory':({'query':'string'},{'limit':'integer'}),
+ 'list_memory_files':({}, {'memory_id':'string'}),
+ 'read_memory_file':({'path':'string'}, {'line_start':'integer','line_end':'integer'}),
 }
 
-CODE_TOOLS={'list_repository','search_code','read_code','resolve_symbol','request_check'}
+CODE_TOOLS={'list_repository','search_code','read_code','resolve_symbol','request_check',
+            'search_capabilities','read_capability'}
 MATERIAL_ONLY_NOTE=' 本次未提供代码快照，只调查当前章节的资料、文献、规则、笔记和正文；不请求代码或执行检查，缺少代码仓库不单独构成资料写作缺口。'
 
 def schemas(include_knowledge=False,include_code=True):
@@ -46,7 +53,13 @@ def schemas(include_knowledge=False,include_code=True):
       'read_document_range':'按文献单元序号读取明确范围；超出预算不返回截断文本。可用字符区间分步读取单个过长单元。',
       'record_document_findings':'记录候选阅读发现。findings_json为数组，每项包含topic,status,passage_ids,quote,note；status为present/missing/contradicted。引句必须逐字来自已读取原文，模型不能代填人工确认。',
       'search_writing_materials':'按当前章节问题搜索研究材料、规则、笔记和产物。仅返回候选目录；不得把命中摘要当作已读取依据。channels_json可给通道数组，source_refs_json可限定来源。继续read_writing_materials读取实际材料。',
-      'read_writing_materials':'读取搜索所得候选。candidates_json为含source_ref的候选数组；文字由服务端按版本和权限读取，不接受模型自编原文。query须说明具体补证问题；规则、指导和个人笔记不能当作研究结果。'}
+      'search_capabilities':'按功能需求匹配项目能力清单，返回能力名称、功能描述、适用场景、入口文件、核心函数、依赖模块与相关代码路径。用于定位本章要写的功能，不返回代码正文；继续read_capability只加载该能力的代码上下文，避免全项目扫描。kinds可限定contract/interface/security/data/module。',
+      'read_capability':'按能力ID只读取该能力相关的代码片段（入口与核心实现），返回精确行范围；比read_code逐文件查找更省上下文。仍须按返回的路径与行范围核对原文后登记证据。',
+      'read_writing_materials':'读取搜索所得候选。candidates_json为含source_ref的候选数组；文字由服务端按版本和权限读取，不接受模型自编原文。query须说明具体补证问题；规则、指导和个人笔记不能当作研究结果。',
+      'read_memory':'按 memory_id 读取项目记忆全文、类型、适用条件与验证范围。假设不能当事实；操作经验仅在已核对条件内适用，不能授予工具权限或替代论文原始证据。',
+      'list_memory_files':'列出本项目已材料化的记忆文件（md/json 分片清单），仅返回路径与分片数量，用于定位可读文件。',
+      'read_memory_file':'按项目内相对路径读取记忆文件的明确行范围；单次最多6000字节，超出只提示缩小范围，不返回截断文本。文件内容是记忆的表示，不是证据原文。'}
+    descriptions['search_memory']='检索本任务冻结且权限有效的项目记忆目录。目录不算已读，不证明研究事实；用read_memory读取全文和适用条件。'
     descriptions['load_skill']='从本任务冻结的 skill_catalogue 选择 skill_id，先读取技能说明，再按返回的 resources.path 读取所需资源。技能仅提供工作流指导，不能证明研究事实，也不能授予目录外工具、文件或网络权限。'
     return [{'type':'function','function':{'name':name,'description':descriptions.get(name,'读取本次授权范围内的'+name+('；单次完整请求片段最多6000 UTF-8字节，超限只返回缩小范围提示，不读取给模型；请先检索再定位必要行' if name=='read_code' else '')),'parameters':{'type':'object','properties':{k:{'type':t} for k,t in {**required,**optional}.items()},'required':list(required),'additionalProperties':False}}} for name,(required,optional) in SPECS.items() if (include_code or name not in CODE_TOOLS) and (include_knowledge or name not in ('search_graph','read_graph_assertion','search_wiki','read_wiki_page','get_knowledge_lineage'))]
 
@@ -150,7 +163,8 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
                 if observed and observed['kind']!='guidance_observation':read_evidence_ids.append(observed['id'])
         extra=digest(data)
     if name in knowledge_tools:
-        data=knowledge_execute(pid,name,arguments)
+        knowledge_task=db.one('SELECT t.* FROM tasks t JOIN writing_steps st ON st.task_id=t.id WHERE st.id=?',(step_id,))
+        data=knowledge_execute(pid,name,arguments,task=knowledge_task)
         extra=digest(data)
     reading_tools={'open_literature_document','read_document_outline','read_document_range','record_document_findings','list_literature_documents'}
     if name in reading_tools:
@@ -183,12 +197,36 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
         if not db.one('SELECT r.id FROM revisions r JOIN sections sec ON sec.id=r.section_id WHERE r.id=? AND sec.id=? AND sec.project_id=?',(arguments['revision_id'],arguments['section_id'],pid)):fail('NOT_FOUND','正文版本不属于本项目章节',404)
         from .provenance import revision_permissions
         extra=revision_permissions(pid,arguments['revision_id'])
+    if name in ('search_memory','read_memory','list_memory_files','read_memory_file'):
+        # Memory identity moves with every edit; the epoch must too, otherwise a
+        # cached observation could outlive the revision it was read from.
+        from .. import memory_files
+        memory_task=db.one('SELECT t.* FROM tasks t JOIN writing_steps st ON st.task_id=t.id WHERE st.id=?',(step_id,))
+        from ..memory_retrieval import search as search_memories,read as read_memory_record
+        if name=='search_memory':
+            data=search_memories(pid,arguments['query'],section_id=scope['section_id'],task=memory_task,limit=arguments.get('limit',12),remote=True)
+            extra=digest(data)
+        elif name=='read_memory':
+            if memory_task:
+                from ..ai_runtime.policy import frozen
+                read_memory_record(pid,arguments['memory_id'],task=memory_task,section_id=scope['section_id'],remote=True,record_use=False)
+            row=db.one('SELECT revision,data FROM studio_records WHERE id=? AND project_id=? AND deleted_at IS NULL',(arguments['memory_id'],pid))
+            if not row:fail('NOT_FOUND','记忆不存在或已移除',404)
+            extra=digest([row['revision'],row['data']])
+        elif name=='list_memory_files':
+            extra=digest(memory_files.files(pid,arguments.get('memory_id','')))
+        else:
+            from ..memory_retrieval import guard_file
+            file_memory_id=guard_file(pid,arguments['path'],memory_task,scope['section_id'])
+            try:extra=memory_files.read_file(pid,arguments['path'],start=arguments.get('line_start',1),
+                end=arguments.get('line_end') or None)['sha256']
+            except Exception:fail('SOURCE_ACCESS_REVOKED','记忆文件不可读或不在本项目内',403)
     epoch=digest([channel_scope,name,extra]);old=db.one('SELECT * FROM tool_observations WHERE step_id=? AND call_id=?',(step_id,call_id))
     if old:
         if old['arguments_blob']!=blob(arguments) or old['tool_name']!=name:fail('TOOL_CALL_CONFLICT','同一调用ID不能改变参数',409)
         if old['egress_revision']!=epoch:fail('SOURCE_ACCESS_REVOKED','缓存来源权限已变化',403)
         return unblob(old['result_blob'])
-    if name in knowledge_tools or name in ('search_writing_materials','read_writing_materials','load_skill'):
+    if name in knowledge_tools or name in ('search_writing_materials','read_writing_materials','load_skill','search_memory'):
         pass
     elif name in reading_tools:
         from .. import document_reading as reader
@@ -246,7 +284,47 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
     elif name=='list_repository':
         entries=db.rows('SELECT relative_path,parse_state FROM repository_snapshot_files WHERE snapshot_id=? AND relative_path LIKE ? AND relative_path>? ORDER BY relative_path LIMIT 201',(snapshot_id,arguments.get('prefix','')+'%',arguments.get('cursor','')))
         data={'files':entries[:200],'coverage':unblob(s['manifest_blob'])['coverage'],'more_results':len(entries)>200,'next_cursor':entries[199]['relative_path'] if len(entries)>200 else None}
-    elif name=='search_code':data={'hits':repository.search(pid,snapshot_id,arguments['query'],remote=True)}
+    elif name=='search_code':
+        hits=repository.search(pid,snapshot_id,arguments['query'],limit=8,remote=True)
+        data={'hits':[{**{key:hit[key] for key in ('path','line_start','line_end','char_start','char_end','score','channel_ranks') if key in hit},
+            'preview_text':hit['text'][:240],'read_scope':'search_preview_not_evidence','text_not_read_complete':True}
+            for hit in hits],'next_action':'按命中行与字符范围read_code后才可登记证据'}
+    elif name=='search_capabilities':
+        from .. import capability_match
+        limit=arguments.get('limit',6)
+        if not 1<=limit<=12:fail('INVALID_TOOL_ARGUMENTS','能力匹配条数为1至12')
+        kinds=None
+        if arguments.get('kinds'):
+            kinds=[value.strip() for value in str(arguments['kinds']).split(',') if value.strip()]
+            if any(value not in {'contract','interface','security','data','module'} for value in kinds):
+                fail('INVALID_TOOL_ARGUMENTS','能力类型无效')
+        matched=capability_match.match(pid,snapshot_id,arguments['query'],limit=limit,
+            token_budget=4000,kinds=kinds,include_dependencies=True)
+        data={'requirement':matched['requirement'],'capabilities':[
+            {'capability_id':row['capability_id'],'name':row['name'],'summary':row['summary'],
+             'kind':row['kind'],'scenarios':row['scenarios'][:3],'entry_path':row['entry_path'],
+             'entry_symbol':row['entry_symbol'],
+             'core_symbols':[item['name'] for item in row['symbols'][:8]],
+             'dependencies':[item['name'] for item in row['dependencies'][:6]],
+             'code_paths':row['code_paths'][:8],'matched_because':row['matched_because'],
+             'confidence':row['confidence']}
+            for row in matched['capabilities']],
+            'gaps':matched['gaps'],'read_scope':'capability_catalogue_not_code_text',
+            'next_action':'选择能力后read_capability读取其入口与核心实现；不能只凭描述写实现细节'}
+    elif name=='read_capability':
+        from .. import capability_match
+        budget=arguments.get('token_budget',6000)
+        if not 600<=budget<=16000:fail('INVALID_TOOL_ARGUMENTS','能力读取预算为600至16000词元')
+        record=capability_index.get(pid,arguments['capability_id'],snapshot_id)
+        ranges,unloaded=capability_match.load_paths(pid,snapshot_id,record['code_paths'],
+            token_budget=budget,max_bytes=6000)
+        data={'capability':{'capability_id':record['capability_id'],'name':record['name'],
+               'summary':record['summary'],'kind':record['kind'],'entry_path':record['entry_path'],
+               'dependencies':[item['name'] for item in record['dependencies'][:8]],
+               'symbols':[item['name'] for item in record['symbols'][:10]]},
+              'ranges':ranges,'unloaded':unloaded,
+              'read_scope':'exact_snapshot_ranges_not_evidence',
+              'next_action':'按ranges中的路径与行范围核对原文；未加载范围不能当作已读'}
     elif name=='search_literature':
         from ..knowledge_service import search
         limit=arguments.get('limit',8)
@@ -278,14 +356,47 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
             data={key:original[key] for key in ('id','text','file_id','name','method','verified','page_number','reference_ids','reference_id','reference_title','reference_authors','reference_year','knowledge_document_version','knowledge_chunk_hash') if key in original}
             data.update(locator=compact_locator(original.get('locator')),evidence_id=observed['id'],text_scope='仅旧版原文片段；需要进一步读取上下文，不能当作已通读整篇文献',complete=False)
     elif name=='read_code':
-        data=repository.read(pid,snapshot_id,arguments['relative_path'],arguments['line_start'],arguments['line_end'],True)
+        data=repository.read(pid,snapshot_id,arguments['relative_path'],arguments['line_start'],arguments['line_end'],True,
+            char_start=arguments.get('char_start'),char_end=arguments.get('char_end'))
         if len(data['text'].encode('utf-8'))>6000:
-            data={'status':'needs_narrower_range','path':arguments['relative_path'],'requested_line_start':arguments['line_start'],'requested_line_end':arguments['line_end'],'requested_range_complete':False,'text_not_provided':True,'max_snippet_bytes':6000,'action':'先search_code定位与当前命题有关的函数，再读取较小的完整行范围；该请求不生成已观察证据。'}
+            from ..source_ranges import chunks
+            spans=[{'line_start':data['line_start']+span['line_start']-1,'line_end':data['line_start']+span['line_end']-1,
+                'char_start':data['char_start']+span['char_start'],'char_end':data['char_start']+span['char_end'],
+                'complete_lines':span['complete_lines'],'byte_count':span['byte_count']} for span in chunks(data['text'])]
+            data={'status':'needs_narrower_range','path':arguments['relative_path'],'requested_line_start':arguments['line_start'],'requested_line_end':arguments['line_end'],'requested_range_complete':False,'text_not_provided':True,'max_snippet_bytes':6000,
+                'continuation_ranges':spans[:20],'has_more_ranges':len(spans)>20,
+                'action':'按continuation_ranges中的精确行与字符范围继续read_code；尚未读取部分不能作证据。'}
         else:
-            old_e=db.one("SELECT id FROM evidence_items WHERE project_id=? AND origin_type='code' AND origin_id=? AND locator_json=? ORDER BY created_at DESC LIMIT 1",(pid,snapshot_id,db.dumps({'path':arguments['relative_path'],'line_start':arguments['line_start'],'line_end':arguments['line_end']})))
-            if old_e and 'requested_range_complete' not in evidence.get(pid,old_e['id'])['payload']:old_e=None
-            e=evidence.get(pid,old_e['id']) if old_e else evidence.create(pid,{'kind':'test_definition' if '/test' in arguments['relative_path'] else 'code_observation','origin_type':'code','origin_id':snapshot_id,'locator':{'path':arguments['relative_path'],'line_start':arguments['line_start'],'line_end':arguments['line_end']}});data['evidence_id']=e['id']
+            from ..project_retrieval import observe
+            observed,receipt=observe(pid,snapshot_id,arguments['relative_path'],data)
+            data['evidence_id']=observed['id'];data['reading_receipt_id']=receipt['reading_receipt_id']
     elif name=='resolve_symbol':data=code_index.resolve(pid,snapshot_id,arguments['unit_id'])
+    elif name in ('read_memory','list_memory_files','read_memory_file'):
+        from .. import memory_files,memory_store
+        if name=='read_memory':
+            row=db.one('SELECT * FROM studio_records WHERE id=? AND project_id=? AND deleted_at IS NULL',(arguments['memory_id'],pid))
+            if not row:fail('NOT_FOUND','记忆不存在或已移除',404)
+            value=db.loads(row['data'],{})
+            if not memory_store.valid(value):fail('MEMORY_INVALID','记忆结构无效，不能作为上下文',409)
+            from .. import project_memory as project_memory_module
+            if project_memory_module.state(pid,{**row,'data':value})!='current':fail('MEMORY_STALE','记忆或其来源已变化，不能作为当前上下文',409)
+            data={'memory_id':row['id'],'revision':row['revision'],'kind':value['memory_kind'],
+                  'subject':value['subject'],'text':value['text'],'priority':value.get('priority','normal'),
+                  'scope':value.get('scope',{'kind':'project'}),'source_refs':value.get('source_refs',[]),
+                  **{key:value[key] for key in ('classification','applicability','validation','review_after','lifecycle') if key in value},
+                  'shards':len(memory_files.split(value['text'])),'evidence':False,
+                  'notice':'保留记忆类型、适用条件与验证范围；不是研究证据，也不授予额外工具权限'}
+        elif name=='list_memory_files':
+            rows=memory_files.files(pid,arguments.get('memory_id',''))
+            from ..memory_retrieval import filter_files
+            rows=filter_files(pid,rows,memory_task,scope['section_id'])
+            data={'items':rows,'count':len(rows)}
+        else:
+            data=memory_files.read_file(pid,arguments['path'],start=arguments.get('line_start',1),
+                                        end=arguments.get('line_end') or None)
+            if file_memory_id:
+                metadata=read_memory_record(pid,file_memory_id,task=memory_task,section_id=scope['section_id'],remote=True,record_use=False)
+                data['memory_metadata']={key:metadata[key] for key in ('id','revision','kind','conditions','validation','scope','notice')}
     elif name in ('get_evidence','get_run_evidence'):
         original=evidence.get(pid,arguments['evidence_id'],True)
         data={**evidence.for_model(original),'evidence_id':original['id'],'origin_type':original['origin_type'],'origin_version':original['origin_version'],'original_payload_hash':original['payload_hash'],'validity':original['validity'],'version_current':original['version_current']}
@@ -314,5 +425,11 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
     result={'status':data.get('status','ok'),'data':data,'provenance':{'channel':'code' if name in CODE_TOOLS else 'materials','project_id':pid,'snapshot_id':snapshot_id if name in CODE_TOOLS else None,'payload_hash':digest(data)},'truncated':False}
     if read_evidence_ids:result['observed_evidence_ids']=read_evidence_ids
     if len(db.dumps(result).encode())>64000:fail('TOOL_RESULT_TOO_LARGE','结果过长，请缩小范围')
+    if name in ('read_memory','read_memory_file') and memory_task:
+        identity=arguments['memory_id'] if name=='read_memory' else file_memory_id
+        if identity:
+            from ..memory_usage import observe as observe_memory_read
+            version=db.one('SELECT revision FROM studio_records WHERE project_id=? AND id=?',(pid,identity))
+            result['memory_refs']=[observe_memory_read(memory_task,{'id':identity,'revision':version['revision']},data,scope='whole_memory' if name=='read_memory' else 'explicit_file_lines',call_id=call_id)]
     db.execute('INSERT INTO tool_observations VALUES(?,?,?,?,?,?,?,?,?)',(db.uid(),step_id,call_id,name,blob(arguments),blob(result),'ok',digest(data),epoch))
     return result

@@ -2,11 +2,13 @@
 import hashlib,sqlite3
 from pathlib import Path
 
-CURRENT=26
+CURRENT=36
 FILES=((4,'007_writing_foundation.sql'),(5,'008_writing_execution.sql'),(6,'009_writing_evaluation.sql'),(7,'010_writing_completion.sql'),(8,'012_evidence_knowledge.sql'),(9,'013_document_reading.sql'),(10,'014_graph_wiki.sql'),(11,'015_writing_integrity.sql'),(12,'016_writing_validation_indexes.sql'),(13,'017_expense_evidence.sql'),(14,'018_knowledge_operations.sql'),(15,'019_maintenance_retries.sql'),(16,'020_research_studio.sql'),(17,'021_integrated_resources.sql'),(18,'022_request_execution.sql'),(19,'023_ai_runtime.sql'),(20,'024_mcp_integration.sql'),(21,'025_langchain_optimization.sql'),(22,'026_mcp_free_providers.sql'),(23,'027_mcp_task_relations.sql'))
 
 FILES=(*FILES,(24,'028_deepagents_runtime.sql'),(25,'029_deepagent_optimization.sql'),
-       (26,'030_persistent_project_map.sql'))
+       (26,'030_persistent_project_map.sql'),(27,'031_project_retrieval.sql'),
+       (28,'032_project_index_fk_indexes.sql'),(29,'033_memory_context_protocol.sql'),
+       (30,'034_capability_index.sql'),(31,'035_memory_learning.sql'),(32,'036_memory_integrity.sql'),(33,'037_paper_plans.sql'),(34,'038_task_graph_runtime.sql'),(35,'039_task_graph_backfill.sql'),(36,'040_cooperative_execution.sql'))
 
 def statements(script):
     pending=''

@@ -46,8 +46,10 @@ def save(pid,kind,data,identity=None,owner='',expected_revision=None):
     if len(owner)>160:raise HTTPException(422,'所属对象标识过长')
     from .research_contracts import validate_record
     data=validate_record(kind,data)
+    old=get(pid,identity,kind) if identity else None
+    from .memory_store import protect as protect_memory,changed as memory_changed
+    data=protect_memory(kind,data,old)
     if identity:
-        old=get(pid,identity,kind)
         if expected_revision is None or old['revision']!=expected_revision:raise HTTPException(409,'内容已更新，请重新读取后保存')
         db.execute('INSERT INTO studio_versions VALUES(?,?,?,?,?)',(db.uid(),identity,old['revision'],db.dumps(old['data']),db.now()))
         db.execute('UPDATE studio_records SET data=?,revision=revision+1,updated_at=? WHERE id=?',(db.dumps(data),db.now(),identity))
@@ -59,13 +61,17 @@ def save(pid,kind,data,identity=None,owner='',expected_revision=None):
     if expected_revision is not None:
         from .knowledge_lineage import changed
         changed(pid,kind,identity,'研究记录版本已变化，相关派生内容需复查')
-    return get(pid,identity,kind)
+    result=get(pid,identity,kind)
+    memory_changed(result)
+    return result
 
 @db.atomic
 def remove(pid,identity,expected_revision):
     row=get(pid,identity)
     if row['revision']!=expected_revision:raise HTTPException(409,'记录已更新')
     db.execute('UPDATE studio_records SET deleted_at=?,updated_at=? WHERE id=?',(db.now(),db.now(),identity))
+    from .memory_store import changed as memory_changed
+    memory_changed(get(pid,identity,include_deleted=True),'deleted')
     from .knowledge_lineage import changed
     changed(pid,row['kind'],identity,'研究记录已删除，关联内容需复查')
     db.audit(pid,'studio_record_removed',{'id':identity,'kind':row['kind']})

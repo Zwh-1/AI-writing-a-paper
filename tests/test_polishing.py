@@ -1,3 +1,4 @@
+from rule_api_client import put as rule_api_put
 from copy import deepcopy
 import pytest
 from test_workbench import client,project,section,save,manual_package
@@ -61,7 +62,7 @@ def test_old_revision_only_package_uses_only_independent_polish_policy(client,mo
 
 def test_polish_operation_can_be_configured_and_published_separately(client):
     pid=project(client);manual_package(client,pid);rule=db.one('SELECT id FROM rules WHERE project_id=?',(pid,))
-    response=client.put(f'/api/v1/rules/{rule["id"]}/execution',json={'operations':['polish']})
+    response=rule_api_put(client,f'/api/v1/rules/{rule["id"]}/execution',json={'operations':['polish']})
     assert response.status_code==200,response.text
     package=rules.publish(pid);published=db.one('SELECT * FROM rule_packages WHERE id=?',(package['id'],))
     sid=section(client,pid);chapter=db.one('SELECT * FROM sections WHERE id=?',(sid,))

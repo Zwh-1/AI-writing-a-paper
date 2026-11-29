@@ -8,6 +8,7 @@ export default defineConfig({
   define: { __RUNTIME_FRONTEND_BUILD__: JSON.stringify(runtimeBuild) },
   server: { proxy: { "/api": "http://127.0.0.1:8765" } },
   build: {
+    emptyOutDir: false,
     sourcemap: false,
     rollupOptions: {
       output: {

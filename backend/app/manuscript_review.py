@@ -34,7 +34,10 @@ def prepare(pid,context_limit,reserved_output=8192):
     chunks=[]
     for sec,rev,paragraphs in sections:
         selected=[]
-        base={'rules':rules,'section':{'id':sec['id'],'title':sec['title'],'revision_id':rev['id']},'catalogue':catalogue,
+        from .rules import applicable as select_rules
+        from .writing_rule_use import for_context as rule_applications
+        scoped_rules=rule_applications(select_rules(package,sec,'translate' if sec['kind']=='abstract_en' else 'generate',stage='review'),include_statement=True)
+        base={'rules':scoped_rules,'section':{'id':sec['id'],'title':sec['title'],'revision_id':rev['id']},'catalogue':catalogue,
               'scope':'exact_paragraph_batch','unread_catalogue_is_evidence':False}
         for paragraph in paragraphs:
             trial={**base,'paragraphs':[*selected,paragraph]}

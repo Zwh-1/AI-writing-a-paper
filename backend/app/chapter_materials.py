@@ -9,18 +9,19 @@ from . import project_structures as structures
 from .writing_agent.common import digest
 
 KINDS={'requirements','system_design','implementation','results'}
-LANES=('database_tables','frontend_pages','api_routes','test_cases','execution_records')
+LANES=('database_tables','frontend_pages','api_routes','test_cases','execution_records','domain_facts')
 PROFILES={
-    'requirements':{'tables':1,'pages':3,'routes':4,'tests':0},
-    'system_design':{'tables':4,'pages':2,'routes':4,'tests':0},
-    'implementation':{'tables':2,'pages':3,'routes':6,'tests':1},
-    'results':{'tables':0,'pages':0,'routes':0,'tests':8},
+    'requirements':{'tables':True,'pages':True,'routes':True,'tests':False},
+    'system_design':{'tables':True,'pages':True,'routes':True,'tests':False},
+    'implementation':{'tables':True,'pages':True,'routes':True,'tests':True},
+    'results':{'tables':False,'pages':False,'routes':False,'tests':True},
 }
 
 
 def empty(snapshot_id):
     return {'schema':'chapter_materials.v1','snapshot_id':snapshot_id,'database_tables':[],
-            'frontend_pages':[],'api_routes':[],'test_cases':[],'execution_records':[],'visual_plans':[],
+            'frontend_pages':[],'api_routes':[],'test_cases':[],'execution_records':[],
+            'domain_facts':[],'visual_plans':[],'demand_hint':'',
             'gaps':[],'candidate_files':[],'readings':[],'required_evidence_ids':[],
             'coverage':{'read_bytes':0,'read_ranges':0,'complete_project_structure':False},
             'policy':'字段、页面与测试均是给定快照中的静态声明；不是部署库、界面运行截图或实测结果。图表只组织已读材料，段落须解释其具体内容和限制。'}
@@ -32,7 +33,10 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
     if not profile:return result,[]
     from .chapter_visual_plans import target_groups
     if not target_groups(section):return result,[]
-    path_set=set(paths);cache={};items=[];readings={};used=0;count=0
+    # The retrieval query is part of this section's demand, and survives
+    # available()/with_execution_records() so repeated builds stay consistent.
+    result['demand_hint']=query or ''
+    path_set=set(paths);cache={};items=[];readings={};used=0;count=0;discovery_bytes=0
     existing_ranges={}
     for item in existing:
         payload=item.get('payload',{})
@@ -40,11 +44,21 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
             existing_ranges[(payload.get('path'),payload.get('line_start'),payload.get('line_end'))]=item
 
     def read(path):
+        nonlocal discovery_bytes
         if path not in cache:
             cache[path]=repository.read(pid,snapshot_id,path,1,2000,remote=True)
+            discovery_bytes+=len(cache[path]['text'].encode('utf-8'))
             if cache[path].get('more_lines_available'):
                 result['gaps'].append({'path':path,'reason':'结构定位仅扫描前2000行，后续范围需定向补读；未视作完整文件结构'})
         return cache[path]['text']
+
+    def discover(candidates):
+        for path in candidates:
+            if path not in cache and discovery_bytes>=max_bytes*4:
+                result['coverage']['discovery_budget_exhausted']=True
+                result['gaps'].append({'reason':'本批材料定位达到读取预算；剩余文件未视为已读，可继续定向补读'})
+                break
+            yield path
 
     def register(path,start_cp,end_cp):
         nonlocal used,count
@@ -88,6 +102,8 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
         value={key:deepcopy(val) for key,val in row.items() if key not in {'source_start','source_end','imports'}}
         value.update(id='material-'+digest([snapshot_id,path,a,b,row.get('name'),row.get('kind')])[:24],
                      path=path,evidence_ids=ids,source_scope='exact_registered_source_ranges',semantic_support='not_assessed')
+        old=next((item for item in result[lane] if item['id']==value['id']),None)
+        if old:return old
         result[lane].append(value)
         return value
 
@@ -97,14 +113,14 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
     data_paths.sort(key=lambda path:(not bool(re.search(r'^(?:backend|src|prisma|database|db)/|^[^/]+\.sql$',path)),
                                      not path.endswith('.sql'),not bool(re.search(r'(?:schema|startup|bootstrap)\.',path,re.I)),len(PurePosixPath(path).parts),path))
     table_candidates=[]
-    for path in data_paths[:12] if profile['tables'] else []:
+    for path in discover(data_paths) if profile['tables'] else []:
         for row in structures.sql_tables(read(path),path):table_candidates.append((path,row))
     terms=set(re.findall(r'[a-z][a-z0-9_]{2,}',query.lower()))
     table_candidates.sort(key=lambda item:(-sum(term in item[1]['name'].lower() for term in terms),
                                           not item[1]['complete_definition'],len(item[0]),item[1]['source_start']))
     seen_names=set()
     for path,row in table_candidates:
-        if len(result['database_tables'])>=profile['tables']:break
+        if count>=max_ranges:break
         if row['name'] in seen_names:continue
         variants=[other for _,other in table_candidates if other['name']==row['name']]
         shapes={digest([other['fields'],other['primary_key'],other['unique_keys'],other['foreign_keys']]) for other in variants}
@@ -118,11 +134,11 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
     api_paths=[path for path in production if re.search(r'(?:routes?|controllers?|/http/)',path,re.I)
                and PurePosixPath(path).suffix in {'.ts','.js','.py'} and not re.search(r'/tests?/|test-support|\.test\.',path)]
     api_start=count
-    for path in sorted(api_paths,key=lambda p:(-sum(term in p.lower() for term in terms),len(PurePosixPath(p).parts),p))[:12] if profile['routes'] else []:
+    for path in discover(sorted(api_paths,key=lambda p:(-sum(term in p.lower() for term in terms),len(PurePosixPath(p).parts),p))) if profile['routes'] else []:
         for row in structures.api_routes(read(path),path):
-            if len(result['api_routes'])>=profile['routes'] or count-api_start>=2:break
+            if count>=max_ranges:break
             add(row,path,'api_routes',max(0,row['source_start']-100),min(len(read(path)),row['source_end']+150))
-        if len(result['api_routes'])>=profile['routes'] or count-api_start>=2:break
+        if count>=max_ranges:break
 
     # Resolve imports only using real relative paths or an actually read
     # tsconfig paths mapping. Convention-only guesses do not become edges.
@@ -165,8 +181,8 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
         action=0 if re.search(r'/(?:apply|create|new|submit|applications)/page\.',path) else 1 if re.search(r'/(?:credentials|records|courses|list)/page\.',path) else 2 if re.search(r'/(?:profile|dashboard|settings)/page\.',path) else 3
         return action,-sum(term in path.lower() for term in terms),len(PurePosixPath(path).parts),path
     page_paths.sort(key=page_rank)
-    for path in page_paths if profile['pages'] else []:
-        if len(result['frontend_pages'])>=profile['pages'] or count>=max_ranges:break
+    for path in discover(page_paths) if profile['pages'] else []:
+        if count>=max_ranges:break
         text=read(path);row=structures.frontend_page(text,path)
         limit=''.join(text.splitlines(keepends=True)[:45])
         row['labels']=[label for label in row['labels'] if label in limit]
@@ -274,18 +290,61 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
             break
 
     test_paths=[path for path in production if re.search(r'/tests?/|\.(?:test|spec)\.',path) and PurePosixPath(path).suffix in {'.ts','.js','.tsx','.py'}]
-    for path in sorted(test_paths,key=lambda p:(-sum(term in p.lower() for term in terms),len(PurePosixPath(p).parts),p))[:8] if profile['tests'] else []:
+    for path in discover(sorted(test_paths,key=lambda p:(-sum(term in p.lower() for term in terms),len(PurePosixPath(p).parts),p))) if profile['tests'] else []:
         if count>=max_ranges:break
         for row in structures.test_cases(read(path),path):
-            if len(result['test_cases'])>=profile['tests']:break
+            if count>=max_ranges:break
             add(row,path,'test_cases')
-        if len(result['test_cases'])>=profile['tests']:break
+        if count>=max_ranges:break
+    # Demand-driven domain facts: read only the source kinds this section's
+    # question actually needs, and only while the chapter budget still has
+    # room. A generic goal still gets a small sample of the project's own
+    # mechanism files, so the available diagram kinds do not collapse into
+    # the same few forms chapter after chapter.
+    from . import visual_demand
+    demand_words=visual_demand.demand_text(section,query,result)
+    categories=set()
+    if re.search(r'合约|链上|链下|钱包|solidity|issuer|签发|发行|mint',demand_words,re.I):categories.add('contract')
+    if re.search(r'电路|零知识|zkp?|circom|约束|证明|witness|signal',demand_words,re.I):categories.add('circuit')
+    if re.search(r'类图|类结构|对象模型|继承|UML',demand_words,re.I):categories.add('class')
+    if re.search(r'流程|分支|校验|判断|异常|require|revert',demand_words,re.I):categories.add('branch')
+    if re.search(r'角色|参与者|用例|权限|谁能',demand_words,re.I):categories.add('role')
+    if re.search(r'数据流|流向|读写|处理步骤|存储',demand_words,re.I):categories.add('data_flow')
+    if not categories:categories={'contract','circuit','class','branch','role','data_flow'}
+    pools={
+        'contract':[p for p in production if p.lower().endswith('.sol')],
+        'circuit':[p for p in production if p.lower().endswith('.circom')],
+        'class':[p for p in production if p.lower().endswith(('.ts','.tsx')) and re.search(r'services?|models?|entities|repositor|core|registry',p,re.I)],
+        'branch':[p for p in production if p.lower().endswith(('.ts','.tsx','.sol')) and re.search(r'controllers?|routes?|services?|credential|guard|issuer',p,re.I)],
+        'role':[p for p in production if p.lower().endswith(('.ts','.tsx','.json')) and re.search(r'role|permission|auth|policy|constant|/zh',p,re.I)],
+        'data_flow':[p for p in production if p.lower().endswith(('.ts','.tsx')) and re.search(r'routes?|services?|repositor',p,re.I)],
+    }
+    def domain_rank(path):
+        core=len(re.findall(r'EvolutionSBT|IssuerRegistry|SystemGuard|ReputationRegistry|credential|issuer|guard|reputation|threshold|commitment',path,re.I))
+        return -core,len(PurePosixPath(path).parts),len(path)
+    domain_picked=[]
+    if max_bytes-used>=1500 and max_ranges-count>=2:
+        from itertools import zip_longest
+        queues=[[(category,path) for path in sorted(pools.get(category,[]),key=domain_rank)]
+                for category in ('contract','circuit','class','branch','role','data_flow') if category in categories]
+        domain_picked=[entry for row in zip_longest(*queues) for entry in row if entry is not None]
+
+        for category,path in domain_picked:
+            if max_bytes-used<800 or max_ranges-count<1:break
+            try:facts=[f for f in structures.domain_facts(read(path),path) if f['category'] in categories]
+            except (ValueError,TypeError,IndexError,KeyError):continue
+            for fact in facts:
+                if count>=max_ranges:break
+                add(fact,path,'domain_facts')
     result['readings']=list(readings.values())
     result['required_evidence_ids']=list(dict.fromkeys(eid for lane in LANES
                                                         for row in result[lane] for eid in row['evidence_ids']))
     result['coverage'].update(read_bytes=used,read_ranges=count,locally_scanned_files=len(cache))
-    result['candidate_files']=list(dict.fromkeys([*data_paths[:12],*page_paths[:12],*api_paths[:8],*test_paths[:8]]))
+    result['candidate_files']=list(cache)
+    result['coverage']['discovery_bytes']=discovery_bytes
     from .chapter_visual_plans import build
+    from .table_note_policy import resolve as table_note_policy
+    result['table_note_policy']=table_note_policy(pid,section)
     result['visual_plans']=build(section,result)
     from .paper_visuals import validate_spec
     valid=[]
@@ -293,6 +352,14 @@ def collect(pid,snapshot_id,section,paths,query='',existing=(),max_bytes=24000,m
         try:plan['spec']=validate_spec(plan['spec']);valid.append(plan)
         except ValueError as error:result['gaps'].append({'kind':'visual_plan_unavailable','reason':str(error)})
     result['visual_plans']=valid
+    from .chapter_visual_plans import figure_requirements
+    if result['visual_plans']:result['picture_requirements']=figure_requirements(result)
+    else:result.pop('picture_requirements',None)
+    # A demanded diagram whose facts were not registered is an honest gap,
+    # never a generic illustration with invented nodes.
+    for gap in visual_demand.select(section,result)['gaps'][:8]:
+        entry={'kind':'demand_diagram_unavailable','diagram_kind':gap['diagram_kind'],'reason':gap['reason']}
+        if entry not in result['gaps']:result['gaps'].append(entry)
     if len(result['gaps'])>20:
         result['coverage']['additional_gap_records']=len(result['gaps'])-20
         result['gaps']=result['gaps'][:20]
@@ -306,6 +373,9 @@ def available(materials,ids):
         value[lane]=[row for row in value.get(lane,[]) if set(row['evidence_ids'])<=allowed]
     known={row['id'] for lane in LANES for row in value[lane]}
     value['visual_plans']=[row for row in value['visual_plans'] if set(row['material_ids'])<=known and set(row['evidence_ids'])<=allowed]
+    from .chapter_visual_plans import figure_requirements
+    if value['visual_plans']:value['picture_requirements']=figure_requirements(value)
+    else:value.pop('picture_requirements',None)
     value['readings']=[row for row in value['readings'] if row['evidence_id'] in allowed]
     value['required_evidence_ids']=[eid for eid in value['required_evidence_ids'] if eid in allowed]
     value['coverage']['supplied_materials']=len(known)
@@ -338,14 +408,20 @@ def with_execution_records(materials,section,evidence_rows):
                         'path':'已登记运行产物','command':str(command),'outcome':outcome,
                         'evidence_ids':[row['id']],'scope':scope,
                         'limitations':['进程退出码不自动证明每条测试用例通过，更不证明部署效果']})
-    value['execution_records']=records[:8]
+    value['execution_records']=records
     value['required_evidence_ids']=list(dict.fromkeys([*value['required_evidence_ids'],*[row['evidence_ids'][0] for row in value['execution_records']]]))
     from .chapter_visual_plans import build
     from .paper_visuals import validate_spec
+    if not value.get('table_note_policy') and section.get('project_id'):
+        from .table_note_policy import resolve as note_policy
+        value['table_note_policy']=note_policy(section['project_id'],section)
     valid=[]
     for plan in build(section,value):
         try:plan['spec']=validate_spec(plan['spec']);valid.append(plan)
         except ValueError as error:value['gaps'].append({'kind':'visual_plan_unavailable','reason':str(error)})
     value['visual_plans']=valid
+    from .chapter_visual_plans import figure_requirements
+    if value['visual_plans']:value['picture_requirements']=figure_requirements(value)
+    else:value.pop('picture_requirements',None)
     value.pop('hash',None);value['hash']=digest(value)
     return value

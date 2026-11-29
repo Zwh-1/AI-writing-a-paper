@@ -10,6 +10,9 @@ from app.writing_agent.common import state,owned,unblob,digest,blob
 
 @pytest.fixture
 def env(tmp_path,monkeypatch):
+    from app import runtime_identity
+    # Each isolated application captures its own loaded process identity.
+    monkeypatch.setattr(runtime_identity,'_LOADED',{})
     for d in ('objects','tmp','previews','exports','backups','logs'):(tmp_path/d).mkdir()
     monkeypatch.setattr(db,'DB_PATH',tmp_path/'workbench.sqlite3')
     for m in (config,security,exports,main):monkeypatch.setattr(m,'DATA',tmp_path)
@@ -21,6 +24,8 @@ def env(tmp_path,monkeypatch):
     with TestClient(main.app) as c:
         c.headers['X-CSRF-Token']=c.post('/api/v1/session',json={'token':security.BOOTSTRAP_TOKEN}).json()['csrf']
         pid=c.post('/api/v1/projects',json={'title':'证据写作测试','budget':20}).json()['id']
+        # Component fixtures exercise the writer/renderer; accepted-plan gating has its own suite.
+        db.set_setting('paper_plan_required:'+pid,False)
         # Keep the single-response coordinator fixture explicit; research tests opt in.
         db.set_setting('research_policy:'+pid,{'depth':'standard'})
         # This isolated project uses only the synthetic transport below. The

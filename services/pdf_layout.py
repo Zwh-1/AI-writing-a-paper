@@ -47,7 +47,7 @@ def split_ocr_lines(lines, width):
             if groups[-1]:
                 last = groups[-1][-1]['box']
                 gap = word['box']['x'] - last['x'] - last['width']
-                if gap > max(3 * height, width * .035):
+                if gap > max(height * .75, width * .012):
                     groups.append([])
             groups[-1].append(word)
         for group in groups:
@@ -86,11 +86,11 @@ def reading_order(items, width=None):
             continue
         if min(median(boxes[id(item)][2]-boxes[id(item)][0] for item in side) for side in (left,right))<max(height*3,extent*.06):
             continue
-        if any(boxes[id(item)][2] - boxes[id(item)][0] < extent * .5 for item in spanning):
+        if sum(boxes[id(item)][2] - boxes[id(item)][0] < extent * .5 and item.get('kind',item.get('type')) not in ('heading','caption','table','figure') for item in spanning)>max(1,min(len(left),len(right))*.10):
             continue
         gutter = min(boxes[id(item)][0] for item in right) - max(boxes[id(item)][2] for item in left)
         overlap = min(max(boxes[id(item)][3] for item in left), max(boxes[id(item)][3] for item in right)) - max(min(boxes[id(item)][1] for item in left), min(boxes[id(item)][1] for item in right))
-        if gutter < max(extent * .025, height * 1.2) or overlap < height:
+        if gutter < max(extent * .012, height * .75) or overlap < height:
             continue
         score = min(len(left), len(right))
         if best is None or score > best[0]:
@@ -104,11 +104,11 @@ def reading_order(items, width=None):
         boundary = (boxes[id(full)][1] + boxes[id(full)][3]) / 2
         band = [item for item in pending if (boxes[id(item)][1] + boxes[id(item)][3]) / 2 < boundary]
         pending = [item for item in pending if item not in band]
-        result += top_down([item for item in band if boxes[id(item)][2] <= cut])
-        result += top_down([item for item in band if boxes[id(item)][0] >= cut])
+        result += reading_order([item for item in band if boxes[id(item)][2] <= cut],width)
+        result += reading_order([item for item in band if boxes[id(item)][0] >= cut],width)
         result.append(full)
-    result += top_down([item for item in pending if boxes[id(item)][2] <= cut])
-    result += top_down([item for item in pending if boxes[id(item)][0] >= cut])
+    result += reading_order([item for item in pending if boxes[id(item)][2] <= cut],width)
+    result += reading_order([item for item in pending if boxes[id(item)][0] >= cut],width)
     return result + missing
 
 
@@ -121,7 +121,7 @@ def margin_candidates(lines, height):
         box = line_box(line)
         if box is None:
             continue
-        if box[3] <= height * .07:
+        if box[3] <= height * .07 or box[3] <= height*.09 and len(line.get('text',''))<60 and box[2]-box[0]<height*.4:
             yield index, 'header'
         elif box[1] >= height * .93:
             yield index, 'footer'

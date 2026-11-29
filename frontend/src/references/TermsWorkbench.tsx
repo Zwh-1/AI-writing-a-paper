@@ -154,7 +154,7 @@ export default function TermsWorkbench({
       >
         <article className="reference-document">
           <header className="reference-document-heading">
-            <span className="research-kicker">统一术语</span>
+            <span className="research-kicker">术语表</span>
             <h2>中英文术语表</h2>
             <p>
               {active

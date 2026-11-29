@@ -3,6 +3,15 @@ from app.writing_agent import repository
 from test_writing_agent import env  # noqa: F401
 
 
+def test_business_archive_directories_are_indexed_as_current_project_sources(env):
+    path=env['root']/'backend/src/domain/archive/calculators/progress.ts'
+    path.parent.mkdir(parents=True);path.write_text('export function progress(){ return "学业评估"; }\n',encoding='utf-8')
+    snapshot=repository.capture(env['pid'],env['binding']['id'])
+    files={row['relative_path'] for row in project_map.iter_files(env['pid'],snapshot['id'])}
+    assert 'backend/src/domain/archive/calculators/progress.ts' in files
+    assert repository.search(env['pid'],snapshot['id'],'学业评估')[0]['path']=='backend/src/domain/archive/calculators/progress.ts'
+
+
 def test_snapshot_builds_persistent_map_and_search_skips_reindex(env,monkeypatch):
     snapshot=env['snapshot']
     state=project_map.overview(env['pid'],snapshot['id'])

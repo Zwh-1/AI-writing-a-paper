@@ -1,3 +1,4 @@
+from rule_api_client import patch as rule_api_patch
 import io,json,zipfile,sqlite3,hashlib
 from pathlib import Path
 import pytest
@@ -8,6 +9,11 @@ import app.main as main
 
 @pytest.fixture
 def client(tmp_path,monkeypatch):
+    from app import runtime_identity
+    # Every fixture starts a new isolated app/database. Capture its own loaded
+    # identity; do not inherit a previous fixture's stale process snapshot.
+    # The production version gate still runs throughout each test.
+    monkeypatch.setattr(runtime_identity,'_LOADED',{})
     from app import retrieval
     from collections import OrderedDict
     monkeypatch.setattr(retrieval,'_QUERY_VECTORS',OrderedDict())
@@ -28,6 +34,9 @@ def client(tmp_path,monkeypatch):
 def project(c,title='测试论文'):
     r=c.post('/api/v1/projects',json={'title':title});assert r.status_code==200,r.text
     pid=r.json()['id']
+    # This historical corpus explicitly exercises legacy, pre-plan writing.
+    # New-plan suites verify the production default through the actual API.
+    db.set_setting('paper_plan_required:'+pid,False)
     # These fixtures provide single-response models. Research suites select auto/deep explicitly.
     db.set_setting('research_policy:'+pid,{'depth':'standard'})
     return pid
@@ -79,7 +88,7 @@ def test_rule_conflict_blocks(client):
     assert len(rules.conflicts(p))==1;assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==422
 
 def test_package_is_immutable_snapshot(client):
-    p=project(client);pack=manual_package(client,p);r=db.one('SELECT * FROM rules WHERE project_id=?',(p,));client.patch('/api/v1/rules/'+r['id'],json={'statement':'新规则'});assert '新规则' not in db.one('SELECT rules FROM rule_packages WHERE id=?',(pack,))['rules']
+    p=project(client);pack=manual_package(client,p);r=db.one('SELECT * FROM rules WHERE project_id=?',(p,));rule_api_patch(client,'/api/v1/rules/'+r['id'],json={'statement':'新规则'});assert '新规则' not in db.one('SELECT rules FROM rule_packages WHERE id=?',(pack,))['rules']
 
 def test_no_rules_no_writing_call(client):
     p=project(client);s=section(client,p);r=client.post(f'/api/v1/sections/{s}/writing-tasks',json={'base_revision_id':None});assert r.status_code==422;assert not db.rows('SELECT * FROM generation_runs')
@@ -315,7 +324,7 @@ def test_worker_survives_a_transient_database_error(client, monkeypatch):
     monkeypatch.setenv('PAPER_TASK_WATCHDOG', '0')
     calls = []
 
-    def flaky():
+    def flaky(*args,**kwargs):
         calls.append(1)
         if len(calls) == 1:
             raise sqlite3.OperationalError('attempt to write a readonly database')

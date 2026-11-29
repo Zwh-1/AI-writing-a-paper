@@ -11,25 +11,60 @@ export class ApiError extends Error {
   get code(): string | undefined { return this.detail?.code; }
   get unknownOutcome(): boolean { return !!this.detail?.unknown_outcome; }
 }
-export const setCsrf = (value: string) => { csrf = value; };
-export type ApiOptions = RequestInit & { timeout?: number };
+export const setCsrf = (value: string) => { if (csrf !== value) clearReadCache(); csrf = value; };
+export type ApiOptions = RequestInit & { timeout?: number; cacheTtl?: number };
 
 type ReadFlight = { promise: Promise<ApiEnvelope<any>>; controller: AbortController; subscribers: number };
 const reads = new Map<string, ReadFlight>();
+const completedReads = new Map<string, { until: number; value: ApiEnvelope<any>; bytes: number }>();
+let readEpoch = 0;
+let completedBytes = 0;
+export function clearReadCache() {
+  readEpoch++;
+  completedReads.clear();
+  completedBytes = 0;
+  reads.clear();
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('paper-resource-changed', clearReadCache);
+  window.addEventListener('focus', clearReadCache);
+}
+function rememberRead(key: string, value: ApiEnvelope<any>, ttl: number) {
+  const bytes = JSON.stringify(value).length * 2;
+  if (bytes > 2 * 1024 * 1024) return;
+  const old = completedReads.get(key);
+  if (old) completedBytes -= old.bytes;
+  completedReads.delete(key);
+  completedReads.set(key, { until: performance.now() + Math.min(ttl, 2000), value: structuredClone(value), bytes });
+  completedBytes += bytes;
+  while (completedReads.size > 64 || completedBytes > 8 * 1024 * 1024) {
+    const first = completedReads.keys().next().value!;
+    completedBytes -= completedReads.get(first)!.bytes;
+    completedReads.delete(first);
+  }
+}
 
 /** Complete contract for callers that need collection/task metadata. No automatic retries. */
 export function request<T = unknown>(path: string, options: ApiOptions = {}): Promise<ApiEnvelope<T>> {
   const method = (options.method ?? 'GET').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
     // Reads started before a mutation must never satisfy its subsequent reload.
-    reads.clear();
-    return performRequest<T>(path, options).finally(() => reads.clear());
+    clearReadCache();
+    return performRequest<T>(path, options).finally(clearReadCache);
   }
+  if (options.cache === 'reload' || options.cache === 'no-store') clearReadCache();
   // Custom headers/cache directives retain their own transport semantics.
-  if (method !== 'GET' || Object.keys(options).some(key => !['method', 'signal', 'timeout'].includes(key)))
+  if (method !== 'GET' || Object.keys(options).some(key => !['method', 'signal', 'timeout', 'cacheTtl'].includes(key)))
     return performRequest<T>(path, options);
   if (options.signal?.aborted) return Promise.reject(options.signal.reason ?? new DOMException('Aborted', 'AbortError'));
   const key = apiUrl(path) + ':' + (options.timeout ?? 0);
+  const ttl = Math.max(0, options.cacheTtl ?? 0);
+  const cached = completedReads.get(key);
+  if (ttl && cached && cached.until > performance.now()) return Promise.resolve(structuredClone(cached.value));
+  if (cached && cached.until <= performance.now()) {
+    completedReads.delete(key);
+    completedBytes -= cached.bytes;
+  }
   let flight = reads.get(key);
   if (!flight || flight.controller.signal.aborted) {
     const controller = new AbortController();
@@ -37,7 +72,11 @@ export function request<T = unknown>(path: string, options: ApiOptions = {}): Pr
     reads.set(key, flight);
     const current = flight;
     const clear = () => { if (reads.get(key) === current) reads.delete(key); };
-    flight.promise.then(clear, clear);
+    const epoch = readEpoch;
+    flight.promise.then(value => {
+      if (ttl && epoch === readEpoch && !controller.signal.aborted) rememberRead(key, value, ttl);
+      clear();
+    }, clear);
   }
   const current = flight;
   current.subscribers++;
@@ -61,7 +100,7 @@ export function request<T = unknown>(path: string, options: ApiOptions = {}): Pr
 }
 
 async function performRequest<T = unknown>(path: string, options: ApiOptions = {}): Promise<ApiEnvelope<T>> {
-  const { timeout, ...rest } = options;
+  const { timeout, cacheTtl: _cacheTtl, ...rest } = options;
   const headers = new Headers(rest.headers);
   if (!(rest.body instanceof FormData) && rest.body != null && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (csrf && !headers.has("X-CSRF-Token")) headers.set("X-CSRF-Token", csrf);

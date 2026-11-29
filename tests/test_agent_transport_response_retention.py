@@ -45,3 +45,26 @@ def test_valid_api_envelope_with_invalid_model_json_is_not_a_transport_unknown(m
     assert result['usage']['input_tokens']==3 and result['usage']['output_tokens']==2
     assert result['cost'] is not None and result['remote_id']=='response'
     assert 'raw_response_blob' not in result['response_evidence']
+
+
+@pytest.mark.parametrize('finish', ['length', 'MAX_TOKENS', 'incomplete'])
+def test_incomplete_response_preserves_usage_and_billing_evidence(monkeypatch, tmp_path, finish):
+    partial='{"read_units":['
+    response=httpx.Response(200,json={'id':'truncated-response','model':'deepseek-test',
+        'choices':[{'message':{'content':partial},'finish_reason':finish}],
+        'usage':{'prompt_tokens':37,'completion_tokens':6144,'total_tokens':6181}},
+        headers={'x-request-id':'request-truncated'})
+    with pytest.raises(provider.ProviderError) as raised:
+        transport(monkeypatch,tmp_path,response)
+    error=raised.value
+    assert not error.unknown and not error.retryable
+    result=error.response_result
+    assert json.loads(result['text'])['text']==partial
+    assert json.loads(result['text'])['finish']==finish
+    assert result['usage']['input_tokens']==37 and result['usage']['output_tokens']==6144
+    assert result['cost']==pytest.approx((37+6144*4)/1000000)
+    assert result['remote_id']=='truncated-response'
+    assert result['response_evidence']['provider_request_id']=='request-truncated'
+    assert result['completion_evidence']=={'terminal_status':finish,'result_known':False,
+        'wire_hash':'fixture-prepared-wire'}
+    assert '费用预算耗尽' not in str(error) and '生成预算耗尽' not in str(error)

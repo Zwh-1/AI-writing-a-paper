@@ -17,3 +17,4 @@ numpy==2.5.4
 filelock==4.2.4
 latex2mathml==3.81.1
 websockets==17.3
+redis==8.2.0

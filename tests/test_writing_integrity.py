@@ -21,6 +21,9 @@ def generate(env,monkeypatch,visual=False,literature=()):
     # This fixture never contacts a paid provider; budget mechanics are tested
     # separately from the application's invoice-evidence gate.
     db.set_setting('expense_policy:'+env['pid'],{'require_pricing_basis':False,'block_on_unresolved':False})
+    # Full-context behaviour uses an explicit fixture capacity; small-window
+    # rejection is exercised by the context-budget suites. Production stays unchanged.
+    db.set_setting('provider',{**provider.config(),'context_limit':160000})
     no_literature(monkeypatch,literature)
     captured={}
     def call(system,user,images=None):
@@ -193,7 +196,18 @@ def test_textual_format_rules_apply_to_their_objects_and_create_numbered_section
     keywords=next(p for p in doc.paragraphs if p.text.startswith('【关键词】'))
     assert keywords.runs[0]._r.get_or_add_rPr().find(qn('w:rFonts')).get(qn('w:eastAsia'))=='黑体'
     assert keywords.runs[1]._r.get_or_add_rPr().find(qn('w:rFonts')).get(qn('w:eastAsia'))=='楷体'
-    assert any(p.text=='1 功能设计' for p in doc.paragraphs)
+    # Native Word numbering is stored in numbering.xml rather than p.text.
+    heading=next(p for p in doc.paragraphs if p.text=='功能设计' and p.style.name=='Heading 1')
+    numpr=heading._p.find(qn('w:pPr')).find(qn('w:numPr'))
+    number_id=numpr.find(qn('w:numId')).get(qn('w:val'))
+    numbering=doc.part.numbering_part.element
+    number=next(n for n in numbering.findall(qn('w:num')) if n.get(qn('w:numId'))==number_id)
+    abstract_id=number.find(qn('w:abstractNumId')).get(qn('w:val'))
+    abstract=next(n for n in numbering.findall(qn('w:abstractNum')) if n.get(qn('w:abstractNumId'))==abstract_id)
+    level=next(n for n in abstract.findall(qn('w:lvl')) if n.get(qn('w:ilvl'))=='0')
+    assert level.find(qn('w:numFmt')).get(qn('w:val'))=='decimal'
+    assert level.find(qn('w:lvlText')).get(qn('w:val'))=='%1'
+    assert level.find(qn('w:suff')).get(qn('w:val'))=='space'
 
 
 def export_fixture(client):
@@ -257,7 +271,9 @@ def test_fixed_text_line_spacing_does_not_clip_inline_figures(client):
     exported=Document(exports.DATA/'exports'/result['export_id']/'论文.docx')
     assert exported.styles['Normal'].paragraph_format.line_spacing.pt==22
     picture=next(p for p in exported.paragraphs if p._p.find('.//'+qn('w:drawing')) is not None)
-    assert picture.paragraph_format.line_spacing==1.0
+    from docx.enum.text import WD_LINE_SPACING
+    assert picture.paragraph_format.line_spacing_rule==WD_LINE_SPACING.AT_LEAST
+    assert picture.paragraph_format.line_spacing.pt>=exported.inline_shapes[0].height.pt
 
 
 def test_automatic_literature_skips_oversized_first_document_and_reads_a_complete_alternative(client):

@@ -312,6 +312,11 @@ def evaluate(pid,saved_snapshots=None,artifacts=None,settings=None):
         if not any(r['section_id']==plan['section_id'] and r['diagram_type']==plan['kind'] for r in rows):
             from .paper_visuals import KINDS
             add({'section_id':plan['section_id']},'PLANNED_DIAGRAM_MISSING','章节配图计划尚未采用：'+KINDS.get(plan['kind'],plan['kind']))
+    # Figure/table balance is a delivery gate, not a per-node caption check.
+    # The old pipeline silently allowed a thesis with one diagram and six
+    # tables, so without this the exporter never reports the imbalance.
+    from .visual_balance import node_balance_findings
+    items.extend(node_balance_findings(rows, saved_snapshots))
     return {'items':items,'summary':{state:sum(x['result']==state for x in items) for state in ('pass','fail','unknown')},'source_status':'summary_requires_original_verification'}
 
 

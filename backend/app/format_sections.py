@@ -7,10 +7,8 @@ from .paper_tables import unindent
 
 def new_numbered_section(doc):
     from docx.enum.section import WD_SECTION
-    # Separate physical pagination from the numbering restart. Older Office
-    # engines otherwise insert an unrequested recto blank page at each restart.
-    doc.add_page_break()
-    section=doc.add_section(WD_SECTION.CONTINUOUS)
+    # A real next-page section keeps page format and restart on the same page.
+    section=doc.add_section(WD_SECTION.NEW_PAGE)
     marker=doc.paragraphs[-1]
     marker.paragraph_format.space_before=Pt(0);marker.paragraph_format.space_after=Pt(0)
     marker.paragraph_format.line_spacing=Pt(1)
@@ -21,7 +19,7 @@ def numbering(section,fmt,start=1):
     section.footer.is_linked_to_previous=False
     kind=section._sectPr.find(qn('w:type'))
     if kind is None:kind=OxmlElement('w:type');section._sectPr.append(kind)
-    kind.set(qn('w:val'),'continuous')
+    kind.set(qn('w:val'),'nextPage')
     element=section._sectPr.find(qn('w:pgNumType'))
     if element is None:element=OxmlElement('w:pgNumType');section._sectPr.append(element)
     element.set(qn('w:fmt'),fmt);element.set(qn('w:start'),str(start))
@@ -79,6 +77,8 @@ def native_heading_numbering(doc):
         for tag,value in (('start','1'),('numFmt','decimal'),('pStyle','Heading'+str(level+1)),
                           ('lvlText','.'.join('%'+str(i+1) for i in range(level+1))),('lvlJc','left'),('suff','space')):
             child=OxmlElement('w:'+tag);child.set(qn('w:val'),value);item.append(child)
+        if level:
+            restart=OxmlElement('w:lvlRestart');restart.set(qn('w:val'),str(level));item.append(restart)
         props=OxmlElement('w:pPr');ind=OxmlElement('w:ind')
         ind.set(qn('w:left'),'0');ind.set(qn('w:hanging'),'0');props.append(ind);item.append(props)
         abstract.append(item)
@@ -94,7 +94,11 @@ def number_heading(paragraph,num_id,level):
     numbering=OxmlElement('w:numPr')
     for tag,value in (('ilvl',str(level-1)),('numId',str(num_id))):
         child=OxmlElement('w:'+tag);child.set(qn('w:val'),value);numbering.append(child)
-    props.append(numbering);unindent(paragraph)
+    props.append(numbering)
+    # Preserve published left indentation; remove only first-line body indent.
+    ind=props.find(qn('w:ind'))
+    if ind is None:ind=OxmlElement('w:ind');props.append(ind)
+    ind.set(qn('w:firstLineChars'),'0');ind.set(qn('w:firstLine'),'0')
     paragraph.paragraph_format.keep_with_next=True
 
 
@@ -146,3 +150,21 @@ def canonical_toc_style(doc,level):
     style=doc.styles.add_style(canonical,WD_STYLE_TYPE.PARAGRAPH,builtin=True)
     style.element.set(qn('w:styleId'),'TOC'+str(level))
     return style
+
+
+def balanced_cover_title(text,width_mm,font_size):
+    """Balance a long CJK title before wrapping leaves a single-character line."""
+    import unicodedata,math
+    widths=[2 if unicodedata.east_asian_width(c) in ('W','F') else 1 for c in text]
+    capacity=max(8,int(float(width_mm)*72/25.4/float(font_size)*2)-2)
+    if sum(widths)<=capacity:return text
+    lines=math.ceil(sum(widths)/capacity);target=sum(widths)/lines
+    result=[];start=0;remaining=sum(widths)
+    for slot in range(lines-1):
+        desired=remaining/(lines-slot);used=0;end=start
+        while end<len(text) and used+widths[end]<=desired:
+            used+=widths[end];end+=1
+        if end==start:end+=1;used=widths[start]
+        result.append(text[start:end]);start=end;remaining-=used
+    result.append(text[start:])
+    return '\n'.join(result)

@@ -20,7 +20,7 @@ def create_page(pid,body):
     return lineage.owned(pid,'wiki_page',identity)
 
 @lineage.validation_scope()
-def get_page(pid,identity,version_id=None,remote=False):
+def get_page(pid,identity,version_id=None,remote=False,task=None):
     page=lineage.owned(pid,'wiki_page',identity);vid=version_id or page['current_version_id']
     versions=db.rows('SELECT id,parent_id,content_hash,author,state,created_at FROM wiki_versions WHERE page_id=? ORDER BY created_at DESC,id',(identity,))
     if not vid:return {**page,'version':None,'blocks':[],'versions':versions,'current':False,'sources':[]}
@@ -35,6 +35,25 @@ def get_page(pid,identity,version_id=None,remote=False):
     for block in blocks:
         block['metadata']=db.loads(block.pop('metadata_json'),{})
         block['sources']=[{'type':r['target_type'],'id':r['target_id'],'version':r['target_version']} for r in db.rows('SELECT * FROM wiki_links WHERE block_id=? ORDER BY rowid',(block['id'],))]
+    if page['slug'].startswith('memory-'):
+        from . import memory_learning as learning,research_records as memory_records
+        from .task_transitions import active_owner
+        owner=active_owner()
+        task=task or (db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)) if owner else None)
+        if remote:
+            from .memory_topics import guard_page
+            guard_page(pid,identity,vid,task)
+        for block in blocks:
+            for ref in block['sources']:
+                if ref['type']!='note':continue
+                item=memory_records.get(pid,ref['id'],'note')
+                if remote:
+                    from .memory_access import require
+                    require(pid,item,task=task,remote=True)
+                state=learning.applicability(pid,item,task)
+                if state not in ('applicable','scope_mismatch') or task and state!='applicable':
+                    current=False;issues.append('经验导航所引用条目需要重新核验：'+state)
+                    if remote:raise HTTPException(409,'经验导航包含失效或不适用条目，不能作为当前建议')
     return {**page,'version':version,'blocks':blocks,'sources':refs,'versions':versions,'current':current,'issues':issues,
             'semantic_support':'derived_synthesis_not_primary_evidence'}
 

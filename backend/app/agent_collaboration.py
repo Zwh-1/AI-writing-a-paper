@@ -111,3 +111,15 @@ def view(task,scope):
     messages=items(task,scope)
     return {'messages':messages,'unresolved_ids':[m['id'] for m in pending(messages)],
         'deliveries':db.one("SELECT COUNT(*) n FROM ai_context_receipts WHERE task_id=? AND stage='agent_collaboration'",(task['id'],))['n']}
+
+
+def deliver_snapshot(task, system, identity):
+    """Use one validated immutable delivery in planning and the final gateway."""
+    row,value=context_receipts.load(task['project_id'],identity)
+    if row['task_id']!=task['id'] or row['stage']!='agent_collaboration' or row['kind']!='delivery':
+        raise HTTPException(409,'协作上下文收据不属于当前任务')
+    resource_refs.validate(task['project_id'],value.get('source_refs',[]),remote=True)
+    if value.get('messages') or value.get('omitted'):
+        addition='\n'+INSTRUCTION+'\n<agent_collaboration>\n'+db.dumps(prompt_value(value))+'\n</agent_collaboration>'
+        if addition not in system:system+=addition
+    return system

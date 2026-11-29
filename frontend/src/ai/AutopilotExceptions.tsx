@@ -172,7 +172,7 @@ export default function AutopilotExceptions({
                 ) : (
                   onOtherDomain && (
                     <button className="btn" onClick={onOtherDomain}>
-                      {item.kind === "rule" ? "前往论文规则" : "前往资料中心"}
+                      {item.kind === "rule" ? "前往写作规范" : "前往资料库"}
                       <ArrowUpRight size={12} />
                     </button>
                   )

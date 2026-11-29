@@ -38,32 +38,41 @@ def extract(pid):
             from .rule_engine import infer
             inferred=infer(line,scope);checker=inferred['checker'];value=inferred['value'];key=inferred['rule_key'];scope=inferred['scope']
             if checker=='format_value':cat='format'
-            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,src['id'],cat,scope,line,mod,checker,key,db.dumps(value),db.now()));added+=1
+            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,src['id'],cat,scope,line,mod,checker,key,db.dumps(value),db.now(),db.dumps(__import__('app.rule_engine',fromlist=['DEFAULT_OPERATIONS']).DEFAULT_OPERATIONS)));added+=1
     return {'added':added}
-def conflicts(pid,mandatory_only=False):
-    groups={}
+def conflicts(pid,mandatory_only=False,items=None):
     where=" AND state IN ('confirmed','machine_verified') AND modality='mandatory'" if mandatory_only else " AND state NOT IN ('rejected','reference_only') AND modality NOT IN ('example','counterexample')"
     from .rule_generations import visible
     from .rule_precedence import resolve,incompatible
-    selected,_=resolve(pid,visible(pid,db.rows("SELECT r.*,rc.expression AS condition_expression FROM rules r LEFT JOIN rule_conditions rc ON rc.rule_id=r.id WHERE r.project_id=? AND r.rule_key!=''"+where,(pid,))))
-    for r in selected:
-        r['conditions']=db.loads(r.pop('condition_expression'),{})
-        groups.setdefault((r['rule_key'],r['scope']),[]).append(r)
+    from .rule_constraints import family
+    if items is None:working=visible(pid,db.rows("SELECT r.*,rc.expression AS condition_expression FROM rules r LEFT JOIN rule_conditions rc ON rc.rule_id=r.id WHERE r.project_id=?"+where,(pid,)))
+    else:working=[{**r,'condition_expression':db.dumps(r.get('conditions',{}))} for r in items if (r['state'] in ('confirmed','machine_verified') and r['modality']=='mandatory' if mandatory_only else r['state'] not in ('rejected','reference_only') and r['modality'] not in ('example','counterexample'))]
+    selected,_=resolve(pid,working)
+    groups={}
+    from .rule_semantics import compile_rule,effective
+    for original in selected:
+        sem=original.get('routing') or compile_rule({**original,'conditions':db.loads(original.get('condition_expression'),original.get('conditions',{}))})
+        if original.get('checker')=='manual' and not sem.get('compiled_check'):continue
+        keys=('id','project_id','source_id','statement','scope','category','modality','state','checker','rule_key','value','operations','decision_note','created_at','source_precedence','source_file','source_file_id','source_page_id','page_number','edit_revision')
+        r={k:original[k] for k in keys if k in original}
+        r['conditions']=db.loads(original.get('condition_expression'),original.get('conditions',{}))
+        r=effective(r,sem)
+        if r.get('checker')=='manual':continue
+        groups.setdefault(family(r),[]).append(r)
     result=[]
-    from .rule_duplicates import collapse
-    for (key,scope),items in groups.items():
-        items=collapse(items)
-        involved={}
+    for key,items in groups.items():
+        involved={};edges=[]
         for i,a in enumerate(items):
             for b in items[i+1:]:
-                if not incompatible(a,b):continue
-                involved[a['id']]=a;involved[b['id']]=b
-        if involved:result.append({'key':key,'scope':scope,'rules':list(involved.values())})
+                if incompatible(a,b):
+                    involved[a['id']]=a;involved[b['id']]=b
+                    edges.append({'left':a['id'],'right':b['id'],'reason':'作用对象和条件重叠，约束交集为空'})
+        if involved:result.append({'key':key,'scope':next(iter(involved.values()))['scope'],'rules':list(involved.values()),'edges':edges})
     return result
 @db.atomic
-def publish(pid):
+def publish(pid,*,approved_source_retirements=()):
     from .rule_workspace import diagnostics
-    status=diagnostics(pid)
+    status=diagnostics(pid,**({'approved_source_retirements':approved_source_retirements} if approved_source_retirements else {}))
     if status['blockers']:raise HTTPException(422,status['blockers'][0])
     from .rule_generations import visible
     rr=visible(pid,db.rows("SELECT * FROM rules WHERE project_id=? AND state IN ('confirmed','machine_verified') AND modality IN ('mandatory','recommended')",(pid,)))
@@ -72,27 +81,31 @@ def publish(pid):
         condition=db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(row['id'],));row['conditions']=db.loads(condition['expression'],{}) if condition else {}
     from .rule_precedence import resolve
     rr,resolutions=resolve(pid,rr)
+    from .rule_semantics import source_contexts,compile_rule
+    contexts=source_contexts(pid,rr)
+    from .rule_semantics import adopted_overrides
+    rr,_=adopted_overrides(pid,rr,contexts)
+    rr=[{**r,'semantics':compile_rule(r,contexts.get(r.get('source_id'))),
+         'source_context_hash':contexts.get(r.get('source_id'),{}).get('context_hash')} for r in rr]
+    dependencies={b['source_id'] for r in rr for b in r['semantics'].get('context_bindings',[])}
+    dependencies|={r['semantics']['context']['source_id'] for r in rr if (r['semantics'].get('context') or {}).get('source_id')}
+    if not dependencies<=set(contexts):contexts=source_contexts(pid,rr)
+    source_snapshot=__import__('app.security',fromlist=['put_blob']).put_blob(db.dumps({'schema':'rule.source.context.snapshot.v1','project_id':pid,'sources':contexts}).encode())
+    for row in rr:
+        if row.get('source_id'):row['source_context_ref']={'blob':source_snapshot,'source_id':row['source_id']}
     manifest=db.rows("SELECT id,sha256,egress FROM files WHERE project_id=? AND role='rules' AND active=1",(pid,))
     with db.transaction() as c:
         c.execute('INSERT INTO rule_packages VALUES(?,?,?,?,?,?)',(rid,pid,version,db.dumps(rr),db.dumps(manifest),db.now()))
         c.execute('UPDATE projects SET rule_package_id=?,updated_at=? WHERE id=?',(rid,db.now(),pid))
+        db.set_setting('rule_package_source_snapshot:'+pid+':'+rid,source_snapshot)
         c.execute("UPDATE sections SET stale=1,stale_reason='规则已更新' WHERE project_id=? AND current_revision_id IS NOT NULL",(pid,))
     from .writing_agent.impact import changed
     changed(pid,'rule_package',rid,'论文规则包已更新')
     db.audit(pid,'publish_rules',{'id':rid,'version':version});return {'id':rid,'version':version,'rule_count':len(rr)}
-def applicable(package,section,operation):
-    from .rule_engine import condition_matches,section_kind
-    from .writing_rule_use import section_parts
-    project=db.one('SELECT * FROM projects WHERE id=?',(package['project_id'],))
-    context={'paper_type':project['paper_type'],'section_kind':section_kind(section['kind']),'operation':operation,'language':'en' if section['kind']=='abstract_en' else 'zh'}
-    result=[]
-    for rule in db.loads(package['rules'],[]):
-        if operation not in db.loads(rule['operations'],[]) or rule['modality'] not in ('mandatory','recommended'):continue
-        matched=[part for part in section_parts(section)
-                 if (rule['scope']=='global' or rule['scope']==section['id'] or section_kind(rule['scope'])==part['kind'])
-                 and condition_matches(rule.get('conditions',{}),{**context,'section_kind':part['kind']})]
-        if matched:result.append({**rule,'applies_to':matched})
+def applicable(package,section,operation,*,stage='compose',document_kind='graduation_thesis',output_profile=None):
+    from .rule_application_plan import build
+    result=build(package,section,operation,stage=stage,document_kind=document_kind,output_profile=output_profile)['applicable']
     from .rule_text_repair import affected_snapshot
     affected=affected_snapshot(package['project_id'],result)
-    if affected:raise HTTPException(422,{'code':'RULE_TEXT_INCOMPLETE','message':'当前规则包含已撤回的残缺条款，请先更新规则包，再继续写作','rule_ids':affected})
+    if affected:raise HTTPException(422,{'code':'RULE_TEXT_INCOMPLETE','message':'当前规则包含已撤回的残缺条款，请先更新规则包','rule_ids':affected})
     return result

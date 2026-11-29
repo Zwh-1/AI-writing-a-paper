@@ -41,13 +41,23 @@ def run(task,profile,payload,manifest,step_id,assert_active=lambda:None):
         if not requests:return {**result,'expansion_history':history,'expanded_original_passages':data['expanded_original_passages']},manifest
         if turn==3:return {**result,'coverage_complete':False,'unresolved_context_requests':requests,'expansion_history':history},manifest
         additions=[];new_manifest={**manifest,'related_revisions':dict(manifest.get('related_revisions',{}))}
-        for index,request in enumerate(requests):
+        def read_original(index,request):
+            assert_active()
             sid=request['section_id'];rid=request['revision_id']
             if versions.get(sid)!=rid:fail('INPUT_VERSION_CHANGED','扩展请求不属于本次列出的冻结正文版本',409)
             revision_permissions(pid,rid)
             arguments={key:request[key] for key in ('section_id','revision_id','node_id','before','after')}
             observed=tools.execute(pid,step_id,'read_section_range',arguments,'coherence-'+str(turn)+'-'+str(index)+'-'+digest(arguments)[:12],manifest['target_snapshot_id'])
-            additions.append(observed['data']);new_manifest['related_revisions'][sid]=rid
+            assert_active();revision_permissions(pid,rid)
+            return observed['data']
+        from ..writing_concurrency import enabled as parallel_writing,limit as writing_limit
+        if parallel_writing(task):
+            from ..ai_runtime.parallel import run as parallel
+            readings=parallel(task,{str(index):(lambda index=index,request=request:read_original(index,request))
+                for index,request in enumerate(requests)},maximum=writing_limit(task))
+        else:readings={str(index):read_original(index,request) for index,request in enumerate(requests)}
+        for index,request in enumerate(requests):
+            additions.append(readings[str(index)]);new_manifest['related_revisions'][request['section_id']]=request['revision_id']
         new_data={**data,'expanded_original_passages':[*data['expanded_original_passages'],*additions]}
         try:context.save_context(step_id,new_data,new_manifest,system,cfg)
         except Exception as error:

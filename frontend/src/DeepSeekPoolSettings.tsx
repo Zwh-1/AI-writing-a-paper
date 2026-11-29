@@ -150,7 +150,7 @@ export default function DeepSeekPoolSettings() {
             disabled={busy}
           >
             <option value="priority">优先级（先高后低）</option>
-            <option value="round_robin">轮询（round-robin）</option>
+            <option value="round_robin">轮询（round-robin）</option><option value="capacity">按可用容量分配</option>
           </select>
         </label>
         <label className="field">
@@ -368,6 +368,7 @@ export default function DeepSeekPoolSettings() {
                 />
               </label>
             </div>
+            <div className="form-grid">{([['max_concurrency','接口并发上限',3],['account_concurrency','账号并发上限',3],['rpm','每分钟请求上限（0为未配置）',0],['tpm','每分钟Token上限（0为未配置）',0]] as const).map(([key,label,initial])=><label className="field" key={key}>{label}<input type="number" min={initial ? 1 : 0} value={ep[key] ?? initial} disabled={busy} onChange={e=>updateEndpoint(index,{[key]:Number(e.target.value)})}/></label>)}<label className="field">共享账号资源组<input value={ep.resource_group || ''} disabled={busy} maxLength={100} onChange={e=>updateEndpoint(index,{resource_group:e.target.value})}/></label></div>
             <label className="checkbox">
               <input
                 type="checkbox"

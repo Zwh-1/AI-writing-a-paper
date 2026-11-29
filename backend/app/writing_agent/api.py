@@ -78,11 +78,95 @@ def patch_state(pid,body:dict):
     changed(pid,'project',pid,'研究基线或项目策略已变化');return result
 
 @router.get('/repositories')
-def repositories(pid):security.require_project(pid);return db.rows('SELECT * FROM repository_bindings WHERE project_id=? ORDER BY created_at DESC',(pid,))
+def repositories(pid):
+    security.require_project(pid)
+    from ..project_source_identity import get
+    return [{**row,'source_identity':get(pid,row['id'])} for row in db.rows('SELECT * FROM repository_bindings WHERE project_id=? ORDER BY created_at DESC',(pid,))]
 @router.post('/repositories')
 def bind_repository(pid,body:dict):return repository.bind(pid,body)
 @router.patch('/repositories/{rid}')
 def repository_policy(pid,rid,body:dict):return repository.set_egress(pid,rid,body['egress'])
+@router.patch('/repositories/{rid}/source-identity')
+def repository_source_identity(pid,rid,body:dict):
+    from ..project_source_identity import set_identity
+    return set_identity(pid,rid,body)
+
+@router.get('/project-retrieval')
+def retrieval_overview(pid,snapshot_id:str|None=None,section_id:str|None=None):
+    from ..project_retrieval_overview import overview
+    return overview(pid,snapshot_id,section_id)
+
+@router.get('/project-retrieval-policy')
+def retrieval_policy(pid):
+    security.require_project(pid)
+    from ..project_retrieval import config,aliases
+    return {'policy':config(pid),'aliases':aliases(pid)}
+
+@router.put('/project-retrieval-policy')
+def set_retrieval_policy(pid,body:dict):
+    security.require_project(pid)
+    from ..project_retrieval import DEFAULTS,config,aliases
+    if set(body)-{'policy','aliases'}:fail('INVALID_RETRIEVAL_POLICY','检索设置字段无效')
+    value=body.get('policy',{})
+    if not isinstance(value,dict) or set(value)-set(DEFAULTS):fail('INVALID_RETRIEVAL_POLICY','检索策略字段无效')
+    for key,low,high in (('max_read_rounds',0,3),('max_read_bytes',6000,192000),
+        ('max_observations',4,96),('max_followup_bytes',6000,72000)):
+        if key in value and (type(value[key])is not int or not low<=value[key]<=high):fail('INVALID_RETRIEVAL_POLICY','检索容量或轮次超出允许范围')
+    for flag in ('graph_expansion','expand_common_terms'):
+        if flag in value and type(value[flag])is not bool:fail('INVALID_RETRIEVAL_POLICY','检索扩展开关无效')
+    if value.get('mode','v2') not in {'v2','legacy'}:fail('INVALID_RETRIEVAL_POLICY','检索模式无效')
+    terms=body.get('aliases')
+    if terms is not None:
+        if not isinstance(terms,dict) or len(terms)>100:fail('INVALID_RETRIEVAL_POLICY','项目术语最多100项')
+        for term,expansion in terms.items():
+            words=expansion if isinstance(expansion,list) else [expansion]
+            if (not isinstance(term,str) or not term.strip() or len(term)>80 or len(words)>10 or
+                any(not isinstance(word,str) or not word.strip() or len(word)>100 for word in words)):
+                fail('INVALID_RETRIEVAL_POLICY','请提供有效术语与扩展词')
+    with db.transaction():
+        db.set_setting('project_retrieval:'+pid,{**config(pid),**value})
+        if terms is not None:db.set_setting('project_retrieval_aliases:'+pid,terms)
+    return {'policy':config(pid),'aliases':aliases(pid)}
+
+@router.post('/snapshots/{sid}/retrieval-index')
+def retrieval_index(pid,sid):
+    project_map.ensure_snapshot(pid,sid)
+    from ..project_retrieval import ensure
+    return ensure(pid,sid)
+
+@router.get('/snapshots/{sid}/files-page')
+def repository_files_page(pid,sid,cursor:str='',limit:int=200):
+    return project_map.file_page(pid,sid,cursor=cursor,limit=limit)
+
+@router.get('/snapshots/{sid}/symbols-page')
+def repository_symbols_page(pid,sid,path:str='',cursor:int=0,limit:int=200):
+    owned('snapshot',sid,pid);limit=max(1,min(limit,1000))
+    rows=db.rows('SELECT rowid AS cursor,* FROM code_units WHERE snapshot_id=? AND rowid>?'+
+        (' AND relative_path=?' if path else '')+' ORDER BY rowid LIMIT ?',
+        [sid,cursor,*([path] if path else []),limit+1])
+    more=len(rows)>limit;rows=rows[:limit]
+    parsed=db.one('SELECT parse_state FROM repository_snapshot_files WHERE snapshot_id=? AND relative_path=?',(sid,path)) if path else None
+    return {'items':rows,'has_more':more,'next_cursor':rows[-1]['cursor'] if more else None,
+        'coverage':{'parse_state':parsed['parse_state'] if parsed else 'mixed',
+            'complete':bool(parsed and parsed['parse_state']=='syntax_indexed'),'scope':'indexed_symbols_not_runtime_graph'}}
+
+@router.post('/snapshots/{sid}/read-range')
+def repository_read_range(pid,sid,body:dict):
+    if set(body)-{'path','line_start','line_end','char_start','char_end','register'}:fail('INVALID_RANGE','读取字段无效')
+    if 'register' in body and type(body['register']) is not bool:fail('INVALID_RANGE','登记选项必须为布尔值')
+    path=body.get('path','');start=body.get('line_start',1);end=body.get('line_end',start+109 if type(start)is int else 1)
+    if body.get('char_start') is not None or body.get('char_end') is not None:
+        raw=repository.read(pid,sid,path,start,end,char_start=body.get('char_start'),char_end=body.get('char_end'))
+        from ..source_ranges import chunks
+        values=[repository.read(pid,sid,path,raw['line_start']+span['line_start']-1,raw['line_start']+span['line_end']-1,
+            char_start=raw['char_start']+span['char_start'],char_end=raw['char_start']+span['char_end']) for span in chunks(raw['text'])]
+    else:values=repository.read_chunks(pid,sid,path,start,end)
+    if body.get('register'):
+        from ..project_retrieval import observe
+        for raw in values:
+            item,receipt=observe(pid,sid,path,raw,remote=False)
+            raw['evidence_id']=item['id'];raw['reading_receipt_id']=receipt['reading_receipt_id']
+    return {'items':values,'requested_range_complete':True,'semantic_support':'not_granted'}
 @router.post('/repositories/{rid}/snapshots')
 def snapshot_task(pid,rid,body:dict):owned('repository',rid,pid);return tasks.enqueue(pid,'agent_capture',{'binding_id':rid,'mode':body.get('mode','working_tree'),'ref':body.get('ref')})
 @router.get('/snapshots')
@@ -94,10 +178,10 @@ def source_content(pid,sid,path:str,line_start:int=1,line_end:int=150):return re
 @router.get('/snapshots/{sid}/search')
 def source_search(pid,sid,q:str):return repository.search(pid,sid,q)
 @router.get('/snapshots/{sid}/project-map')
-def project_map_view(pid,sid,q:str='',limit:int=120):
+def project_map_view(pid,sid,q:str='',limit:int=120,cursor:str=''):
     snapshot=owned('snapshot',sid,pid)
     if snapshot['state']!='ready':fail('SNAPSHOT_UNSTABLE','代码快照尚未就绪，不能读取项目地图',409)
-    return project_map.snapshot_view(pid,sid,q,max(1,min(limit,500)))
+    return project_map.snapshot_view(pid,sid,q,max(1,min(limit,500)),cursor)
 @router.get('/snapshots/{sid}/symbols')
 def source_symbols(pid,sid):owned('snapshot',sid,pid);return db.rows('SELECT * FROM code_units WHERE snapshot_id=? LIMIT 2000',(sid,))
 @router.get('/evidence')
@@ -133,7 +217,8 @@ def profile_list(pid):security.require_project(pid);return [profiles.get(pid,r['
 @router.post('/writing-profiles')
 def new_profile(pid,body:dict):return profiles.create(pid,body)
 @router.post('/writing-start')
-def start_writing(pid,body:dict):return coordinator.start(pid,body)
+def start_writing(pid,body:dict):
+    return coordinator.start(pid,body,author_command=True)
 @router.get('/writing-preflight')
 def writing_preflight(pid,section_id:str,profile_id:str|None=None,budget_limit:float|None=None):
     from .launch import preflight
@@ -143,7 +228,8 @@ def sessions(pid,include_materials:bool=False):
     security.require_project(pid)
     return db.rows("SELECT s.*,(SELECT COUNT(*) FROM writing_candidates c WHERE c.session_id=s.id) candidate_count FROM writing_sessions s WHERE project_id=?"+('' if include_materials else " AND operation!='collect_materials'")+" ORDER BY created_at DESC LIMIT 100",(pid,))
 @router.post('/writing-sessions')
-def new_session(pid,body:dict):return coordinator.create(pid,body)
+def new_session(pid,body:dict):
+    return coordinator.create(pid,body,author_command=True)
 @router.get('/writing-sessions/{sid}')
 def session(pid,sid):return coordinator.get(pid,sid)
 @router.post('/writing-sessions/{sid}/resume')

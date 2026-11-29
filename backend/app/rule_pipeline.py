@@ -60,6 +60,10 @@ def validated(response,chunk,allowed):
     if not isinstance(parsed,dict) or 'rules' not in parsed:raise RuleOutputError('模型输出缺少 rules 列表，不能当作整理完成')
     candidates=parsed['rules']
     if not isinstance(candidates,list) or len(candidates)>150:raise RuleOutputError('模型返回的规则列表无效')
+    if not candidates:
+        from .rule_governance import DIRECTIVE,DOMAIN
+        unresolved=[s['id'] for s in chunk if DIRECTIVE.search(s['text']) and DOMAIN.search(s['text'])]
+        if unresolved:raise RuleOutputError('原文存在待处置的规范性表达，空规则结果不能证明已完成分类：'+','.join(unresolved))
     result=[]
     for r in candidates:
         if not isinstance(r,dict):raise RuleOutputError('规则候选字段无效')
@@ -106,8 +110,8 @@ def checkpoints(task,payload):
     return records
 
 
-def source_scope(pid,file_ids=None):
-    sources=db.rows("SELECT s.*,f.project_id,f.egress,f.sha256 AS file_sha256,f.name AS source_file,p.page_number,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.role='rules' AND f.active=1 AND f.status='ready' AND (p.id IS NULL OR p.review_state!='not_applicable') ORDER BY f.id,p.page_number,s.id",(pid,))
+def source_scope(pid,file_ids=None,source_ids=None):
+    sources=db.rows("SELECT s.*,f.project_id,f.egress,f.sha256 AS file_sha256,f.name AS source_file,p.page_number,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.role='rules' AND f.active=1 AND f.status='ready' AND (p.id IS NULL OR p.review_state!='not_applicable') AND (? IS NULL OR s.id IN (SELECT value FROM json_each(?))) ORDER BY f.id,p.page_number,s.id",(pid,db.dumps(source_ids) if source_ids is not None else None,db.dumps(source_ids) if source_ids is not None else None))
     from .content_view import current_rule_sources
     sources=current_rule_sources(pid,sources)
     superseded=db.setting('document_observation_supersessions',{})
@@ -173,12 +177,34 @@ def replay_completed(pid,units):
             for rule,sid,quote,statement in items:
                 if source_duplicate(pid,sid,statement):continue
                 inferred=rule_engine.infer(statement,rule.get('scope','global'))
-                db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,decision_note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,sid,rule.get('category','content'),inferred['scope'],statement,rule['modality'],inferred['checker'],inferred['rule_key'],db.dumps(inferred['value']),'恢复已完成响应；原文：'+quote,db.now()));counts[sid]+=1
+                db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,decision_note,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,sid,rule.get('category','content'),inferred['scope'],statement,rule['modality'],inferred['checker'],inferred['rule_key'],db.dumps(inferred['value']),'恢复已完成响应；原文：'+quote,db.now(),db.dumps(rule_engine.DEFAULT_OPERATIONS)));counts[sid]+=1
             for s in chunk:
                 n=sum(sid==s['id'] for _,sid,_,_ in items)
                 val={'added':counts[s['id']],'returned':n,'model':run['model'],'provider_route':meta.get('provider_route'),'recovered_run_id':run['id']}
                 db.execute('UPDATE rule_work_items SET state=?,result=?,error=NULL,updated_at=? WHERE project_id=? AND item_key=?',('completed_with_rules' if n else 'completed_empty',db.dumps(val),db.now(),pid,s['item_key']))
 
+
+
+
+def _request_batch(task,payload,job_id,selected_system,content,manifest,gpt,pct):
+    from .tasks import model_call,event
+    from . import summary_billing
+    pid=task['project_id']
+    selected={**task,'payload':db.dumps({**payload,'provider_profile':'gpt' if gpt else 'primary'})}
+    selected_cfg=runtime.request_config(model_routing.config() if gpt else provider.config(),4096,not gpt)
+    reservation,_=summary_billing.request_reservation(selected_cfg,selected_system,content)
+    job=db.one('SELECT * FROM rule_jobs WHERE id=?',(job_id,)) if job_id else None
+    job_blocked=bool(job and (summary_billing.job_charge(job_id)+reservation>job['budget_limit'] or gpt and summary_billing.job_charge(job_id,'gpt')+reservation>job['gpt_budget']))
+    if not summary_billing.budget(pid,reservation)['can_call'] or job_blocked:
+        event(task['id'],'正在自动核对账单与预算占用',pct)
+        for billing_profile in (('gpt-fallback','material-summary') if gpt else ('material-summary','gpt-fallback')):
+            if billing_profile=='gpt-fallback' and not model_routing.ready():continue
+            summary_billing.reconcile(pid,profile=billing_profile)
+            project_ready=summary_billing.budget(pid,reservation)['can_call']
+            job_ready=not job or summary_billing.job_charge(job_id)+reservation<=job['budget_limit'] and (not gpt or summary_billing.job_charge(job_id,'gpt')+reservation<=job['gpt_budget'])
+            if project_ready and job_ready:break
+    with provider.settings_lock():state=provider._REQUEST.get();key=state['key'] if state else provider.get_key()
+    with provider.request_scope(selected_cfg,key):return model_call(selected,selected_system,content,manifest)
 
 @db.read_session()
 def extract_ai(task,payload):
@@ -220,7 +246,7 @@ def extract_ai(task,payload):
             for source in sources:
                 for rule in rule_governance.local_candidates(source):
                     if not source_duplicate(pid,source['id'],rule['statement']):
-                        db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at) VALUES(?,?,?,?,?,?)',(db.uid(),pid,source['id'],rule['statement'],'pending',db.now()));added_here+=1
+                        db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at,operations) VALUES(?,?,?,?,?,?,?)',(db.uid(),pid,source['id'],rule['statement'],'pending',db.now(),db.dumps(rule_engine.DEFAULT_OPERATIONS)));added_here+=1
     with db.transaction():
         for chunk in chunks:
             old=saved.get(legacy_batch_key(chunk)) or saved.get(batch_key(chunk))
@@ -243,7 +269,47 @@ def extract_ai(task,payload):
         if all(r['state'] in TERMINAL for r in cached):
             reused+=1;models.update(v for r in cached if (v:=db.loads(r['result'],{}).get('model')))
     persist()
+    from .ai_runtime import cooperation_policy
+    from .ai_runtime.work_plan import run as cooperate
+    prefetched={}
+    def source_stamp(source):return hashlib.sha256(db.dumps([source['text'],source['egress'],source.get('file_sha256')]).encode()).hexdigest()
+    original_sources={s['id']:source_stamp(s) for s in sources}
+    def current_sources(identities):
+        identities=set(identities)
+        selected=source_scope(pid,payload.get('file_ids',[]),list(identities))
+        from .security import file_allows_remote
+        if any(not file_allows_remote(source['file_id'],pid) for source in selected):raise ValueError('规则来源外发权限已变化')
+        actual={s['id']:source_stamp(s) for s in selected}
+        if actual!={identity:original_sources[identity] for identity in identities}:raise ValueError('规则来源内容或外发权限已变化，未发送或采用旧批次')
+    def prefetch_window():
+        if cooperation_policy.limit(task,'rules')<=1 or prefetched or not pending or pending[0][2]!=0:return
+        from itertools import islice
+        operations={};inputs={};keys={};scope_sources={}
+        for candidate_index,original,candidate_depth in islice(pending,cooperation_policy.limit(task,'rules')):
+            if candidate_depth:break
+            progress.refresh(s['item_key'] for s in original)
+            candidate=[s for s in original if progress.rows[s['item_key']]['state'] not in TERMINAL and not (progress.rows[s['item_key']]['state']=='unresolved_remote' and automatic and not payload.get('retry_unknown'))]
+            if not candidate:continue
+            identity=batch_key(candidate);forced=payload.get('provider_profile')=='gpt'
+            manifest={'file_ids':sorted({s['file_id'] for s in candidate}),'source_ids':sorted({s['id'] for s in candidate}),'purpose':'rule_extraction','batch':candidate_index,'batch_key':identity,'item_keys':[s['item_key'] for s in candidate],'progress_phase':f'协同整理第 {candidate_index+1}/{len(chunks)} 批','progress_percent':5,'streaming_text':True,'recovery_attempt':0,'request_options':{'max_output_tokens':4096}}
+            if job_id:manifest['rule_job_id']=job_id
+            content=unit_content(candidate) if payload.get('unit_evidence') else source_payload.content(candidate)
+            selected_system=UNIT_SYSTEM if payload.get('unit_evidence') else SYSTEM
+            def fetch(manifest=manifest,content=content,selected_system=selected_system,forced=forced):
+                try:return {'response':_request_batch(task,payload,job_id,selected_system,content,manifest,forced,5)}
+                except summary_billing.BudgetExceeded as error:return {'error':{'type':'budget','message':str(error)}}
+                except provider.ProviderError as error:
+                    options={name:getattr(error,name) for name in ('unknown','retryable','retry_after','response_result','fallback_allowed')}
+                    attributes={name:getattr(error,name) for name in ('failure_phase','response_evidence','safe_failure','attempt_budget_exhausted','has_stream_output','run_id','consecutive_failures') if hasattr(error,name)}
+                    return {'error':{'type':'provider','message':provider.redact(error),'options':options,'attributes':attributes}}
+            operations[identity]=fetch;scope_sources[identity]=[s['id'] for s in candidate]
+            inputs[identity]={'source_scope':{sid:original_sources[sid] for sid in scope_sources[identity]},'content':content,'system':selected_system,'gpt':forced,'label':manifest['progress_phase']}
+            keys[identity]=(candidate_index,identity,candidate_depth,forced)
+        if operations:
+            values=cooperate(task,'rule-extraction','rules',operations,inputs=inputs,guard_unit=lambda name:current_sources(scope_sources[name]),result_state=lambda value:'succeeded' if 'response' in value else 'outcome_unknown' if value['error'].get('options',{}).get('unknown') else 'failed')
+            prefetched.update({keys[key]:value for key,value in values.items()})
     while pending and not pause_reason:
+        prefetch_window()
         index,original,depth=pending.popleft()
         progress.refresh(s['item_key'] for s in original)
         chunk=[]
@@ -262,21 +328,16 @@ def extract_ai(task,payload):
         selected_system=UNIT_SYSTEM if payload.get('unit_evidence') else SYSTEM
         forced_gpt=payload.get('provider_profile')=='gpt';allow_gpt=payload.get('allow_gpt',not automatic)
         def request(gpt):
-            selected={**task,'payload':db.dumps({**payload,'provider_profile':'gpt' if gpt else 'primary'})}
-            selected_cfg=runtime.request_config(model_routing.config() if gpt else provider.config(),4096,not gpt)
-            reservation,_=summary_billing.request_reservation(selected_cfg,selected_system,content)
-            job=db.one('SELECT * FROM rule_jobs WHERE id=?',(job_id,)) if job_id else None
-            job_blocked=bool(job and (summary_billing.job_charge(job_id)+reservation>job['budget_limit'] or gpt and summary_billing.job_charge(job_id,'gpt')+reservation>job['gpt_budget']))
-            if not summary_billing.budget(pid,reservation)['can_call'] or job_blocked:
-                event(task['id'],'正在自动核对账单与预算占用',pct)
-                for billing_profile in (('gpt-fallback','material-summary') if gpt else ('material-summary','gpt-fallback')):
-                    if billing_profile=='gpt-fallback' and not model_routing.ready():continue
-                    summary_billing.reconcile(pid,profile=billing_profile)
-                    project_ready=summary_billing.budget(pid,reservation)['can_call']
-                    job_ready=not job or summary_billing.job_charge(job_id)+reservation<=job['budget_limit'] and (not gpt or summary_billing.job_charge(job_id,'gpt')+reservation<=job['gpt_budget'])
-                    if project_ready and job_ready:break
-            with provider.settings_lock():state=provider._REQUEST.get();key=state['key'] if state else provider.get_key()
-            with provider.request_scope(selected_cfg,key):return model_call(selected,selected_system,content,manifest)
+            key=(index,batch_key(chunk),depth,gpt)
+            cached=prefetched.pop(key,None)
+            if cached is not None:
+                if 'response' in cached:return cached['response']
+                detail=cached['error']
+                if detail['type']=='budget':raise summary_billing.BudgetExceeded(detail['message'])
+                error=provider.ProviderError(detail['message'],**detail['options'])
+                for name,value in detail.get('attributes',{}).items():setattr(error,name,value)
+                raise error
+            return _request_batch(task,payload,job_id,selected_system,content,manifest,gpt,pct)
         validation_issues={}
         def parse_response(response):
             nonlocal validation_issues
@@ -313,17 +374,18 @@ def extract_ai(task,payload):
                 for s in chunk:
                     for r in rule_governance.local_candidates(s):
                         from .rule_duplicates import source_duplicate
-                        if not source_duplicate(pid,s['id'],r['statement']):db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at) VALUES(?,?,?,?,?,?)',(db.uid(),pid,s['id'],r['statement'],'pending',db.now()));added_here+=1
+                        if not source_duplicate(pid,s['id'],r['statement']):db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at,operations) VALUES(?,?,?,?,?,?,?)',(db.uid(),pid,s['id'],r['statement'],'pending',db.now(),db.dumps(rule_engine.DEFAULT_OPERATIONS)));added_here+=1
                 if state=='budget_wait':break
                 continue
         model=response.get('provider_snapshot',{}).get('model',model_routing.config()['model'] if forced_gpt else provider.config()['model']);route='gpt' if 'gpt' in model.lower() else 'deepseek';models.add(model)
         with db.transaction() as c:
+            current_sources(s['id'] for s in chunk)
             added_by_source={s['id']:0 for s in chunk}
             for r,sid,quote,statement in items:
                 from .rule_duplicates import source_duplicate
                 if source_duplicate(pid,sid,statement):continue
                 inferred=rule_engine.infer(statement,r.get('scope','global'))
-                c.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,state,checker,rule_key,value,decision_note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,sid,r.get('category','content'),inferred['scope'],statement,r['modality'],'candidate',inferred['checker'],inferred['rule_key'],db.dumps(inferred['value']),'AI整理候选；原文：'+quote,db.now()));added_by_source[sid]+=1;added_here+=1
+                c.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,state,checker,rule_key,value,decision_note,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,sid,r.get('category','content'),inferred['scope'],statement,r['modality'],'candidate',inferred['checker'],inferred['rule_key'],db.dumps(inferred['value']),'AI整理候选；原文：'+quote,db.now(),db.dumps(rule_engine.DEFAULT_OPERATIONS)));added_by_source[sid]+=1;added_here+=1
             for s in chunk:
                 returned=sum(sid==s['id'] for _,sid,_,_ in items);val={'added':added_by_source[s['id']],'returned':returned,'model':model,'provider_route':route,'disposition':'rules' if returned else 'no_explicit_rule','source_hash':s['source_hash']}
                 state='needs_resolution' if s['id'] in validation_issues else 'completed_with_rules' if returned else 'completed_empty'

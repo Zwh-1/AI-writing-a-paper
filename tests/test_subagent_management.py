@@ -219,7 +219,8 @@ def test_auto_full_paper_dispatch_runs_chapter_specialists_and_cross_chapter_rev
     saved=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
     assert saved['status']=='succeeded',saved['error']
     runs=db.rows('SELECT mode,status FROM deepagent_runs WHERE task_id=?',(task['id'],))
-    assert {r['mode'] for r in runs}=={'chapter_research','cross_chapter_review'}
+    modes={r['mode'] for r in runs}
+    assert {'chapter_research','cross_chapter_review'} <= modes <= {'chapter_research','cross_chapter_review','evidence_repair'}
     assert all(r['status']=='completed' for r in runs)
     assert sum(role=='coordinator' for role,_ in calls)==len(runs)
     assert sum(role=='evidence_critic' for role,_ in calls)==len(runs)

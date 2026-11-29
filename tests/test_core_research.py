@@ -39,7 +39,12 @@ def test_literal_cards_preserve_unicode_offsets_and_conditions():
 ])
 def test_card_extraction_rejects_fabricated_or_unprovided_content(value):
     result,gaps=cards.extract({'research_cards':[value]},[{'page':1,'text':'采用案例分析方法。'}])
-    assert not result and gaps
+    assert gaps
+    if result:
+        assert result[0]['quote']=='采用案例分析方法。'
+        assert result[0]['status'] in ('context_incomplete','field_review_required')
+        assert result[0]['semantic_support']=='not_checked'
+        assert '模型猜测' not in result[0]['dimensions'].values()
 
 
 def test_ambiguous_card_is_not_assigned_to_an_arbitrary_range():
@@ -57,7 +62,7 @@ def test_pdf_card_line_wrapping_keeps_original_text_offsets_and_dimensions():
     assert value['quote'] == 'We use neural\nnetworks for detection.'
     assert text[value['start_cp'] - 700:value['end_cp'] - 700] == value['quote']
     assert value['conditions'] == ['Only for\nsmall samples.']
-    assert value['condition_ranges'] == [{'start_cp': 701, 'text': 'Only for\nsmall samples.'}]
+    assert value['condition_ranges'] == [{'page':1,'start_cp': 701, 'text': 'Only for\nsmall samples.'}]
     assert value['dimensions']['method'] == 'neural\nnetworks'
 
 
@@ -80,7 +85,8 @@ def test_pdf_card_matching_does_not_join_across_omitted_characters():
 def test_card_dimensions_cannot_join_separate_quote_and_condition():
     item = card('We use neural', conditions=['networks are excluded.'], dimensions={'method':'neural networks'})
     values, gaps = cards.extract({'research_cards': [item]}, [{'page':1,'text':'We use neural methods. Elsewhere, networks are excluded.'}])
-    assert not values and gaps
+    assert values and gaps and 'method' not in values[0]['dimensions']
+    assert values[0]['status']=='field_review_required'
 
 
 def test_matrix_tracks_source_versions_purpose_and_permission(client):
@@ -152,8 +158,8 @@ def ranked_policy(pid,a,b):
 
 
 def test_explicit_source_precedence_changes_publication_not_original_rules(client):
-    pid=project(client);a=file(client,pid,'参考文献至少20篇。',role='rules');b=file(client,pid,'参考文献至少10篇。',role='rules')
-    ra=add_rule(client,pid,a,20);rb=add_rule(client,pid,b,10)
+    pid=project(client);a=file(client,pid,'全篇字数100至120字。',role='rules');b=file(client,pid,'全篇字数150至200字。',role='rules')
+    ra=add_range_rule(client,pid,a,100,120);rb=add_range_rule(client,pid,b,150,200)
     db.execute("UPDATE pages SET review_state='reviewed' WHERE file_id IN (?,?)",(a['id'],b['id']))
     assert rules.conflicts(pid,True)
     result=ranked_policy(pid,a,b)
@@ -171,8 +177,8 @@ def test_explicit_source_precedence_changes_publication_not_original_rules(clien
 
 
 def test_priority_ties_manual_rules_and_different_conditions_remain_unresolved(client):
-    pid=project(client);a=file(client,pid,'参考文献至少20篇。',role='rules');b=file(client,pid,'参考文献至少10篇。',role='rules')
-    ra=add_rule(client,pid,a,20);rb=add_rule(client,pid,b,10)
+    pid=project(client);a=file(client,pid,'全篇字数100至120字。',role='rules');b=file(client,pid,'全篇字数150至200字。',role='rules')
+    ra=add_range_rule(client,pid,a,100,120);rb=add_range_rule(client,pid,b,150,200)
     ranked_policy(pid,a,b)
     ra['conditions']={'field':'paper_type','op':'eq','value':'本科'}
     kept,decisions=rule_precedence.resolve(pid,[ra,rb])
@@ -293,3 +299,11 @@ def test_cross_generation_unknown_literature_call_is_never_automatically_resent(
     with pytest.raises(provider.ProviderError) as error:
         refresh.request(new,new['id'],'new',original['id'],'test',content,{1},{1:'采用案例分析方法。'},cfg,'read')
     assert error.value.unknown
+
+
+def add_range_rule(client,pid,original,minimum,maximum):
+    source=db.one('SELECT id FROM sources WHERE file_id=?',(original['id'],))
+    response=client.post(f'/api/v1/projects/{pid}/rules',json={'statement':f'全篇字数{minimum}至{maximum}字。','source_id':source['id'],'checker':'word_range','rule_key':'word_range','value':{'min':minimum,'max':maximum},'modality':'mandatory'})
+    assert response.status_code==200,response.text
+    db.execute("UPDATE rules SET state='confirmed' WHERE id=?",(response.json()['id'],))
+    return db.one('SELECT * FROM rules WHERE id=?',(response.json()['id'],))

@@ -77,6 +77,10 @@ def commit_document(pid,s,doc,manifest,body,analysis=None,kind='agent_accepted',
     validate_materials(pid,manifest.get('section_materials'))
     current=documents.current(s);old_doc=db.loads(current['document'],{}) if current else None;merged=merge_document(old_doc,doc,body)
     partial=digest(merged)!=digest(doc)
+    from ..paper_plan_runtime import validate_coverage
+    validate_coverage(pid,merged,manifest)
+    if manifest.get('paper_plan_coverage',{}).get('complete') is False and body.get('accept_policy')=='strict':
+        fail('PLAN_COVERAGE_PARTIAL','当前仅完成部分规划任务，可保存为草稿；严格采用需完成全部任务',409)
     if partial and body.get('accept_policy')=='strict':fail('PARTIAL_REVIEW_REQUIRED','请先建立合并候选并复核后严格采用',409)
     retain_existing(pid,s['id'])
     result=documents.save(s,merged,body.get('base_revision_id'),kind=kind,task_id=task_id,citation_proposals=citation_proposals,clear_stale=False)
@@ -110,6 +114,9 @@ def commit_document(pid,s,doc,manifest,body,analysis=None,kind='agent_accepted',
         if chapter!=s['id']:dependency(pid,'revision',version,version,'revision',result['id'],result['id'])
     for field,up_type in (('core_version_id','core'),('contract_version_id','contract'),('target_snapshot_id','snapshot'),('rule_package_id','rule_package')):
         if manifest.get(field):dependency(pid,up_type,manifest[field],manifest[field],'revision',result['id'],result['id'])
+    if manifest.get('paper_plan'):
+        ref=manifest['paper_plan']
+        dependency(pid,'paper_plan',ref['revision_id'],ref['semantic_hash'],'revision',result['id'],result['id'])
     # Even an unverified legacy draft is explicitly tracked as such.
     dependency(pid,'writing_origin',task_id or fresh_analysis['id'],kind,'revision',result['id'],result['id'])
     return result,fresh_analysis,partial

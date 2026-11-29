@@ -1,7 +1,8 @@
 """Bounded independent checks, with isolated SQL sessions and provider scopes."""
-from concurrent.futures import ThreadPoolExecutor, CancelledError, as_completed
+from concurrent.futures import ThreadPoolExecutor, CancelledError, as_completed, wait, FIRST_COMPLETED
 from contextvars import ContextVar, copy_context
 from contextlib import contextmanager
+from copy import deepcopy
 from threading import Event, BoundedSemaphore, Lock, get_ident
 from .. import db, provider
 from .policy import frozen
@@ -66,11 +67,15 @@ def active_run_ids(task):
         (task['id'], task['project_id'], task.get('attempt', 0))) if row['id'] in identities}
 
 
-def run(task, operations, *, coordinators=False, on_result=None):
+def run(task, operations, *, coordinators=False, on_result=None, serial_keys=None, maximum=None):
     """Publish each completed result on the caller, including healthy siblings
     observed while another operation fails. Callbacks must not dispatch HTTPs.
     """
-    maximum = frozen(task)['max_parallel_checks']
+    if serial_keys is not None:
+        if set(serial_keys)!=set(operations):raise ValueError('Sequential lanes must cover every operation')
+        for key in serial_keys.values():hash(key)
+    ceiling = frozen(task)['max_parallel_checks']
+    maximum = ceiling if maximum is None else min(ceiling,max(1,int(maximum)))
     limit = min(len(operations), maximum)
     # A shared attempt allowance or transaction must never be split across threads.
     if not operations:return {}
@@ -96,6 +101,7 @@ def run(task, operations, *, coordinators=False, on_result=None):
         token = db.detach_read_session()
         acquired = False
         held_token=None
+        request_token=provider._REQUEST.set(deepcopy(provider._REQUEST.get()))
         try:
             # Semantic/discourse coordinators dispatch batches. Only leaves
             # occupy a slot, so nested pools cannot deadlock or multiply HTTPs.
@@ -114,15 +120,21 @@ def run(task, operations, *, coordinators=False, on_result=None):
         finally:
             if held_token is not None:_HELD.reset(held_token)
             if acquired:scope['slots'].release()
+            provider._REQUEST.reset(request_token)
             db.restore_read_session(token)
 
     try:
-        return _execute(task, operations, limit, invoke, on_result=on_result, stop=stopped.set)
+        return _execute(task, operations, limit, invoke, on_result=on_result, stop=stopped.set,
+                        serial_keys=serial_keys, is_stopped=stopped.is_set)
     finally:
         if token is not None:_SCOPE.reset(token)
 
 
-def _execute(task, operations, limit, invoke, *, on_result=None, stop=None):
+def _execute(task, operations, limit, invoke, *, on_result=None, stop=None,
+             serial_keys=None, is_stopped=None):
+    if serial_keys is not None:
+        return _execute_ordered(task,operations,limit,invoke,serial_keys,
+                                on_result=on_result,stop=stop,is_stopped=is_stopped)
     with ThreadPoolExecutor(max_workers=limit, thread_name_prefix='ai-check') as executor:
         futures = {name: executor.submit(copy_context().run, invoke, operation)
                    for name, operation in operations.items()}
@@ -139,13 +151,46 @@ def _execute(task, operations, limit, invoke, *, on_result=None, stop=None):
                 errors.append(error)
                 if stop:stop()
                 for pending in futures.values():pending.cancel()
-        if errors:
-            # A schema failure must not hide another already-started request
-            # whose remote outcome is unknown. All active futures are observed.
-            unknown=next((error for error in errors if isinstance(error,provider.ProviderError) and error.unknown),None)
-            if unknown:raise unknown
-            from .receipts import unacknowledged_runs
-            if unacknowledged_runs(task):
-                raise provider.ProviderError('并行核验仍有未确认的远端请求，已保留原结果和费用预留',unknown=True) from errors[0]
-            raise errors[0]
+        _raise_errors(task,errors)
         return {name: results[name] for name in operations if name in results}
+
+
+def _raise_errors(task,errors):
+    if not errors:return
+    # Observe every in-flight result; unknown remote outcomes take priority.
+    unknown=next((error for error in errors if isinstance(error,provider.ProviderError) and error.unknown),None)
+    if unknown:raise unknown
+    from .receipts import unacknowledged_runs
+    if unacknowledged_runs(task):
+        raise provider.ProviderError('并行核验仍有未确认的远端请求，已保留原结果和费用预留',unknown=True) from errors[0]
+    raise errors[0]
+
+
+def _execute_ordered(task,operations,limit,invoke,serial_keys,*,on_result=None,stop=None,is_stopped=None):
+    """Refill free workers without crossing a chapter's sequential stage fence."""
+    remaining=list(operations);results={};errors=[];active_keys=set();pending={}
+    with ThreadPoolExecutor(max_workers=limit,thread_name_prefix='ai-check') as executor:
+        def dispatch():
+            for name in list(remaining):
+                if len(pending)>=limit or errors or (is_stopped and is_stopped()):break
+                key=serial_keys[name]
+                if key in active_keys:continue
+                remaining.remove(name);active_keys.add(key)
+                pending[executor.submit(copy_context().run,invoke,operations[name])]=name
+        dispatch()
+        while pending:
+            completed,_=wait(tuple(pending),return_when=FIRST_COMPLETED)
+            for future in completed:
+                name=pending.pop(future);active_keys.remove(serial_keys[name])
+                try:
+                    result=future.result()
+                    if on_result:on_result(name,result)
+                    results[name]=result
+                except CancelledError:continue
+                except BaseException as error:
+                    errors.append(error)
+                    if stop:stop()
+                    for other in pending:other.cancel()
+            dispatch()
+    _raise_errors(task,errors)
+    return {name:results[name] for name in operations if name in results}

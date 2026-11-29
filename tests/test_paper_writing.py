@@ -4,11 +4,23 @@ import pytest
 from test_workbench import client, project, manual_package, save
 from app import db, documents, provider, security, tasks, knowledge_service
 from app import paper_writing as paper
+from app import project_memory
+from app.ai_runtime.policy import frozen
 from app.summary_billing import BudgetExceeded
 
 
 @pytest.fixture
 def manuscript(client, monkeypatch):
+    # These source-free fixtures exercise the historical manuscript/review
+    # protocol. New standard drafting has separate source-backed integration
+    # tests and must not treat incomplete chapter checks as completed.
+    from app.ai_runtime import policy as runtime_policy
+    new_protocol=runtime_policy.new_protocol
+    def legacy_generation(*args,**kwargs):
+        value=new_protocol(*args,**kwargs)
+        value.pop('paper_generation_version',None)
+        return value
+    monkeypatch.setattr(runtime_policy,'new_protocol',legacy_generation)
     pid = project(client)
     db.set_setting('expense_policy:'+pid,{'require_pricing_basis':False,'block_on_unresolved':False})
     manual_package(client, pid)
@@ -23,7 +35,7 @@ def manuscript(client, monkeypatch):
         'examples': [], 'readings': [], 'gaps': [], 'file_ids': []})
     created = []
     for title, kind in [('摘要', 'abstract'), ('Abstract', 'abstract_en'), ('第一章 绪论', 'introduction'),
-                        ('第二章 实现', 'implementation'), ('结论', 'conclusion')]:
+                        ('第二章 论述', 'body'), ('结论', 'conclusion')]:
         response = client.post(f'/api/v1/projects/{pid}/sections', json={'title': title, 'kind': kind})
         assert response.status_code == 200, response.text
         created.append(response.json())
@@ -71,6 +83,70 @@ def launch(env, **extra):
         'section_versions': preview['section_versions'], **extra})
 
 
+def test_independent_regeneration_freezes_empty_memory_and_preserves_project_memory(manuscript):
+    e=manuscript;pid=e['pid']
+    saved=e['client'].post(f'/api/v1/projects/{pid}/memory',json={
+        'kind':'author_decision','subject':'已有作者决定','text':'仅用于验证历史记忆不会被改写。'})
+    assert saved.status_code==200,saved.text
+    prior=saved.json()
+    response=launch(e,independent_regeneration=True)
+    assert response.status_code==200,response.text
+    task=response.json();payload=task['payload']
+    assert payload['independent_regeneration'] is True
+    assert payload['force_new_generation'] is True
+    assert payload['force_project_understanding'] is True
+    protocol=frozen(db.one('SELECT * FROM tasks WHERE id=?',(task['id'],)))
+    assert protocol['memory']['policy']['enabled'] is False
+    assert protocol['memory']['entries']==[]
+    current=next(row for row in project_memory.view(pid)['entries'] if row['id']==prior['id'])
+    assert current['state']=='current'
+    assert current['data']['text']=='仅用于验证历史记忆不会被改写。'
+
+
+
+def test_independent_regeneration_is_inherited_by_scheduled_chapters(manuscript,monkeypatch):
+    e=manuscript
+    library_prepare=knowledge_service.prepare_writing
+    def legacy_library(*args,**kwargs):
+        value=library_prepare(*args,**kwargs)
+        value['knowledge_context']={'wiki':'HISTORICAL_SYNTHESIS_MUST_BE_EXCLUDED'}
+        value['knowledge_refs']=[{'type':'wiki_version','id':'old-wiki','version':'old'}]
+        return value
+    monkeypatch.setattr(knowledge_service,'prepare_writing',legacy_library)
+    # Exercise context isolation with text-only chapters; code-evidence gates
+    # have dedicated fixtures and must not be disabled for production tasks.
+    db.execute("UPDATE sections SET kind='body',title='第二章 论述' WHERE project_id=? AND kind='implementation'",(e['pid'],))
+    markers=[];revisions={}
+    for index,section in enumerate(e['sections']):
+        text=f'HISTORICAL_ONLY_{index}_must_never_enter_the_new_context'
+        markers.append(text)
+        save(e['client'],section['id'],text)
+        revisions[section['id']]=db.one('SELECT current_revision_id FROM sections WHERE id=?',
+                                      (section['id'],))['current_revision_id']
+    response=launch(e,independent_regeneration=True)
+    assert response.status_code==200,response.text
+    tid=response.json()['id']
+    assert tasks.run_one(tid)
+    task=db.one('SELECT * FROM tasks WHERE id=?',(tid,))
+    assert task['status']=='succeeded',task['error']
+    output=db.loads(task['result'])
+    assert output['complete'] and len(output['paper_sections'])==5
+    serialized=db.dumps(e['calls'])
+    assert all(marker not in serialized for marker in markers)
+    assert 'HISTORICAL_SYNTHESIS_MUST_BE_EXCLUDED' not in serialized
+    chapters=[call for call in e['calls'] if 'section' in call]
+    assert chapters
+    for call in chapters:
+        assert call['existing_text']=='' and call['existing_blocks']==[]
+        assert call['current_section_context'] is None and call['related_sections']==[]
+        assert call['paper_context']['prior_drafts_excluded'] is True
+        assert call['generation_isolation']['historical_synthesis'] is False
+        assert call['generation_isolation']['historical_products'] is False
+        assert call['available_visuals']==[] and call['facts']==[] and call['terminology']==[]
+    assert {row['id']:row['current_revision_id'] for row in
+            db.rows('SELECT id,current_revision_id FROM sections WHERE project_id=?',(e['pid'],))}==revisions
+
+
 def finish(env):
     response = launch(env)
     assert response.status_code == 200, response.text
@@ -93,7 +169,7 @@ def test_one_task_generates_complete_manuscript_and_shares_unadopted_candidates(
     assert db.one('SELECT COUNT(*) n FROM tasks WHERE kind=?', ('write_paper',))['n'] == 1
     assert not db.rows('SELECT * FROM tasks WHERE kind=?', ('write',))
     assert not db.rows('SELECT * FROM revisions')
-    assert [p['section']['kind'] for p in e['calls'][:-1]] == ['introduction', 'implementation', 'conclusion', 'abstract']
+    assert [p['section']['kind'] for p in e['calls'][:-1]] == ['introduction', 'body', 'conclusion', 'abstract']
     second = e['calls'][1]
     assert second['paper_draft_sections'][0]['text'] == result['paper_sections'][2]['text']
     assert second['paper_draft_sections'][0]['status'] == 'unadopted_candidate'
@@ -101,7 +177,7 @@ def test_one_task_generates_complete_manuscript_and_shares_unadopted_candidates(
     chinese = next(s for s in result['paper_sections'] if s['kind'] == 'abstract')
     assert e['calls'][-1]['source_abstract']['text'] == chinese['text']
     assert result['complete'] and result['completed_sections'] == result['total_sections'] == 5
-    assert [s['kind'] for s in result['paper_sections']] == ['abstract', 'abstract_en', 'introduction', 'implementation', 'conclusion']
+    assert [s['kind'] for s in result['paper_sections']] == ['abstract', 'abstract_en', 'introduction', 'body', 'conclusion']
     assert result['review']['verification'] == 'unverified_draft'
     assert result['text'].startswith('摘要\n')
 
@@ -498,10 +574,12 @@ def test_capacity_stop_preserves_full_candidate_and_resumes_after_capacity_chang
     cfg = provider.config()
     from app.writing_request import FORMAT_REPAIR_INPUT_RESERVE
     from app.writing_expression import guidance
-    # Keep room for the shared prose instructions and task-point metadata.
-    # The test must reach the first call, then stop on its oversized manuscript
-    # context; it must not fail merely because the system prompt grew.
-    initial_limit = 23000 + FORMAT_REPAIR_INPUT_RESERVE + len(guidance().encode('utf-8')) + 4096
+    # This checks full-manuscript capacity recovery, independently of chapter
+    # quality checks. Leave enough room for the first real request before
+    # forcing the next chapter's complete manuscript context over capacity.
+    from app import writing_flow
+    writing_flow.save_settings(e['pid'],{'enabled':False})
+    initial_limit = 32000 + FORMAT_REPAIR_INPUT_RESERVE + len(guidance().encode('utf-8')) + 4096
     db.set_setting('provider', {**cfg, 'context_limit': initial_limit})
     original = e['generate']
     def large_first(system, user, images=None):

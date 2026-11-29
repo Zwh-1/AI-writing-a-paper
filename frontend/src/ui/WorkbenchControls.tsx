@@ -1,3 +1,4 @@
+import WorkspaceDialog from "../workspace/WorkspaceDialog";
 import { stateLabel } from "../core/presentation";
 import { type ReactNode } from "react";
 import { BookOpen, X } from "lucide-react";
@@ -69,24 +70,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
-  return (
-    <div
-      className="overlay"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <section className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
-        <header>
-          <h2>{title}</h2>
-          <button className="icon-button" onClick={onClose} aria-label="关闭窗口">
-            <X size={19} />
-          </button>
-        </header>
-        <div className="modal-body">{children}</div>
-      </section>
-    </div>
-  );
+  return <WorkspaceDialog title={title} wide={wide} onClose={onClose}>{children}</WorkspaceDialog>;
 }
 
 export function Field({

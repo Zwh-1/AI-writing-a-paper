@@ -51,7 +51,7 @@ TEMPLATES = {
         {'source':'course','target':'score','label':'对应','source_cardinality':'1','target_cardinality':'N'}]},
     'three_line_table': {'kind':'three_line_table','title':'学生信息表字段说明','headers':['字段名','数据类型','约束','说明'],'rows':[
         ['student_id','int','主键','学生编号'],['name','varchar(50)','非空','学生姓名'],['class_id','int','外键','所属班级']
-    ],'note':'示例结构，请按实际数据库设计修改。'}
+    ],'note':''}
 }
 from .additional_visuals import LABELS as EXTRA_KINDS,TEMPLATES as EXTRA_TEMPLATES
 KINDS.update(EXTRA_KINDS);TEMPLATES.update(EXTRA_TEMPLATES)
@@ -266,16 +266,16 @@ def preview(pid, body:dict):
     security.require_project(pid)
     spec = validate_spec(body.get('spec'))
     if spec['kind'] == 'three_line_table':
-        return {'spec':spec,'node':table_node(spec),'renderer_version':4}
+        return {'spec':spec,'node':table_node(spec),'renderer_version':7}
     data, size = render_diagram(spec)
     return {'spec':spec,'image':'data:image/png;base64,'+base64.b64encode(data).decode(),'width':size[0],'height':size[1],
-            'render_hash':hashlib.sha256(data).hexdigest(),'renderer_version':4}
+            'render_hash':hashlib.sha256(data).hexdigest(),'renderer_version':7}
 
 
 @router.post('/projects/{pid}/paper-visuals/explanation-draft')
 def explanation_draft(pid,body:dict):
     security.require_project(pid);spec=validate_spec(body.get('spec'))
-    if spec['kind']=='three_line_table':raise ValueError('表格请填写表注')
+    if spec['kind']=='three_line_table':raise ValueError('表格说明请写入正文分析，表注仅在适用规则明确要求时填写')
     nodes=spec.get('nodes',spec.get('entities',spec.get('classes',spec.get('participants',[]))))
     if spec['kind']=='architecture':nodes=[n for layer in spec['layers'] for n in layer['components']]
     names={n['id']:n['label'] for n in nodes}
@@ -338,7 +338,7 @@ def _store_visual(pid, body:dict):
     aid = db.uid()
     metadata = {'generator':'paper-visuals-v1','spec':spec,'egress':'selected_content',**annotations,
                 'source_revision_ids':sorted(set(revision_ids)),'parent_artifact_id':parent,'illustrative':not revision_ids,
-                'visual_request_id':request_id,'input_hash':fingerprint,'renderer_version':4,'delivery_spec':delivery}
+                'visual_request_id':request_id,'input_hash':fingerprint,'renderer_version':7,'delivery_spec':delivery}
     if body.get('visual_scope') is not None:metadata['visual_scope']=body['visual_scope']
     if parent_version:metadata['parent_asset_version_id']=parent_version
     if parent and (original['metadata'].get('egress') == 'local_only' or visual_asset(pid,parent)['metadata'].get('egress') == 'local_only'):

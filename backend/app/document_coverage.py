@@ -1,4 +1,5 @@
 """Account for every image occurrence; inspected excerpts never replace image coverage."""
+from services.pdfium_runtime import serialized as serialized_pdfium
 from collections import defaultdict
 from fastapi import HTTPException
 from . import db,security,material_policy
@@ -16,15 +17,15 @@ def source_asset(source):
 def file_report(pid,fid):
     original=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
     if not original:raise HTTPException(404,'当前项目原件不存在')
-    pages=db.rows('SELECT id,page_number,images,title FROM pages WHERE file_id=? ORDER BY page_number',(fid,))
+    pages=db.rows('SELECT id,page_number,images,title,has_visual FROM pages WHERE file_id=? ORDER BY page_number',(fid,))
     sources=db.rows('SELECT * FROM sources WHERE file_id=?',(fid,));by_page=defaultdict(list)
     source_locations={source['id']:db.loads(source.get('locator'),{}) for source in sources}
     current=db.setting('document_observation_supersessions',{})
     for source in sources:by_page[source['page_id']].append(source)
-    units=db.rows('SELECT u.id,u.locator,u.origin,length(u.text) AS characters FROM knowledge_units u JOIN knowledge_heads h ON h.parse_id=u.parse_id WHERE h.file_id=?',(fid,))
-    units_by_asset=defaultdict(list)
+    units=db.rows('SELECT u.id,u.locator,u.origin,u.kind,length(u.text) AS characters FROM knowledge_units u JOIN knowledge_heads h ON h.parse_id=u.parse_id WHERE h.file_id=?',(fid,))
+    units_by_asset=defaultdict(list);units_by_page=defaultdict(list);unit_locations={u['id']:db.loads(u['locator'],{}) for u in units}
     for unit in units:
-        loc=db.loads(unit['locator'],{});nested=loc.get('observation_locator',{})
+        loc=unit_locations[unit['id']];units_by_page[loc.get('page')].append(unit);nested=loc.get('observation_locator',{})
         sha=loc.get('asset_sha256') or loc.get('evidence_asset_sha256') or nested.get('asset_sha256') or nested.get('evidence_asset_sha256')
         if sha:
             units_by_asset[(loc.get('page'),sha)].append({k:unit[k] for k in ('id','origin','characters')})
@@ -35,8 +36,22 @@ def file_report(pid,fid):
         for source in by_page[page['id']]:
             loc=source_locations[source['id']];sha=loc.get('evidence_asset_sha256') or loc.get('asset_sha256')
             if sha:sources_by_asset[sha].append(source)
-            if sha and (loc.get('rendered_evidence') or (loc.get('origin') or {}).get('kind') in ('office_slide','pdf_page')):
-                listed.setdefault(sha,{'sha256':sha,'kind':'rendered_page','name':'原件整页渲染'})
+            if sha and (loc.get('rendered_evidence') or (loc.get('origin') or {}).get('kind') in ('office_slide','pdf_page','pdf_region')):
+                listed.setdefault(sha,{'sha256':sha,'kind':'rendered_region' if (loc.get('origin') or {}).get('bbox') else 'rendered_page','name':'原件渲染','bbox':(loc.get('origin') or {}).get('bbox'),'page_size':(loc.get('origin') or {}).get('page_size')})
+        for unit in units_by_page[page['page_number']]:
+            loc=unit_locations[unit['id']]
+            if loc.get('page')!=page['page_number']:continue
+            artifact=loc.get('image_asset')
+            if isinstance(artifact,dict) and artifact.get('sha256'):
+                listed.setdefault(artifact['sha256'],{'sha256':artifact['sha256'],'kind':'derived_image','name':'解析结果图块（需与原件核对）','bbox':loc.get('bbox'),'page_size':loc.get('page_size')})
+            structures=loc.get('structures',[]) or [{'kind':unit['kind'],**loc}]
+            for region in structures:
+                if region.get('kind') not in ('figure','formula','table'):continue
+                sha=__import__('hashlib').sha256(db.dumps([original['sha256'],page['page_number'],region.get('kind'),region.get('bbox')]).encode()).hexdigest()
+                listed.setdefault(sha,{'sha256':sha,'kind':'rendered_region','name':{'figure':'原页图表','formula':'原页公式','table':'原页表格'}[region['kind']],'bbox':region.get('bbox'),'page_size':loc.get('page_size'),'coordinate_system':loc.get('coordinate_system')})
+        if not listed and page['has_visual']:
+            sha=__import__('hashlib').sha256(('pdf:'+original['sha256']+':'+str(page['page_number'])+':200dpi').encode()).hexdigest()
+            listed[sha]={'sha256':sha,'kind':'rendered_page','name':'原件整页视觉内容'}
         for sha,image in listed.items():
             matching=sources_by_asset[sha]
             raw=[s for s in matching if s['method']=='windows_ocr']
@@ -50,18 +65,19 @@ def file_report(pid,fid):
                 'entire_image_compared':bool(full),'source_issues':source_issues,'raw_characters':sum(len(o['text']) for o in raw_observations),
                 'verified_characters':sum(len(s['text']) for s in reviewed),'raw_source_ids':[s['id'] for s in raw],
                 'verified_source_ids':[s['id'] for s in reviewed],'unit_views':related,
-                'image_url':f'/api/v1/images/{sha}' if image['kind']=='embedded_image' else None,
+                'image_url':f'/api/v1/images/{sha}' if image['kind']=='embedded_image' else f'/api/v1/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image?page={page["page_number"]}',
                 'read_url':f'/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/read?page={page["page_number"]}'})
     states=('full_transcript_compared','partial_transcript_compared','ocr_unreviewed','image_unread')
     return {'file_id':fid,'file_name':original['name'],'file_hash':original['sha256'],'version':VERSION,'asset_occurrences':len(assets),
         'counts':{state:sum(a['state']==state for a in assets) for state in states},'assets':assets,
-        'interpretation':'coverage_of_original_image_occurrences_not_rule_classification','all_image_text_compared':all(a['entire_image_compared'] for a in assets)}
+        'interpretation':'coverage_of_original_image_occurrences_not_rule_classification','coverage_state':'not_applicable' if not assets else 'complete' if all(a['entire_image_compared'] for a in assets) else 'needs_review','all_image_text_compared':bool(assets) and all(a['entire_image_compared'] for a in assets)}
 
 
 @db.read_session()
-def project_report(pid,include_assets=False):
+def project_report(pid,include_assets=False,intent='research'):
     security.require_project(pid)
-    files=db.rows("SELECT id FROM files WHERE project_id=? AND active=1 AND role='rules' ORDER BY id",(pid,))
+    if intent not in ('research','guidance'):raise HTTPException(422,'覆盖报告用途无效')
+    files=[f for f in db.rows('SELECT * FROM files WHERE project_id=? AND active=1 ORDER BY id',(pid,)) if material_policy.source_context(f,intent)['allowed_for_intent']]
     reports=[file_report(pid,f['id']) for f in files]
     states=('full_transcript_compared','partial_transcript_compared','ocr_unreviewed','image_unread')
     result={'version':VERSION,'file_count':len(reports),'asset_occurrences':sum(r['asset_occurrences'] for r in reports),
@@ -123,3 +139,34 @@ def locate(pid,fid,query,intent='guidance',limit=20):
         seen.add(key);result.append({'unit_id':row['id'],'file_id':fid,'page':loc.get('page'),'asset_sha256':sha,'matching_view':row['origin'],
             'evidence_role':'location_only','cannot_support_claims':True,'requires_original_comparison':True})
     return {'items':result,'evidence_role':'locations_only','query_scope':'complete_saved_image_observations_and_verified_passages','text_truncated':False}
+
+
+@serialized_pdfium
+def render_asset(pid,fid,sha,page):
+    import io
+    import pypdfium2 as pdfium
+    security.require_project(pid)
+    original=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
+    if not original:raise HTTPException(404,'原件不存在')
+    asset=next((a for a in file_report(pid,fid)['assets'] if a['sha256']==sha and a['page']==page),None)
+    if not asset:raise HTTPException(404,'视觉区域不属于原件')
+    if asset['kind']=='derived_image':
+        from PIL import Image
+        with Image.open(security.safe_object(sha)) as image:
+            stream=io.BytesIO();image.convert('RGB').save(stream,format='PNG');return stream.getvalue()
+    path=security.safe_object(original['sha256']) if original['extension']=='.pdf' else security.DATA/'previews'/(original['sha256']+'-office.pdf')
+    if not path.is_file():raise HTTPException(409,'请先生成原版式预览')
+    document=pdfium.PdfDocument(str(path))
+    try:
+        if not 1<=page<=len(document):raise HTTPException(404,'原页不存在')
+        p=document[page-1];bitmap=p.render(scale=2)
+        try:
+            image=bitmap.to_pil().convert('RGB');box=asset.get('bbox')
+            if box:
+                size=asset.get('page_size') or [p.get_width(),p.get_height()]
+                if all(isinstance(v,(int,float)) and v>0 for v in size):
+                    crop=(max(0,int(box[0]/size[0]*image.width)),max(0,int(box[1]/size[1]*image.height)),min(image.width,int(box[2]/size[0]*image.width)+1),min(image.height,int(box[3]/size[1]*image.height)+1))
+                    if crop[2]>crop[0] and crop[3]>crop[1]:image=image.crop(crop)
+            stream=io.BytesIO();image.save(stream,format='PNG');image.close();return stream.getvalue()
+        finally:bitmap.close();p.close()
+    finally:document.close()

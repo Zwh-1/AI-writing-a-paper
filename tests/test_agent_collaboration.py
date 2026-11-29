@@ -103,6 +103,23 @@ def test_domain_actual_handoffs_reach_next_model_and_retry_snapshot_is_frozen(cl
     assert seen[0]['manifest']['agent_collaboration_receipt_id']==seen[1]['manifest']['agent_collaboration_receipt_id']
 
 
+def test_preplanned_shared_context_remains_identical_after_sibling_handoff(client):
+    task=live(project(client));seen=[]
+    def workflow(local):
+        task_agents.call(local,'before','预算前分析',lambda:{'findings':[{}]})
+        metadata=task_agents.freeze_shared_context(local,'paper-hash')
+        assert metadata.get('prepared_collaboration_receipt_id')
+        planned=shared.deliver_snapshot(local,'system',metadata['prepared_collaboration_receipt_id'])
+        task_agents.call(local,'after','预算后补充',lambda:{'findings':[{},{}]})
+        gateway.invoke(local,'system','question',metadata,None,lambda **args:seen.append(args))
+        assert seen[-1]['system']==planned
+        assert '预算前分析' in planned and '预算后补充' not in planned
+        assert shared.deliver_snapshot(local,planned,metadata['prepared_collaboration_receipt_id'])==planned
+        with pytest.raises(HTTPException):
+            shared.deliver_snapshot({**local,'id':'different-task'},'system',metadata['prepared_collaboration_receipt_id'])
+    task_agents.dispatch(task,workflow)
+
+
 def test_scopes_versions_cancellation_and_source_revocation(client):
     pid=project(client);task=live(pid);sender={'id':'host','role':'literature'}
     original=file(client,pid,'只能按授权范围讨论的原文')
@@ -115,6 +132,7 @@ def test_scopes_versions_cancellation_and_source_revocation(client):
     with pytest.raises(HTTPException):shared.items(task,'research:foreign')
     db.execute("UPDATE files SET egress='local_only' WHERE id=?",(original['id'],))
     with pytest.raises(HTTPException):shared.snapshot(task,'task','consumer','request',lambda:pytest.fail('snapshot rebuilt'))
+    with pytest.raises(HTTPException):shared.deliver_snapshot(task,'system',receipt)
     db.execute('UPDATE tasks SET attempt=2 WHERE id=?',(task['id'],))
     with pytest.raises(InterruptedError):shared.publish(task,'task',sender,'late',kind='report',body='late')
     assert len(shared.items(task,'task'))==1

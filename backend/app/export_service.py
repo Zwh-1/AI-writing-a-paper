@@ -22,6 +22,8 @@ def prepare(pid, options):
     reviews.run(pid)
     with db.transaction():
         frozen = freeze(pid)
+        from .paper_plan_runtime import export_status
+        frozen['paper_plan_report']=export_status(pid,frozen,strict=mode=='strict')
         from .paper_frontmatter import resolve as frontmatter_policy, selected as frontmatter_originals
         try:
             policy = frontmatter_policy(frozen['settings'].get('frontmatter:' + pid))
@@ -40,6 +42,8 @@ def prepare(pid, options):
         if mode == 'strict' or db.one('SELECT id FROM thesis_core_versions WHERE project_id=? LIMIT 1', (pid,)):
             from .writing_agent.paper_review import export_report
             report = export_report(pid, mode == 'strict')
+        from .rule_compliance import preflight as rule_gate
+        rule_report=rule_gate(frozen,strict=mode=='strict')
         from .paper_format import resolve
         formatting = resolve(pid, package=frozen['package'], settings=frozen['settings'].get('format:' + pid) or {}, project=frozen['project'])
         if mode == 'strict' and formatting['conflicts']:
@@ -48,7 +52,7 @@ def prepare(pid, options):
         'artifacts': frozen['artifacts'], 'rules': frozen['package'], 'settings': frozen['settings'],
         'file_versions':frozen['file_versions'],'research_trace':frozen.get('research_trace',{})}).encode()).hexdigest()
     return {'snapshot': frozen, 'snapshot_id': identity, 'mode': mode, 'writing_report': report,
-            'checks': {'writing': report, 'bibliography':reference_report, 'format_conflicts': formatting['conflicts'], 'visual_verification': 'not_run'}}
+            'checks': {'rules':rule_report,'writing': report, 'bibliography':reference_report, 'format_conflicts': formatting['conflicts'], 'visual_verification': 'not_run'}}
 
 
 def artifacts(identity):

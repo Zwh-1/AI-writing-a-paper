@@ -1,0 +1,10 @@
+.memory-learning, .memory-learning fieldset, .memory-learning details { min-width: 0; }
+.memory-learning fieldset { border: 0; padding: 0; }
+.memory-learning label { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: .65rem 0; }
+.memory-learning input:not([type="checkbox"]), .memory-learning textarea, .memory-learning select { min-width: 0; max-width: 100%; }
+.memory-learning textarea { width: 100%; box-sizing: border-box; }
+.memory-learning input:not([type="checkbox"]), .memory-learning select { flex: 1 1 12rem; }
+.memory-learning input[type="number"] { flex: 0 1 10rem; }
+.memory-learning li, .memory-learning pre, .memory-learning p { overflow-wrap: anywhere; }
+.memory-learning button { max-width: 100%; white-space: normal; margin: .25rem .3rem .25rem 0; }
+.memory-learning pre { border-radius: .5rem; padding: .65rem; background: var(--surface-muted, #f4f3ef); }

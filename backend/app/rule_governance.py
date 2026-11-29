@@ -15,6 +15,11 @@ GRADE=re.compile(r'[ABCDＡＢＣＤ]\s*级|评分范围|评级|达到.{0,12}等
 
 def source_policy(pid):return db.setting('rule_source_policy:'+pid,{})
 
+def authority(pid,source,policy=None,rule=None):
+    from .rule_semantics import authority_override
+    value=authority_override(db.setting('rule_source_authority:'+pid,{}),source,rule)
+    return value or (policy if policy is not None else source_policy(pid)).get(source.get('file_id'),'course')
+
 
 def local_candidates(source):
     from .rule_text_integrity import units
@@ -31,6 +36,10 @@ def review_one(rule,source,policy,semantic=False,evidence=None):
     from .rule_ai import exact_quote
     from .rule_text_integrity import inspect_rule
     statement=rule['statement'].strip()
+    if source.get('source_file','').startswith('MCP规则候选-'):return 'needs_resolution',{},['工具提取文本不是原出处，需关联真实原件或由用户明确新增要求']
+    origin=db.loads(source.get('locator'),{}).get('extraction_origin') or source.get('method')
+    if origin in {'windows_ocr','unverified_image_transcript','visual_transcription'}:
+        return 'needs_resolution',{},['原图文字观察尚未逐字核对，不能仅凭OCR字面表达自动确认规范']
     integrity=inspect_rule(rule,source)
     if integrity['needs_attention']:return 'needs_resolution',{},[integrity['issue'],'条款完整性尚未通过，不按片段自动确认或归档']
     if rule['modality'] in ('example','counterexample'):
@@ -45,15 +54,18 @@ def review_one(rule,source,policy,semantic=False,evidence=None):
         return 'example',{},['保留正反例，不作为论文约束自动启用']
     if not semantic and (not DIRECTIVE.search(statement) or not DOMAIN.search(statement)):
         return 'knowledge',{},['知识说明或缺少明确规范表达，不作为硬性要求']
+    from .rule_applicability import reference_use
+    special=reference_use(statement)
+    if special:return 'conditional_reference',{},[special[1]]
     if len(statement)>280 or CONDITIONAL.search(statement):
         return 'needs_resolution',{},['复杂条件或多段要求需要局部复核']
     if db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(rule['id'],)):
         return 'needs_resolution',{},['保留已有适用条件，交由局部复核']
-    authority=policy.get(source['file_id'],'course')
-    if authority=='reference':return 'knowledge',{},['该来源按项目政策仅作知识参考']
+    selected_authority=authority(rule['project_id'],source,policy,rule)
+    if selected_authority=='reference':return 'knowledge',{},['该来源按项目政策仅作知识参考']
     inferred=rule_engine.infer(statement,rule['scope'])
-    modality='recommended' if re.search(r'建议|宜|可以',statement) or authority!='binding' or not DIRECTIVE.search(statement) else 'mandatory'
-    reasons=['原文依据可逐字定位，语义审核保留数字、否定与限定条件' if semantic else '条款逐字存在于当前原文，保留数字、否定与限定条件','来源为约束依据' if authority=='binding' else '课程资料按建议启用，未推定为学校强制要求']
+    modality='recommended' if re.search(r'建议|宜|可以',statement) or selected_authority!='binding' or not DIRECTIVE.search(statement) else 'mandatory'
+    reasons=['原文依据可逐字定位，语义审核保留数字、否定与限定条件' if semantic else '条款逐字存在于当前原文，保留数字、否定与限定条件','来源为约束依据' if selected_authority=='binding' else '课程资料按建议启用，未推定为学校强制要求']
     category='format' if inferred['checker']=='format_value' else rule['category']
     return 'machine_verified',{'state':'machine_verified','modality':modality,'scope':inferred['scope'],'checker':inferred['checker'],'rule_key':inferred['rule_key'],'value':db.dumps(inferred['value']),'category':category},reasons
 
@@ -105,7 +117,7 @@ def review_project(pid,source_ids=None):
             record(pid,before,after,sources[before['source_id']],'conflict',['同适用范围存在不相容的强制要求，已按组隔离'])
     from .rule_duplicates import detect,merge
     merged=0
-    for group in detect(db.rows("SELECT * FROM rules WHERE project_id=? AND state IN ('confirmed','machine_verified')",(pid,))):
+    for group in detect([r for r in __import__('app.rule_workspace',fromlist=['entries']).entries(pid) if r['state'] in ('confirmed','machine_verified')]):
         # Only the existing exact signature groups are eligible, never fuzzy matches.
         canonical=group.get('canonical_id')
         members=group.get('rules',[])
@@ -119,17 +131,19 @@ def rubric_candidate(rule,source):
     return bool(GRADE.search(rule['statement']))
 
 
-def current_decisions(pid):
+def current_decisions(pid,rule_ids=None):
     result={}
-    for row in latest_decision_rows(pid):
+    for row in latest_decision_rows(pid,rule_ids):
         result[row['rule_id']]={'id':row['id'],'outcome':row['outcome'],'reasons':db.loads(row['reasons'],[]),'version':row['version'],'source_hash':row['source_hash']}
     return result
 
 
-def latest_decision_rows(pid):
+def latest_decision_rows(pid,rule_ids=None):
+    if rule_ids is not None and not rule_ids:return []
+    scope=' AND rule_id IN (SELECT value FROM json_each(?))' if rule_ids is not None else ''
     return db.rows('''SELECT d.* FROM rule_decisions d JOIN
-        (SELECT rule_id,MAX(id) AS id FROM rule_decisions WHERE project_id=? AND restored=0 GROUP BY rule_id) latest
-        ON latest.id=d.id''',(pid,))
+        (SELECT rule_id,MAX(id) AS id FROM rule_decisions WHERE project_id=? AND restored=0'''+scope+''' GROUP BY rule_id) latest
+        ON latest.id=d.id''',(pid,db.dumps(rule_ids)) if rule_ids is not None else (pid,))
 
 
 @db.atomic
@@ -152,30 +166,44 @@ def machine_valid(rule):
     return machine_matches(rule,row,source)
 
 
-def machine_matches(rule,row,source,receipt_snapshot=None):
+def machine_matches(rule,row,source,receipt_snapshot=None,signature_inputs=None):
     if not row or row['outcome']!='machine_verified':return False
     if not source or row['source_hash']!=source_hash(source):return False
     from .rule_text_integrity import inspect_rule
     if inspect_rule(rule,source)['needs_attention']:return False
     from . import ai_autopilot as auto
     receipt=receipt_snapshot if receipt_snapshot is not None else auto.receipt(rule['project_id'],'rule',rule['id'])
-    if receipt.get('decision_method')=='scoped-source-review-v1' and receipt.get('fingerprint')!=auto.rule_fingerprint(rule,auto.rule_source(rule)):return False
+    if receipt.get('decision_method')=='scoped-source-review-v1' or receipt.get('signature_version')=='rule.source_context.v2':
+        expected=auto.rule_signature(rule,source,signature_inputs['condition'],signature_inputs['policy']) if signature_inputs is not None else auto.rule_fingerprint(rule,auto.rule_source(rule))
+        if receipt.get('fingerprint')!=expected:return False
     after=db.loads(row['after_row'],{})
     return all(rule.get(k)==after.get(k) for k in ('statement','state','modality','scope','checker','rule_key','value','category','operations','source_id'))
 
 
+from .rule_snapshot import read_snapshot
+
+@read_snapshot()
 def machine_validity(pid,items):
-    """Apply the same evidence checks using one current decision/source snapshot."""
+    """One source/condition/receipt snapshot; no per-rule database lookup."""
     if not items:return {}
-    decisions={row['rule_id']:row for row in latest_decision_rows(pid)}
-    source_rows=db.rows('''SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,p.text AS page_text,r.id AS snapshot_rule_id,receipt.value AS receipt_json
-        FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id
-        JOIN rules r ON r.source_id=s.id LEFT JOIN settings receipt ON receipt.key=('ai_autopilot:'||f.project_id||':rule:'||r.id)
-        WHERE f.project_id=? AND r.project_id=? AND r.state='machine_verified' ''',(pid,pid))
-    sources={};receipts={}
-    for row in source_rows:
-        rid=row.pop('snapshot_rule_id');receipts[rid]=db.loads(row.pop('receipt_json'),{});sources[row['id']]=row
-    return {rule['id']:machine_matches(rule,decisions.get(rule['id']),sources.get(rule['source_id']),receipts.get(rule['id'],{})) for rule in items}
+    decision_rows=db.rows('''SELECT d.*, CASE WHEN row_number() OVER (ORDER BY d.id)=1 THEN (SELECT value FROM settings WHERE key=?) END AS snapshot_policy, CASE WHEN row_number() OVER (ORDER BY d.id)=1 THEN (SELECT value FROM settings WHERE key=?) END AS snapshot_authorities FROM rule_decisions d JOIN (SELECT rule_id,MAX(id) AS id FROM rule_decisions WHERE project_id=? AND restored=0 GROUP BY rule_id) latest ON latest.id=d.id''',('rule_source_policy:'+pid,'rule_source_authority:'+pid,pid))
+    policy={};authorities={};decisions={}
+    for row in decision_rows:
+        selected_policy=row.pop('snapshot_policy');selected_authorities=row.pop('snapshot_authorities')
+        if selected_policy is not None:policy=db.loads(selected_policy,{})
+        if selected_authorities is not None:authorities=db.loads(selected_authorities,{})
+        decisions[row['rule_id']]=row
+    ids=[r['id'] for r in items];sources={};receipts={};conditions={}
+    from .rule_semantics import authority_override
+    for offset in range(0,len(ids),400):
+        batch=ids[offset:offset+400];marks=','.join('?' for _ in batch)
+        rows=db.rows("SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,f.role,f.active,f.egress,p.text AS page_text,p.page_number,p.images,p.notes,p.review_state,sp.kind AS source_kind,r.id AS snapshot_rule_id,r.statement AS snapshot_statement,rc.expression AS snapshot_condition,receipt.value AS receipt_json FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id LEFT JOIN file_source_profiles sp ON sp.file_id=f.id JOIN rules r ON r.source_id=s.id LEFT JOIN rule_conditions rc ON rc.rule_id=r.id LEFT JOIN settings receipt ON receipt.key=('ai_autopilot:'||f.project_id||':rule:'||r.id) WHERE f.project_id=? AND r.project_id=? AND r.id IN ("+marks+")",(pid,pid,*batch))
+        for row in rows:
+            rid=row.pop('snapshot_rule_id');statement=row.pop('snapshot_statement');expr=row.pop('snapshot_condition')
+            conditions[rid]={'expression':expr} if expr is not None else None
+            receipts[rid]=db.loads(row.pop('receipt_json'),{})
+            row['_authority_override']=authority_override(authorities,row,{'id':rid,'statement':statement});sources[rid]=row
+    return {rule['id']:machine_matches(rule,decisions.get(rule['id']),sources.get(rule['id']),receipts.get(rule['id'],{}),{'condition':conditions.get(rule['id']),'policy':policy}) for rule in items}
 
 
 def page_hash(page):return hashlib.sha256(db.dumps([page['text'],[(s['id'],source_hash(s)) for s in db.rows('SELECT s.*,f.sha256 AS file_sha256 FROM sources s JOIN files f ON f.id=s.file_id WHERE s.page_id=? ORDER BY s.id',(page['id'],))]]).encode()).hexdigest()

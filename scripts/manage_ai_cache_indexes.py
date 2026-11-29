@@ -1,15 +1,14 @@
 """Check (read only), install or remove the optional AI response-cache indexes."""
 import argparse
 from contextlib import closing
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('ai_cache_indexes', ROOT / 'backend/app/ai_cache_indexes.py')
-indexes = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(indexes)
+sys.path.insert(0, str(ROOT / 'backend'))
+from app import ai_cache_indexes as indexes
 
 
 def main():

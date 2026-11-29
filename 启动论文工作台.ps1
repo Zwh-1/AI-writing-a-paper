@@ -18,6 +18,14 @@ if (-not $taskPython) { throw 'Python 3.12+ was not found. Set PAPER_PYTHON to t
 $env:PYTHONUTF8='1'
 $env:PAPER_PORT=[string]$Port
 if ($DataDirectory) { $env:PAPER_DATA_DIR=[System.IO.Path]::GetFullPath($DataDirectory) } else { Remove-Item Env:PAPER_DATA_DIR -ErrorAction SilentlyContinue }
+$taskReadCacheData=if ($DataDirectory) { $env:PAPER_DATA_DIR } else { Join-Path $taskRoot 'data' }
+$taskReadCachePath=Join-Path $taskReadCacheData 'read-cache.json'
+if (Test-Path -LiteralPath $taskReadCachePath) {
+    try {
+        $taskReadCacheConfig=Get-Content -LiteralPath $taskReadCachePath -Raw | ConvertFrom-Json
+        if ($taskReadCacheConfig.managed_local) { & (Join-Path $taskRoot '启动读取缓存.ps1') -Port $taskReadCacheConfig.port -DataDirectory $taskReadCacheData }
+    } catch { Write-Warning 'Local read cache did not start; the server will fall back to memory caching.' }
+}
 $taskRunner=Join-Path $taskRoot 'runner.py'
 $taskReady=$false
 try { $taskHealth=Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 2 -NoProxy; $taskReady=$taskHealth.status -eq 'ok' } catch { }

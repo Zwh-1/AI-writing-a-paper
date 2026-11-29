@@ -208,6 +208,7 @@ export function StudioChat({
   onDocumentAdopted?: (value: Row) => void;
 }) {
   const workspace = useWorkspaceLocation(pid, "assistant");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const investigation = useInvestigation(pid);
   const previousTopic = useRef("");
   const handoff = useWorkspaceLocation(pid, 'studio');
@@ -353,7 +354,11 @@ export function StudioChat({
         >
           新建对话
         </button>
-        <ResearchRunPanel pid={pid}/><h3>会话历史</h3>
+        <button type="button" className="studio-history-toggle text-button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((open) => !open)}>
+          {historyOpen ? "收起会话与研究记录" : "展开会话与研究记录"}
+        </button>
+        <div className="studio-history-items" data-expanded={historyOpen}>
+          <ResearchRunPanel pid={pid}/><h3>会话历史</h3>
         {[...conversations].reverse().map((row) => (
           <button
             className={
@@ -365,6 +370,7 @@ export function StudioChat({
             {row.data.title || "学术对话"}
           </button>
         ))}
+        </div>
       </aside>
       <div className="studio-chat-main">
         <div className="studio-toolbar">
@@ -462,8 +468,10 @@ export function StudioChat({
             读取当前正文，并允许提出待采用的改写（智能体需启用正文改写能力）
           </label>
         )}
-        <label>
-          个人随记（未核实）
+        <details className="studio-chat-context">
+          <summary>个人随记（未核实）</summary>
+          <label>
+            选择本次对话引用的随记
           <select
             aria-label="对话随记范围"
             multiple
@@ -482,7 +490,8 @@ export function StudioChat({
               </option>
             ))}
           </select>
-        </label>
+          </label>
+        </details>
         <div className="studio-messages" aria-live="polite">
           {messages.length ? (
             messages.map((message) => (

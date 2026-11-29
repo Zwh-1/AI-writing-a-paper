@@ -205,7 +205,7 @@ def save_endpoint(body, eid=None):
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise HTTPException(422, '请填写不超过 100 字的接口名称')
     candidate = {**provider.DEFAULT, **(previous or {}),
-                 **{k: v for k, v in supplied.items() if k in provider.DEFAULT},
+                 **{k: v for k, v in supplied.items() if k in provider.DEFAULT or k in ('resource_group','max_concurrency','account_concurrency','rpm','tpm')},
                  'id': eid, 'name': name.strip(), 'credential_ref': 'pool',
                  'enabled': True, 'priority': body.get('priority', (previous or {}).get('priority', len(cfg['endpoints']) + 1))}
     if not isinstance(candidate['model'], str) or not re.fullmatch(

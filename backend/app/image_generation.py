@@ -160,7 +160,11 @@ def _prepare(pid,body):
         related_section=security.require_section(related_sid)
         if related_section['current_revision_id']:
             context=source_context(pid,{**context,'revision_ids':list(dict.fromkeys([*context['revision_ids'],related_section['current_revision_id']]))})
-    spec=validate_spec(body['current_spec']) if body.get('current_spec') is not None else None
+    raw_spec=body.get('current_spec')
+    if raw_spec is None and aid:
+        from .visual_generation import is_raster
+        if not is_raster(asset['metadata']):raw_spec=asset['metadata'].get('spec')
+    spec=validate_spec(raw_spec) if raw_spec is not None else None
     if spec and spec['kind']!=kind:raise HTTPException(422,'结构类型与图片类型不一致')
     if not instruction and not context['revision_ids'] and spec is None:raise HTTPException(422,'请填写实际设计要求或选择已保存章节')
     if (aid or spec) and not instruction:raise HTTPException(422,'请填写明确的图片修改要求')
@@ -225,6 +229,19 @@ def _decode(data):
     return output.getvalue(),(width,height),items[0].get('revised_prompt')
 
 
+def output_quality(cfg, size):
+    requested=tuple(int(part) for part in cfg['size'].split('x'))
+    meets=all(actual>=expected for actual,expected in zip(size,requested))
+    warnings=[]
+    if not meets:
+        warnings.append(f"接口请求尺寸为{cfg['size']}，实际仅返回{size[0]}x{size[1]}；图片已保留，请核对接口能力，不会自动放大或再次付费生成。")
+    elif abs(size[0]/size[1]-requested[0]/requested[1])>.02:
+        warnings.append(f"接口返回比例与请求不同：请求{cfg['size']}，实际{size[0]}x{size[1]}，请核对排版。")
+    return {'requested_size':cfg['size'],'actual_size':f'{size[0]}x{size[1]}',
+            'resolution_status':'pass' if meets else 'fail','warnings':warnings,
+            'visual_verification':'not_run','semantic_verification':'not_assessed'}
+
+
 def generate(task):
     from .task_agents import call
     from .visual_generation import image
@@ -245,12 +262,13 @@ def _generate(task):
     cfg=resolve_config(pid,cfg,key)
     if cfg['currency']!=provider.config().get('currency','USD'):raise BudgetExceeded('生图费用币种与项目预算币种不同')
     prompt=_prompt(pid,payload);reference=None
-    if payload.get('source_artifact_id'):
+    reference_mode=payload['image_brief'].get('reference_mode','legacy')
+    if payload.get('source_artifact_id') and reference_mode!='structure_generate':
         asset=_input_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))
         path=security.safe_object(asset['sha256'])
         if not path.is_file():raise ValueError('参考图片文件缺失，请重新打开图表')
         reference=path.read_bytes()
-    elif payload.get('current_spec'):
+    elif payload.get('current_spec') and reference_mode!='structure_generate':
         from .paper_visual_render import render_diagram
         reference=render_diagram(payload['current_spec'])[0]
     if reference is not None and len(reference)>50_000_000:raise ValueError('参考图片超过50MB，请缩小图片后再修改')
@@ -293,6 +311,8 @@ def _generate(task):
         normalized={'input_tokens':usage.get('input_tokens'),'output_tokens':usage.get('output_tokens'),'raw':usage}
         db.execute('UPDATE generation_runs SET status=?,usage=?,manifest=?,cost=?,remote_id=? WHERE id=?',('completed',db.dumps(normalized),db.dumps(manifest),cfg['image_price'],str(data.get('id') or data.get('created') or ''),identity))
         png,size,revised=_decode(data)
+        image_quality=output_quality(cfg,size)
+        manifest['image_output_quality']=image_quality
         alignment_status='pending_human_review';alignment_message='需逐项核对图片与目标段落'
         try:
             assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
@@ -305,6 +325,7 @@ def _generate(task):
         metadata={'generator':'paper-image-v1','render_engine':MODEL,'renderer_version':'gpt-image-2-v1','spec':spec,**figure_metadata(pid,payload),
                   'egress':'selected_content','source_revision_ids':context['revision_ids'],'parent_artifact_id':payload.get('source_artifact_id'),
                   'media_type':'image/png','width':size[0],'height':size[1],'requested_size':cfg['size'],'quality':cfg['quality'],
+                  'image_output_quality':image_quality,
                   'generation_run_id':identity,'task_id':task['id'],'prompt_blob':manifest['prompt_blob'],
                   'revised_prompt':revised if isinstance(revised,str) else None,'image_brief':payload['image_brief'],
                   'alignment_status':alignment_status,'alignment_message':alignment_message,'prompt_version':payload['image_brief']['version']}
@@ -318,7 +339,7 @@ def _generate(task):
                        (cfg['image_price'],db.dumps(manifest),str(data.get('id') or data.get('created') or ''),identity))
         asset=_asset_result({**db.one('SELECT * FROM artifacts WHERE id=?',(aid,)),'metadata':metadata})
         return {'asset':asset,'spec':spec,'source_context':source_context(pid,context),'render_engine':MODEL,
-                'missing_materials':[],'automatic_acceptance':False,'run_id':identity}
+                'missing_materials':[],'quality_warnings':image_quality['warnings'],'automatic_acceptance':False,'run_id':identity}
     except Exception as error:
         if getattr(error,'response_evidence',None):manifest['response_evidence']=error.response_evidence
         received=received or isinstance(error,ImageResponseError)

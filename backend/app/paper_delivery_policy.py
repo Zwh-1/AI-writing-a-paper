@@ -137,6 +137,20 @@ def effective_config(task, cfg, *, review=False):
     return result
 
 
+def draft_output_limit(task, section, cfg):
+    """Grow only a priced, confirmed truncated response within the configured cap."""
+    cap=int(cfg.get('max_output_tokens',8192))
+    normal=4096 if section['kind']=='abstract' else max(8192,int(section['target_words'])*5+2048)
+    owner=task.get('parent_task_id') or task['id']
+    for run in db.rows("SELECT manifest FROM generation_runs WHERE task_id=? AND project_id=? AND status='completed_invalid' AND cost IS NOT NULL AND error=?",
+                       (owner,task['project_id'],'模型输出被截断，请减少单次篇幅或调整输出上限')):
+        manifest=db.loads(run['manifest'],{})
+        if manifest.get('section_id')!=section['id']:continue
+        previous=(manifest.get('request_options') or {}).get('max_output_tokens')
+        if type(previous) is int:normal=max(normal,previous*2)
+    return min(cap,normal)
+
+
 REVIEW_STAGES = frozenset({'semantic_review', 'discourse_review', 'semantic_format_repair',
     'discourse_format_repair', 'paper_chunk', 'paper_chunk_coverage', 'paper_cross_passages',
     'paper_cross_coverage', 'paper_navigation'})

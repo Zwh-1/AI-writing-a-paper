@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from . import db
 
 _OWNER=ContextVar('task_execution_owner',default=None)
-FIELDS=frozenset({'status','result','error','lease_until','heartbeat','phase','progress','cancel_requested','payload'})
+FIELDS=frozenset({'status','result','error','lease_until','heartbeat','phase','progress','cancel_requested','payload','execution_state','acceptance_state'})
 
 
 @contextmanager
@@ -41,6 +41,11 @@ def assert_current(task):
 
 def transition(task_id,attempt,expected_status,**updates):
     if not updates or set(updates)-FIELDS:raise ValueError('Invalid task transition fields')
+    status=updates.get('status')
+    if status and 'execution_state' not in updates:
+        updates['execution_state']={'queued':'queued','running':'running','waiting_input':'received','waiting_review':'committed','incomplete':'committed','succeeded':'committed','failed':'failed_known','blocked':'failed_known','budget_blocked':'failed_known','outcome_unknown':'outcome_unknown','cancelled':'cancelled'}.get(status,'received')
+    if status and 'acceptance_state' not in updates:
+        updates['acceptance_state']={'queued':'not_required','running':'pending','waiting_input':'pending','waiting_review':'human_required','incomplete':'pending','succeeded':'passed','failed':'failed','blocked':'blocked','budget_blocked':'blocked','outcome_unknown':'blocked','cancelled':'blocked'}.get(status,'pending')
     statuses=(expected_status,) if isinstance(expected_status,str) else tuple(expected_status)
     if not statuses:raise ValueError('An expected task status is required')
     with db.transaction() as connection:

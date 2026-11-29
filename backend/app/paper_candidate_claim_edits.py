@@ -15,6 +15,30 @@ def correction(node, selections):
             or set(attrs)-{'nodeId','evidenceIds','sourceIds','knowledgeUnitIds','documentReadingIds','describesFigureId','claimEvidence'}):
         raise HTTPException(422,'此来源跨度需要按原正文结构重新标注，不能使用单文本修订入口')
     before=texts[0]['text'];by_id={c.get('local_id'):c for c in claims}
+    reflow=[item for item in chosen if 'paragraph_text' in item]
+    if reflow:
+        # An inference with no source association has no source span to
+        # preserve. Re-annotate it explicitly; never apply this to a supported
+        # source claim or silently reuse its old support decision.
+        selected=reflow[0];claim=claims[0];after=selected.get('paragraph_text')
+        empty_fields=('evidence_ids','source_ids','knowledge_unit_ids','document_reading_ids','fact_ids','source_records')
+        if (len(claims)!=1 or len(chosen)!=1 or len(texts)!=1
+                or any(n.get('type')!='text' for n in node.get('content',[]))
+                or selected.get('local_id')!=claim.get('local_id')
+                or selected.get('previous_text_hash')!=claim.get('text_hash')
+                or selected.get('previous_paragraph_hash')!=text_hash(before)
+                or selected.get('rewrite_unbound_inference') is not True
+                or claim.get('role')!='inference' or claim.get('support')!='not_checked'
+                or claim.get('human_approval') or claim.get('quote_verified')
+                or any(claim.get(key) for key in empty_fields)
+                or any(attrs.get(key) for key in ('evidenceIds','sourceIds','knowledgeUnitIds','documentReadingIds'))
+                or not isinstance(after,str) or not after.strip() or len(after)>4000):
+            raise HTTPException(422,'仅无来源关联且未经核对的单一推论可明确重标整段；来源论断仍须保留精确跨度')
+        result=deepcopy(node);result['content'][0]['text']=after
+        result['attrs']['claimEvidence'][0].update(text=after,text_hash=text_hash(after),
+            start_cp=0,end_cp=len(after),rendered_start_cp=0,rendered_end_cp=len(after),
+            support='not_checked',method='deterministic_mapping')
+        return result
     if len(by_id)!=len(claims):raise HTTPException(422,'来源跨度标识不唯一')
     replacements={}
     for selected in chosen:

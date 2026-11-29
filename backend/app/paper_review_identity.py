@@ -5,7 +5,22 @@ from fastapi import HTTPException
 from . import db, security
 from .writing_agent.common import digest
 
-VERSION = 'whole_paper.review_identity.v1'
+VERSION = 'whole_paper.review_identity.v2'
+
+# These describe the execution that produced a candidate, not the content of
+# the next review. Source versions/ranges and the actual text remain in the key.
+_EXECUTION_METADATA = frozenset({'writing_task_id','writing_quality_hash','candidate_format_attempt',
+    'stable_block_cache_hit','project_understanding_cache_hit','prompt_preparation_profile',
+    'stable_block_bytes','dynamic_block_bytes','context_budget','request_options'})
+
+
+def candidate_input(row):
+    value={key:deepcopy(row[key]) for key in ('section_id','title','document','text','revision_id','evidence_ids') if key in row}
+    value['manifest']={key:deepcopy(item) for key,item in (row.get('manifest') or {}).items()
+                       if key not in _EXECUTION_METADATA}
+    semantic=(row.get('writing_quality') or {}).get('semantic',{})
+    value['claim_checks']={key:semantic.get(key) for key in ('coverage_complete','status')}
+    return value
 
 
 def identity(task, candidate_sections, profile_id):
@@ -45,7 +60,7 @@ def identity(task, candidate_sections, profile_id):
                  for row in candidate_sections}
     return digest({'schema': VERSION, 'project_id': task['project_id'],
         **({'delivery_policy_version':delivery['version']} if delivery else {}),
-        'candidate_sections': candidate_sections, 'restored_originals': originals, 'outline': sections,
+        'candidate_sections': [candidate_input(row) for row in candidate_sections], 'restored_originals': originals, 'outline': sections,
         'core_version_id': head['core_version_id'], 'target_snapshot_id': head['target_snapshot_id'],
         'contracts': {row['section_id']: head['contracts'].get(row['section_id']) for row in candidate_sections},
         'rule_package_id': project['rule_package_id'], 'profile': profile['route_fingerprint'],
@@ -68,8 +83,14 @@ def receipt_current(pid, prior):
         return False
     from .writing_agent.common import unblob
     saved = unblob(verification['result_blob'])
+    source_hash=saved.get('paper_hash')
+    if not isinstance(source_hash,str):return False
+    if prior.get('paper_hash')!=source_hash:
+        binding=prior.get('reuse') or {}
+        if (binding.get('source_paper_hash')!=source_hash or
+                binding.get('bound_paper_hash')!=prior.get('paper_hash')):return False
     if any(prior.get(key) != saved.get(key) for key in
-           ('coverage_complete', 'paper_hash', 'run_ids', 'findings', 'chunks',
+           ('coverage_complete', 'run_ids', 'findings', 'chunks',
             'coherence_coverage', 'evidence_coverage', 'cross_passage_checks', 'review_manifest')):
         return False
     for run_id in prior['run_ids']:
@@ -86,7 +107,7 @@ def completed(task, output, input_hash):
         return None
     prior = output.get('whole_paper_review') or {}
     if (prior.get('status') != 'completed' or prior.get('coverage_complete') is not True
-            or prior.get('paper_hash') != output.get('paper_hash')
+            or not isinstance(output.get('paper_hash'),str)
             or prior.get('review_input_hash') != input_hash or not prior.get('review_manifest')
             or not receipt_current(task['project_id'], prior)):
         return None
@@ -101,7 +122,14 @@ def completed(task, output, input_hash):
     tasks._validate_model_source_inputs(task['project_id'], manifest)
     tasks._validate_model_presend(task, manifest)
     result = deepcopy(prior)
+    source_hash=(prior.get('reuse') or {}).get('source_paper_hash') or prior.get('paper_hash')
+    result['paper_hash']=output['paper_hash']
+    candidates=[{key:item.get(key) for key in
+        ('section_id','title','document','text','manifest','revision_id','writing_quality')}
+        for item in output.get('paper_sections',[])]
+    result['candidate_hash']=digest([output['paper_hash'],candidates])
     result['reuse'] = {'reason': 'same_complete_review_inputs', 'http_requests': 0,
+                      'source_paper_hash':source_hash,'bound_paper_hash':output['paper_hash'],
                       'source_run_ids': list(prior.get('run_ids', []))}
     db.audit(task['project_id'], 'whole_paper_review_reused', {
         'task_id': task['id'], 'paper_hash': output['paper_hash'],

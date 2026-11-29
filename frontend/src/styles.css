@@ -231,12 +231,12 @@ svg {
   padding-left: 14px;
   margin-bottom: 10px;
 }
-nav {
+.sidebar nav {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-nav button,
+.sidebar nav button,
 .sidebar-bottom > button {
   height: 41px;
   display: flex;
@@ -248,11 +248,11 @@ nav button,
   font-size: 12px;
   color: #78868d;
 }
-nav button:hover,
+.sidebar nav button:hover,
 .sidebar-bottom > button:hover {
   background: #f7f9f8;
 }
-nav button.active,
+.sidebar nav button.active,
 .sidebar-bottom > button.active {
   background: #eaf3ef;
   color: #286f5d;
@@ -278,7 +278,7 @@ nav button.active,
   letter-spacing: 0.2px;
   font-weight: 500;
 }
-nav button.active .nav-copy small {
+.sidebar nav button.active .nav-copy small {
   color: #4a8b78;
 }
 .sidebar-bottom {
@@ -1961,15 +1961,15 @@ main {
   .storage-note {
     display: none;
   }
-  nav {
+  .sidebar nav {
     margin-top: 35px;
   }
-  nav button {
+  .sidebar nav button {
     font-size: 0;
     padding: 12px;
     justify-content: center;
   }
-  nav button svg {
+  .sidebar nav button svg {
     width: 19px;
     height: 19px;
   }

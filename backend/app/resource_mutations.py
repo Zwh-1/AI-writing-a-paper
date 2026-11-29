@@ -51,7 +51,8 @@ def review_page(page_id,values):
         db.execute('UPDATE pages SET text=text||? WHERE id=?',('\n[人工核对转录]\n'+transcript,page_id))
         inserted=True
     db.execute('UPDATE pages SET review_state=?,review_note=? WHERE id=?',(state,note,page_id))
-    db.execute('UPDATE sources SET verified=? WHERE page_id=?',(int(state=='reviewed'),page_id))
+    from .document_observations import current_source_sql
+    db.execute('UPDATE sources AS s SET verified=? WHERE page_id=? AND '+current_source_sql(),(int(state=='reviewed'),page_id))
     from .reference_knowledge import sync_document
     sync_document(original['id'])
     if inserted or state=='not_applicable' or previous['review_state']=='not_applicable':

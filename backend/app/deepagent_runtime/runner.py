@@ -115,13 +115,28 @@ def _error_status(error):
         if error.status_code in (403,409):return 'stale'
     return 'cancelled' if isinstance(error,InterruptedError) else 'paused' if isinstance(error,TimeoutError) else 'failed'
 
+
+def _summary_fallback(task,run,operation,reason):
+    value={'_maintenance_exhausted':True,'message':reason,'safe_before_send':True,
+           'fallback':'protected_original_anchors_and_history_index'}
+    journal.finish(task,run,operation,value,state='failed_before_send')
+    from ..context_receipts import save
+    save(task,'deep_research','context_compression',{'operation_id':operation['id'],'mode':'deterministic_fallback',
+        'model_calls':0,'reason':reason,'semantic_coverage':'incomplete_requires_original_reading'},scope_key=operation['id'])
+    return value
+
 def dispatch(task,run,adapter,packet,policy):
-    kind=packet['type'];payload=packet['payload'];adapter.validate();journal.fence(task,run)
-    if '_clock' in run:timing.save(task,run,running=True)
+    kind=packet['type'];payload=packet['payload']
+    # Chunk transfer stays inside the credential-free local worker. Validate
+    # sources at hello/commit/model boundaries, not by rescanning the repository
+    # for every 64KiB block; leases and ownership still fence every block.
+    if kind!='checkpoint.read':adapter.validate()
+    journal.fence(task,run)
+    if '_clock' in run and kind!='checkpoint.read':timing.save(task,run,running=True)
     if packet.get('rpc_version')!=RPC or packet.get('run_id')!=run['id']:raise ResearchStop('failed','研究RPC身份不匹配')
     current=journal.fence(task,run)
     if packet.get('resume_segment')!=current['resume_segment']:raise ResearchStop('stale','检查点段不一致')
-    if kind in ('hello','checkpoint.commit','artifact.publish','progress','complete') and packet.get('execution_path')!='root':
+    if kind in ('hello','checkpoint.commit','checkpoint.read','artifact.publish','progress','complete') and packet.get('execution_path')!='root':
         raise ResearchStop('failed','只有协调者可以提交研究生命周期回调')
     if kind=='hello':
         if payload.get('sdk_version')!=health.SDK_VERSION:raise ResearchStop('stale','SDK版本不匹配')
@@ -131,6 +146,17 @@ def dispatch(task,run,adapter,packet,policy):
         from ..task_scheduling import boundary
         boundary(task,{'research_run_id':run['id'],'checkpoint_sequence':reply['sequence']})
         return reply
+    if kind=='checkpoint.read':
+        from . import checkpoint_storage
+        cached=run.get('_checkpoint_transfer')
+        if not cached or cached[0]!=current.get('checkpoint_blob'):
+            value=checkpoint_storage.manifest(current['checkpoint_blob']) if current.get('checkpoint_blob') else None
+            run['_checkpoint_transfer']=(current.get('checkpoint_blob'),value)
+        else:value=cached[1]
+        index=payload.get('index')
+        if not value or type(index) is not int or not 0<=index<len(value['chunks']):raise ResearchStop('failed','检查点分块请求不属于当前冻结目录')
+        sha=value['chunks'][index]
+        return {'sha256':sha,'data':base64.b64encode(security.read_blob(sha)).decode()}
     if kind=='artifact.publish':return {'artifact_id':artifacts.publish(task,run,payload['path'],payload['content'],adapter.validate())}
     if kind=='progress':return {}
     if kind in ('report.catalog','collaboration.next'):
@@ -178,8 +204,17 @@ def dispatch(task,run,adapter,packet,policy):
         journal.mark(task,run,operation,'running');return {'operation_id':operation['id']}
     if kind=='model.generate' and payload.get('purpose') in ('summary','final_repair'):
         limit=policy['max_summary_calls'] if payload['purpose']=='summary' else policy['max_final_format_repairs']
-        n=db.one('SELECT COUNT(*) n FROM deepagent_operations WHERE run_id=? AND purpose=?',(run['id'],payload['purpose']))['n']
-        if n>limit:raise ResearchStop('limited','摘要或结构纠正次数已到上限')
+        eligible=" AND state NOT IN ('failed_before_send','rejected')" if policy.get('version')=='research.policy.v3' else ''
+        n=db.one('SELECT COUNT(*) n FROM deepagent_operations WHERE run_id=? AND purpose=?'+eligible,(run['id'],payload['purpose']))['n']
+        if n>limit:
+            if payload['purpose']=='summary' and policy.get('version')=='research.policy.v3':
+                return _summary_fallback(task,run,operation,'研究摘要维护额度已到上限；保留原文锚点并按历史目录补读')
+            journal.finish(task,run,operation,{'reason':'maintenance_budget_exhausted'},state='failed_before_send')
+            raise ResearchStop('limited','摘要或结构纠正次数已到上限，已保留当前检查点与已读材料')
+        if payload['purpose']=='summary' and policy.get('version')=='research.policy.v3':
+            per_role=db.one("SELECT COUNT(*) n FROM deepagent_operations WHERE run_id=? AND execution_id=? AND purpose='summary' AND state NOT IN ('failed_before_send','rejected')",(run['id'],operation['execution_id']))['n']
+            if per_role>3:
+                return _summary_fallback(task,run,operation,'当前专家的摘要维护额度已到上限；其他专家与业务阶段可在总预算内继续')
     tasks.event(task['id'],'深入研究：'+('请求模型' if kind=='model.generate' else payload['name']),25,
         {'research_run_id':run['id'],'execution_id':operation['execution_id'],'operation_id':operation['id']})
     journal.mark(task,run,operation,'sending')
@@ -188,6 +223,15 @@ def dispatch(task,run,adapter,packet,policy):
             payload=collaboration.prepare(task,run,operation,payload,adapter)
             result=model_bridge.call_frame(task,run,operation,payload,adapter.manifest,adapter.profile,policy)
             journal.finish(task,run,operation,result,generation_run_id=result.get('run_id'))
+            if payload.get('purpose')=='summary':
+                from ..context_receipts import save as save_receipt
+                save_receipt(task,'deep_research','context_compression',{
+                    'operation_id':operation['id'],'execution_id':operation['execution_id'],
+                    'input_hash':digest(payload['messages']),'output_hash':digest(result.get('text','')),
+                    'message_count':len(payload['messages']),'summary_run_id':result.get('run_id'),
+                    'protected_memory':adapter.manifest.get('project_memory',{}),
+                    'semantic_verification':'requires_source_review','tool_args_truncated':False,
+                    'history_storage':'checkpoint_and_versioned_artifacts'},scope_key=operation['id'])
             reports.record_model(task,run,operation,result,adapter)
             return result
         result,cid=tool_bridge.invoke(task,run,operation,payload,adapter)
@@ -196,6 +240,10 @@ def dispatch(task,run,adapter,packet,policy):
         refs=[*result.get('source_refs',[]),*(result.get('data',{}).get('source_refs',[]) if isinstance(result.get('data'),dict) else [])]
         journal.finish(task,run,operation,result,mcp_call_id=result.get('mcp_call_id'),tool_observation_id=observed['id'] if observed else None,refs=refs);return result
     except Exception as error:
+        from ..context_runtime import capacity_error
+        if kind=='model.generate' and capacity_error(error):
+            journal.finish(task,run,operation,{'reason':'context_overflow_before_send'},state='failed_before_send')
+            return {'_context_overflow':True,'message':str(error),'safe_before_send':True}
         status=_error_status(error)
         if kind=='tool.invoke' and payload.get('name','').startswith('mcp__'):
             cid=tool_bridge.request_call_id(task,run,payload,adapter)
@@ -255,8 +303,12 @@ def _run(task,adapter,*,mode='chapter_research',episode_key='initial'):
         planned=delegation.plan(adapter,mode,policy)
         system=SYSTEM+ ('\n宿主将依次执行计划专家：'+','.join(planned)+'。收到报告后核对并汇总研究结果，不重复委派。' if planned else '')
         if collaboration.enabled(task):system+='\n专家间可用send_agent_message提问、答复和报告冲突；汇总前处理协作记录，未解决事项保留缺口。'
+        from . import checkpoint_storage
+        chunk_manifest=checkpoint_storage.manifest(current['checkpoint_blob']) if current.get('checkpoint_blob') else None
         packet={'run_id':current['id'],'resume_segment':current['resume_segment'],'checkpoint_sequence':current['checkpoint_sequence'],
-            'checkpoint_image':base64.b64encode(security.safe_object(current['checkpoint_blob']).read_bytes()).decode() if current['checkpoint_blob'] else None,
+            'checkpoint_image':base64.b64encode(security.read_blob(current['checkpoint_blob'])).decode() if current['checkpoint_blob'] and not chunk_manifest else None,
+            'checkpoint_manifest':chunk_manifest,'checkpoint_snapshot_bytes':policy['checkpoint_snapshot_bytes'],
+            'context_protocol':'context.bundle.v1' if policy.get('version')=='research.policy.v3' else 'legacy',
             'tools':adapter.catalog,'system':system,'input':{**adapter.payload,'required_questions':journal.read(current.get('question_manifest_blob')) or []},'has_code':bool(adapter.manifest.get('target_snapshot_id')),
             'specialists':delegation.specialists(adapter),'delegation_plan':planned,
             'completed_delegations':delegation.committed_roles(current),

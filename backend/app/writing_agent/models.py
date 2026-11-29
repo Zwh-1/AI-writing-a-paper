@@ -6,10 +6,11 @@ class Strict(BaseModel):model_config=ConfigDict(extra='forbid')
 class JudgmentClaim(Strict):
     local_id:str=Field(min_length=1,max_length=80)
     statement:str=Field(min_length=1,max_length=4000)
-    evidence_ids:list[str]=Field(default_factory=list,max_length=30)
+    evidence_ids:list[str]=Field(default_factory=list)
     conditions:list[str]=Field(default_factory=list,max_length=20)
     not_established:list[str]=Field(default_factory=list,max_length=20)
 class Judgment(Strict):
+    project_observations:list[dict]=Field(default_factory=list,max_length=24)
     schema_version:Literal['judgment.v1']='judgment.v1'
     task_goal:str=Field(min_length=1,max_length=6000)
     claims:list[JudgmentClaim]=Field(max_length=16)
@@ -17,16 +18,17 @@ class Judgment(Strict):
     missing_evidence:list[str]=Field(default_factory=list,max_length=30)
     blocking_gaps:list[str]=Field(default_factory=list,max_length=30)
 class DraftParagraph(Strict):
+    plan_task_ids:list[str]=Field(default_factory=list,max_length=20)
     local_id:str=Field(min_length=1,max_length=80)
     text:str=Field(min_length=1,max_length=20000)
     reference_ids:list[str]=Field(default_factory=list,max_length=30)
-    evidence_ids:list[str]=Field(default_factory=list,max_length=30)
-    project_material_ids:list[str]=Field(default_factory=list,max_length=30)
-    visual_plan_ids:list[str]=Field(default_factory=list,max_length=12)
+    evidence_ids:list[str]=Field(default_factory=list)
+    project_material_ids:list[str]=Field(default_factory=list)
+    visual_plan_ids:list[str]=Field(default_factory=list)
     claim_spans:list[ClaimSpan]=Field(default_factory=list,max_length=100)
     citation_intents:list[CitationIntent]=Field(default_factory=list,max_length=100)
 class Draft(Strict):
-    paragraphs:list[DraftParagraph]=Field(min_length=1,max_length=40)
+    paragraphs:list[DraftParagraph]=Field(min_length=1)
     missing_materials:list[str]=Field(default_factory=list,max_length=30)
 class Finding(Strict):
     node_id:str=''
@@ -34,7 +36,7 @@ class Finding(Strict):
     severity:Literal['blocker','warning','info']='warning'
     kind:str=Field(max_length=100)
     message:str=Field(min_length=1,max_length=3000)
-    evidence_ids:list[str]=Field(default_factory=list,max_length=30)
+    evidence_ids:list[str]=Field(default_factory=list)
     rationale:str=Field(default='',max_length=4000)
 class Verification(Strict):
     findings:list[Finding]=Field(default_factory=list,max_length=150)
@@ -46,6 +48,9 @@ class RepositoryInput(Strict):
     include:list[str]=Field(default_factory=list,max_length=100)
     max_file_bytes:int=Field(default=2097152,ge=1024,le=10485760)
     max_total_bytes:int=Field(default=209715200,ge=1024,le=536870912)
+    source_kind:Literal['unknown','working_directory','git_commit','frozen_copy','imported_package']='working_directory'
+    copied_from:str=Field(default='',max_length=2000)
+    copied_at:str|None=Field(default=None,max_length=100)
 class SessionInput(Strict):
     section_id:str
     operation:Literal['generate_unit','revise_unit']='generate_unit'

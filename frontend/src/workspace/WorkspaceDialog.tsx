@@ -32,6 +32,8 @@ export default function WorkspaceDialog({
       ].filter((node) => node.getClientRects().length > 0);
     (elements()[0] ?? dialog.current)?.focus();
     const keydown = (event: KeyboardEvent) => {
+      const top = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).at(-1);
+      if (top !== dialog.current || event.defaultPrevented) return;
       if (event.key === "Escape" && !blocked.current) {
         event.preventDefault();
         event.stopPropagation();

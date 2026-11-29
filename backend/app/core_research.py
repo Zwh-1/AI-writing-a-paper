@@ -6,8 +6,8 @@ router=APIRouter(prefix='/projects/{pid}/core-research')
 
 
 @router.get('/matrix')
-def matrix(pid: str):
-    return research_cards.matrix(pid)
+def matrix(pid: str,offset:int=0,limit:int=60):
+    return research_cards.matrix(pid,offset=offset,limit=limit)
 
 
 @router.get('/rule-precedence')
@@ -60,3 +60,34 @@ def prepare(pid: str, body: dict):
     from .writing_retrieval import prepare as read
     return read(pid,section['id'],body.get('query') or section['title']+' '+section.get('goal',''),
                 max_chars=body.get('max_chars',24000),source_refs=body.get('source_refs'))
+
+
+@router.get('/documents/{fid}/research-record')
+def research_record(pid:str,fid:str):
+    security.require_project(pid)
+    from .literature_evidence import compile_document
+    return compile_document(pid,fid)
+
+
+@router.post('/documents/{fid}/bibliography-check')
+def bibliography_check(pid:str,fid:str,body:dict):
+    security.require_project(pid)
+    from .bibliography_checks import check
+    return {'checks':check(pid,fid,use_public_metadata=body.get('use_public_metadata') is True)}
+
+
+@router.get('/parse-results/{identity}/images/{sha}')
+def parse_result_image(pid:str,identity:str,sha:str):
+    import json,io
+    from PIL import Image
+    from fastapi.responses import Response
+    from . import research_records as store
+    security.require_project(pid)
+    record=store.get(pid,identity,'parse_result');original=store.require_file(pid,record['owner_id'])
+    if record['data'].get('file_hash')!=original['sha256']:raise HTTPException(409,'解析图像原件版本已变化')
+    blob=json.loads(security.safe_object(record['data']['blob_sha256']).read_bytes())
+    allowed={b.get('image_asset',{}).get('sha256') for b in blob.get('blocks',[]) if isinstance(b.get('image_asset'),dict)}
+    if sha not in allowed:raise HTTPException(404,'图像不属于指定解析结果')
+    with Image.open(security.safe_object(sha)) as image:
+        output=io.BytesIO();image.convert('RGB').save(output,format='PNG')
+    return Response(output.getvalue(),media_type='image/png',headers={'Cache-Control':'private, max-age=60'})

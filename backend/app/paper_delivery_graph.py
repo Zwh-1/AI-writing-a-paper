@@ -57,10 +57,14 @@ def _review(task, item):
         'document_hash': digest(result['document']), 'quality_passed': False,
         'scope': 'section_fact_and_discourse_checks; final_whole_paper_review_required',
         'elapsed_seconds': round(monotonic()-started, 3)}
-    return result
+    from .paper_plan_runtime import ensure_candidate
+    return ensure_candidate(task,result,section,context)
 
 
 def dependencies(task, section_id):
+    from .paper_plan_runtime import from_task,dependencies as plan_dependencies
+    plan=from_task(task)
+    if plan:return plan_dependencies(plan,section_id)
     from .paper_delivery_policy import payload
     sections = payload(task).get('snapshot', {}).get('sections', [])
     by_id = {row['id']: row for row in sections}

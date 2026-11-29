@@ -92,8 +92,9 @@ def save(task, context, grounding, originals, understanding):
         return _save_partial_cards(task,context,grounding,originals,understanding)
     scope=_scope(task,context,grounding)
     questions={row['id']:row for row in grounding['questions']}
+    pending={row.get('question_id') for row in [*understanding.get('read_requests',[]),*understanding.get('unresolved_read_requests',[])]}
     for observation in understanding['observations']:
-        if observation['status']=='unknown' or not observation.get('evidence_ids'):continue
+        if observation['status']!='observed' or observation['question_id'] in pending or not observation.get('evidence_ids'):continue
         question=questions[observation['question_id']]
         stamps=_evidence_stamps(originals,observation['evidence_ids'])
         if stamps is None:continue
@@ -104,6 +105,7 @@ def save(task, context, grounding, originals, understanding):
         stamps=_evidence_stamps(originals,identities)
         key='paper_mechanism_card:'+digest([scope,question.get('question'),question['id']])
         db.set_setting(key,{'scope':scope,'question':question.get('question'),
+            'question_evidence_ids':question.get('evidence_ids',[]),
             'observation':deepcopy(observation),'evidence_stamps':stamps,
             'workflows':deepcopy(flows),'identity_gaps':understanding.get('identity_gaps',[]),
             'run_ids':understanding.get('run_ids',[]),
@@ -121,6 +123,8 @@ def restore(task, context, grounding, originals):
         key='paper_mechanism_card:'+digest([scope,question.get('question'),question['id']])
         saved=db.setting(key)
         if not saved or saved.get('scope')!=scope or saved.get('question')!=question.get('question'):
+            return None
+        if saved.get('observation',{}).get('status')!='observed' or set(question.get('evidence_ids',[]))-set(saved.get('question_evidence_ids',[])):
             return None
         stamps=saved.get('evidence_stamps',{})
         if not stamps or _evidence_stamps(originals,stamps)!=stamps:return None
@@ -159,8 +163,9 @@ def _question_key(scope,question):
 def _save_partial_cards(task,context,grounding,originals,understanding):
     scope=_fact_scope(task,context,grounding)
     questions={row['id']:row for row in grounding['questions']}
+    pending={row.get('question_id') for row in [*understanding.get('read_requests',[]),*understanding.get('unresolved_read_requests',[])]}
     for observation in understanding['observations']:
-        if observation['status']=='unknown' or not observation.get('evidence_ids'):continue
+        if observation['status']!='observed' or observation['question_id'] in pending or not observation.get('evidence_ids'):continue
         stamps=_evidence_stamps(originals,observation['evidence_ids'])
         if not stamps:continue
         db.set_setting(_question_key(scope,questions[observation['question_id']]),{
@@ -192,7 +197,7 @@ def _restore_partial_cards(task,context,grounding,originals):
         return True
     for question in grounding['questions']:
         saved=db.setting(_question_key(scope,question))
-        if not valid(saved):
+        if not saved or saved.get('observation',{}).get('status')!='observed' or not valid(saved):
             missing.append(question['id']);continue
         observation=deepcopy(saved['observation']);observation['question_id']=question['id']
         observations.append(observation)

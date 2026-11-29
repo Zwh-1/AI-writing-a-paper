@@ -370,7 +370,8 @@ def test_configured_prices_take_precedence_over_reference_prices(client):
 def test_invalid_section_replies_are_not_marked_succeeded_or_salvaged(client,monkeypatch):
     pid=project(client);manual_package(client,pid);sid=section(client,pid)
     no_readings(monkeypatch);fake_response(monkeypatch)
-    db.set_setting('provider',{**provider.config(),'model':'fixture','context_limit':32000,
+    # Isolate malformed-response handling from the separately tested capacity gate.
+    db.set_setting('provider',{**provider.config(),'model':'fixture','context_limit':160000,
                               'max_output_tokens':2048,'input_price':1.,'output_price':4.})
     monkeypatch.setattr(provider,'get_key',lambda:'fixture-key')
     replies=[]

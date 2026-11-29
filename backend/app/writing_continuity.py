@@ -17,11 +17,28 @@ def outline_hash(rows):
     return digest([{key:value for key,value in row.items() if key!='current_revision_id'} for row in rows])
 
 
-def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mode=None,task=None):
+def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mode=None,task=None,query='',independent_regeneration=False):
     from .writing_flow import task_settings
     mode=mode or task_settings(pid,task)['context_mode']
     hierarchical=mode in ('argument_scoped','hierarchical_v1')
     rows=outline(pid);at=next(i for i,row in enumerate(rows) if row['id']==sid)
+    # A chapter caller cannot reopen historical text from an isolated task.
+    independent_regeneration=(independent_regeneration or
+        db.loads((task or {}).get('payload'),{}).get('independent_regeneration') is True)
+    if independent_regeneration:
+        navigation=[{key:value for key,value in row.items() if key!='current_revision_id'} for row in rows]
+        summary={'scope':'outline_only','version':'paper_continuity.v3.independent_regeneration',
+                 'total_sections':len(rows),'saved_sections':0,'excluded_saved_sections':sum(bool(row['current_revision_id']) for row in rows),
+                 'characters':0,'sections':[{'section_id':row['id'],'title':row['title'],'revision_id':None,
+                 'characters':0,'has_content':False,'prior_draft_excluded':bool(row['current_revision_id'])} for row in rows],
+                 'complete':True,'full_manuscript_provided':False,'prior_drafts_excluded':True}
+        payload={'outline':navigation,'related_sections':[],'current_section_context':None,'paper_context':summary,
+                 'continuity':{'version':summary['version'],
+                 'policy':'本次独立重新生成不读取任何已保存章节正文或历史记忆；仅使用当前提纲、项目资料、规则和本任务新生成的候选。',
+                 'coverage':'提纲完整；全部既有正文已排除'}}
+        manifest={'related_revisions':{},'empty_section_revisions':{},'continuity_outline_hash':outline_hash(rows),
+                  'paper_context':summary,'prior_drafts_excluded':True}
+        return payload,manifest,set()
     required=set(required_sections)|set(rows[at]['dependencies'])
     by_id={row['id']:row for row in rows}
     seen=set();active={sid}
@@ -64,7 +81,14 @@ def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mod
             if not hierarchical or identity in required:related.append(item)
             else:
                 from .project_memory import chapter_navigation
-                nav=chapter_navigation(row,rev,limit=500)
+                from . import provider
+                configuration=provider.config()
+                navigation_limit=max(500,min(4000,int((configuration.get('context_limit',100000)-configuration.get('max_output_tokens',8192))/max(len(rows),1)*.04)))
+                from .ai_runtime.policy import frozen
+                if task and (frozen(task).get('memory') or {}).get('protocol')!='memory.context.v2':
+                    from .project_memory import _legacy_chapter_navigation
+                    nav=_legacy_chapter_navigation(row,rev,limit=500)
+                else:nav=chapter_navigation(row,rev,limit=navigation_limit,query=query+' '+rows[at]['title']+' '+rows[at].get('goal',''))
                 navigation.append({'section_id':identity,'revision_id':rev['id'],'title':row['title'],
                     'goal':row.get('goal',''),'characters':len(rev['text']),
                     'scope':'catalogue_and_selected_paragraphs','read_tool':'read_section','evidence':False,
@@ -86,7 +110,7 @@ def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mod
             '检查本次实际读取范围内的衔接、术语、数值和章节分工，未读取范围保留待检查状态。',
             'coverage':'当前章与依赖章完整原文；其他已保存章节仅提供版本目录'}
     from .project_memory import task_context
-    memory=task_context(pid,rows[at]['title']+' '+rows[at].get('goal',''),sid,task)
+    memory=task_context(pid,rows[at]['title']+' '+rows[at].get('goal','')+' '+query,sid,task)
     memory_visible=bool(memory['items'] or memory.get('deferred') or memory.get('conflicts'))
     if memory_visible:payload['project_memory']=memory
     manifest={'related_revisions':versions,'empty_section_revisions':empty_versions,'continuity_outline_hash':outline_hash(rows),'paper_context':summary}

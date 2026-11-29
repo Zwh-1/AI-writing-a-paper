@@ -57,6 +57,7 @@ ENDPOINT_FIELDS = (
     'max_output_tokens', 'timeout_seconds', 'context_limit', 'max_request_cost',
     'input_price', 'output_price', 'currency', 'json_mode', 'supports_images',
     'thinking_enabled', 'streaming', 'max_attempts', 'credential_ref',
+    'resource_group','max_concurrency','account_concurrency','rpm','tpm',
 )
 
 # Credential storage reference: 'primary' uses the existing credential.dpapi,
@@ -82,6 +83,17 @@ def config():
     endpoints = [e for e in saved.get('endpoints', []) if isinstance(e, dict)]
     return {'strategy': strategy, 'endpoints': endpoints,
             **({k:saved.get(k) for k in ('unified','active_endpoint_id')} if saved.get('unified') else {})}
+
+
+
+def execution_config():
+    from .ai_runtime import admission,cooperation_policy
+    task=admission._TASK.get();cfg=config()
+    if task:
+        policy=cooperation_policy.for_task(task)
+        if policy['enabled'] and policy.get('pool_strategy'):
+            cfg={**cfg,'strategy':policy['pool_strategy'],**policy.get('pool_identity',{})}
+    return cfg
 
 
 def _read_keys():
@@ -148,6 +160,7 @@ def _endpoint_to_provider(endpoint):
         'base_url': endpoint.get('base_url', provider.DEFAULT['base_url']),
         'protocol': endpoint.get('protocol', 'openai'),
         'model': endpoint.get('model', provider.DEFAULT['model']),
+        **{k:endpoint[k] for k in ('resource_group','max_concurrency','account_concurrency','rpm','tpm') if k in endpoint},
         # Adaptive pricing metadata survives the conversion.
         **{k: endpoint[k] for k in ('expense_pricing_basis', 'pricing_source')
            if endpoint.get(k) is not None},
@@ -217,6 +230,14 @@ def _validate_endpoint(endpoint):
         'max_attempts': int(allowed.get('max_attempts', provider.DEFAULT['max_attempts'])),
         'credential_ref': allowed.get('credential_ref', CREDENTIAL_PRIMARY),
     }
+    for field,low,high in (('max_concurrency',1,16),('account_concurrency',1,16),('rpm',0,1000000),('tpm',0,1000000000)):
+        if field in allowed:
+            number=allowed[field]
+            if type(number) is not int or not low<=number<=high:raise HTTPException(422,'端点容量或速率限额无效：'+field)
+            clean[field]=number
+    if 'resource_group' in allowed:
+        if not isinstance(allowed['resource_group'],str) or len(allowed['resource_group'])>100:raise HTTPException(422,'共享账号组格式无效')
+        clean['resource_group']=allowed['resource_group'].strip()
     # Preserve health if re-saving an existing endpoint.
     existing = next((e for e in config()['endpoints'] if e.get('id') == clean['id']), None)
     if existing:
@@ -252,7 +273,7 @@ def save_settings(body):
         if not isinstance(supplied, dict):
             raise HTTPException(422, '故障切换策略格式无效')
         mode = supplied.get('mode', strategy['mode'])
-        if mode not in (('manual', 'priority', 'round_robin') if current.get('unified') else ('priority', 'round_robin')):
+        if mode not in (('manual', 'priority', 'round_robin','capacity') if current.get('unified') else ('priority', 'round_robin','capacity')):
             raise HTTPException(422, '切换模式须为 priority 或 round_robin')
         retry = supplied.get('retry_same_endpoint', strategy['retry_same_endpoint'])
         if isinstance(retry, bool) or not isinstance(retry, (int, float)) or \
@@ -336,7 +357,7 @@ def _sort_endpoints(endpoints):
 
 def endpoints():
     """Enabled endpoints sorted by priority, with round-robin rotation."""
-    cfg = config()
+    cfg = execution_config()
     from .official_api_policy import is_official, status as official_policy_status
     official_blocked=official_policy_status()['blocked']
     enabled = _sort_endpoints([e for e in cfg['endpoints'] if e.get('enabled', True)
@@ -437,3 +458,63 @@ def retry_delay(attempt, error_kind, retry_after=None, base=None):
         return min(cap, float(retry_after or 0))
     delay = min(cap, base * (2 ** attempt))
     return delay
+
+
+class schedule:
+    """Choose an available equivalent endpoint atomically, retaining existing failover."""
+    def __init__(self,endpoints):
+        from .ai_runtime import admission,cooperation_policy
+        self.task=admission._TASK.get();self.policy=cooperation_policy.for_task(self.task)
+        self.enabled=bool(self.task and self.policy['enabled'] and self.policy['model_balance'] and execution_config()['strategy'].get('mode')=='capacity')
+        self.remaining=list(endpoints);self.context=None;self.used=False
+        if self.enabled and 'endpoints' in self.policy:
+            frozen={item['id']:item for item in self.policy['endpoints']};valid=[]
+            for endpoint in self.remaining:
+                saved=frozen.get(endpoint.get('id'))
+                if not saved:continue
+                actual={k:endpoint[k] for k in ENDPOINT_FIELDS if k in endpoint}
+                expected={k:saved[k] for k in ENDPOINT_FIELDS if k in saved}
+                if actual==expected and _hash_key(endpoint_key(endpoint))==saved.get('credential_fingerprint'):valid.append(endpoint)
+            self.remaining=valid
+            if endpoints and not valid:raise provider.ProviderError('任务端点快照已变化，请恢复原配置或创建新任务；未切换到未冻结接口')
+    def __enter__(self):return self
+    def __iter__(self):return self
+    def _close(self,error=None):
+        if self.context:
+            context=self.context;self.context=None
+            context.__exit__(type(error) if error else None,error,None)
+    def __next__(self):
+        try:return self._next()
+        except StopIteration:raise
+        except Exception as error:
+            # Selection/admission has not dispatched a new HTTP request.
+            error.failure_phase='cancel_before_http' if isinstance(error,InterruptedError) else 'attempt_preflight_before_http'
+            raise
+    def _next(self):
+        from .ai_runtime import admission
+        self._close(provider.ProviderError('端点已安全失败，继续既有故障切换') if self.used else None)
+        if not self.remaining:raise StopIteration
+        if not self.enabled:return self.remaining.pop(0)
+        start=time.monotonic();cfg=provider.config()
+        while True:
+            admission.check(self.task)
+            with db.transaction():
+                eligible=[ep for ep in self.remaining if _healthy(ep) and endpoint_key(ep)]
+                if not eligible:raise provider.ProviderError('端点不可用，未发送请求')
+                equivalent=[ep for ep in eligible if ep.get('model')==cfg.get('model') and ep.get('protocol','openai')==cfg.get('protocol','openai') and int(ep.get('context_limit',provider.DEFAULT['context_limit']))>=int(cfg.get('context_limit',provider.DEFAULT['context_limit']))]
+                candidates=equivalent or eligible[:1]
+                def score(ep):
+                    resources=admission.model_resources(self.task,_endpoint_to_provider(ep),endpoint_key(ep))
+                    occupied=sum(db.one("SELECT COUNT(*) AS n FROM runtime_resource_leases WHERE resource_key=? AND state IN ('active','unknown')",(key,))['n']/limit for key,limit in resources[2:])
+                    latency=sum((db.one('SELECT latency_ms FROM runtime_resource_metrics WHERE resource_key=?',(key,)) or {}).get('latency_ms',0) for key,_ in resources[2:])
+                    return occupied,latency,ep.get('priority',1),ep.get('id','')
+                for endpoint in sorted(candidates,key=score):
+                    grant,_=admission._try(self.task,admission.model_resources(self.task,_endpoint_to_provider(endpoint),endpoint_key(endpoint)))
+                    if grant:
+                        self.remaining.remove(endpoint);self.context=admission.holding(grant);self.context.__enter__();self.used=True
+                        return endpoint
+            if time.monotonic()-start>=self.policy['wait_seconds']:
+                error=TimeoutError('等待模型端点容量超时，未发送请求');error.failure_phase='policy_before_http';raise error
+            from . import tasks
+            if tasks.STOP.wait(.05):raise InterruptedError('执行器正在停止')
+    def __exit__(self,kind,error,traceback):self._close(error)

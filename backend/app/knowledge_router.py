@@ -112,10 +112,22 @@ def _query(pid,body,remote=False):
     lineage.descendants_of_files(pid,source_scope)
     if not isinstance(question,str) or not question.strip() or len(question)>5000 or variant not in ('A','B','C','D'):lineage.fail('INVALID_QUERY','请填写1至5000字的问题并选择有效检索组合',422)
     if ns!='all':graph.namespace(ns)
-    pages=wiki.search(pid,question,ns,4,remote,**({'file_ids':source_scope} if source_scope else {}))['items'] if variant in ('C','D') else []
-    timings['wiki']=round((time.perf_counter()-started)*1000,3);stage=time.perf_counter()
-    found=graph.search(pid,question,ns,body.get('depth',1),remote=remote,**({'file_ids':source_scope} if source_scope else {})) if variant in ('B','D') else {'nodes':[],'assertions':[],'edges':[]}
-    timings['graph']=round((time.perf_counter()-stage)*1000,3)
+    from .ai_runtime.fanout import run as recall
+    def measured(operation):
+        before=time.perf_counter();value=operation()
+        return value,round((time.perf_counter()-before)*1000,3)
+    def original_search():
+        if body.get('include_originals',True) and ns in ('literature','all'):
+            from .knowledge_service import search
+            return search(pid,question,limit=8,remote=remote,**({'file_ids':source_scope} if source_scope else {}))['items']
+        return []
+    branches=recall(pid,{
+        'wiki':lambda:measured(lambda:wiki.search(pid,question,ns,4,remote,**({'file_ids':source_scope} if source_scope else {}))['items'] if variant in ('C','D') else []),
+        'graph':lambda:measured(lambda:graph.search(pid,question,ns,body.get('depth',1),remote=remote,**({'file_ids':source_scope} if source_scope else {})) if variant in ('B','D') else {'nodes':[],'assertions':[],'edges':[]}),
+        'originals':lambda:measured(original_search)})
+    pages=branches['wiki'][0];found=branches['graph'][0];originals=branches['originals'][0]
+    timings.update({key:value[1] for key,value in branches.items()})
+    lineage.descendants_of_files(pid,source_scope)
     refs=[];context_pages=[];gaps=[];remaining=16000
     for page in pages:
         selected=[]
@@ -137,12 +149,6 @@ def _query(pid,body,remote=False):
         meta=db.loads(obs['metadata_json'],{});key=(obs['unit_id'],meta.get('char_start'),meta.get('char_end'))
         if key in seen:continue
         seen.add(key);plan.append({'file_id':obs['file_id'],'unit_id':obs['unit_id'],'observation_id':obs['id'],'intent':obs['intent'],'char_start':meta['char_start'],'char_end':meta['char_end'],'reason':'知识论断的实际原文范围','semantic_support':'not_checked'})
-    originals=[]
-    stage=time.perf_counter()
-    if body.get('include_originals',True) and ns in ('literature','all'):
-        from .knowledge_service import search
-        originals=search(pid,question,limit=8,remote=remote,**({'file_ids':source_scope} if source_scope else {}))['items']
-    timings['originals']=round((time.perf_counter()-stage)*1000,3)
     for hit in originals:
         uid=hit.get('knowledge_unit_id')
         if uid and not any(p.get('unit_id')==uid for p in plan):
@@ -224,7 +230,9 @@ def prepare_writing(pid,question,sid,limit=8,budget_bytes=None):
 
 def _prepare_writing(pid,question,sid,limit=8,budget_bytes=None):
     from .document_preparation import prepare
-    if not db.setting('graph_wiki_enabled:'+pid,False):return prepare(pid,question,sid,limit,max_bytes=budget_bytes)
+    from .writing_isolation import enabled as independent_writing
+    if independent_writing(project_id=pid) or not db.setting('graph_wiki_enabled:'+pid,False):
+        return prepare(pid,question,sid,limit,max_bytes=budget_bytes)
     knowledge=query(pid,{'query':question,'namespace':'literature','include_originals':True},remote=True)
     automatic=db.setting('automatic_writing_readings:'+pid+':'+sid,{})
     from .document_reading import context as reading_context

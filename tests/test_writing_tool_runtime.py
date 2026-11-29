@@ -318,10 +318,12 @@ def test_existing_document_reading_changes_only_reading_clock_not_live_material_
 
 def test_legacy_document_open_rebuild_is_visible_as_real_material_change(env):
     from app import parsers, writing_live
+    # Startup now prepares existing documents. This legacy original arrives
+    # afterwards, so opening it still has to publish a new structure.
+    session = pure_literature(env)
     original, _ = parsers.register_file(env['pid'], '尚无结构原件.txt', '研究条件必须保留。'.encode(), 'research')
     parsers.parse_file(original['id'])
     assert not db.one('SELECT * FROM knowledge_heads WHERE file_id=?', (original['id'],))
-    session = pure_literature(env)
     step = db.one('SELECT * FROM writing_steps WHERE session_id=?', (session['id'],))
     frozen = writing_live.versions(env['pid'])
     opened = tools.execute(env['pid'], step['id'], 'open_literature_document',
@@ -335,10 +337,12 @@ def test_legacy_document_open_rebuild_is_visible_as_real_material_change(env):
 
 def test_frozen_collect_defers_implicit_structure_build_and_still_reads_legacy_source(env):
     from app import parsers, writing_live, resource_refs
+    # Keep this source outside the initial preparation to exercise the frozen
+    # scope's protection against an implicit later index build.
+    pure_literature(env)
     original, _ = parsers.register_file(env['pid'], '冻结补证旧版原文.txt', '该方法仅适用于当前小样本，不能推断并发性能。'.encode(), 'research')
     parsers.parse_file(original['id'])
     source = db.one('SELECT id FROM sources WHERE file_id=? ORDER BY rowid LIMIT 1', (original['id'],))
-    pure_literature(env)
     task = running_task(env)
     section = db.one('SELECT * FROM sections WHERE id=?', (env['sid'],))
     frozen = writing_live.versions(env['pid'])

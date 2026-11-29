@@ -13,6 +13,14 @@ from app.writing_agent.common import blob, unblob
 _REAL_GENERATE=provider.generate
 
 
+def _legacy_unit_setup(env):
+    task,section,context,manifest=_unit_setup(env)
+    body=db.loads(task['payload']);body['ai_runtime'].pop('unit_repair_version',None)
+    task['payload']=db.dumps(body)
+    db.execute('UPDATE tasks SET payload=? WHERE id=?',(task['payload'],task['id']))
+    return task,section,context,manifest
+
+
 def run(task,section,context,manifest):
     return writing_flow.generate(task,section,'严格依据原文返回JSON',context,manifest,tasks.candidate_from_text)
 
@@ -50,6 +58,9 @@ def test_unit_scope_changes_output_targets_and_keeps_global_requirements(writing
             {'index':i,'purpose':'任务'+str(i),'target_words':250} for i in range(12)]}}
     context['argument_plan']={'paragraph_cards':[{'id':'a'+str(i),'point_ids':['p'+str(i)],
                                                 'question':'任务'+str(i)} for i in range(6)]}
+    # Project preparation intentionally hydrates evidence before unit scoping.
+    from app.project_understanding import prepare
+    prepare(task,section,context,manifest,'严格依据原文返回JSON')
     original=deepcopy(context);seen=[]
     def transport(system,user,images=None):
         payload=db.loads(user);seen.append(payload)
@@ -92,7 +103,7 @@ def test_whole_chapter_sized_unit_is_rewritten_not_clipped(writing_project,monke
 
 
 def test_quality_rewrite_can_succeed_on_the_fifth_shared_opportunity(writing_project,monkeypatch):
-    task,section,context,manifest=_unit_setup(writing_project);counts={}
+    task,section,context,manifest=_legacy_unit_setup(writing_project);counts={}
     def transport(system,user,images=None):
         unit=db.loads(user)['argument_unit']['index'];counts[unit]=counts.get(unit,0)+1
         text='甲'*1600 if unit==1 and counts[unit]<5 else '新的单元'+str(unit)
@@ -106,14 +117,14 @@ def test_quality_rewrite_can_succeed_on_the_fifth_shared_opportunity(writing_pro
 
 
 def test_five_oversize_responses_stop_and_preserve_valid_prefix(writing_project,monkeypatch):
-    task,section,context,manifest=_unit_setup(writing_project);counts={}
+    task,section,context,manifest=_legacy_unit_setup(writing_project);counts={}
     def transport(system,user,images=None):
         unit=db.loads(user)['argument_unit']['index'];counts[unit]=counts.get(unit,0)+1
         return response({'paragraphs':[{'text':'已完成首单元。' if unit==1 else '甲'*1600}]})
     monkeypatch.setattr(provider,'generate',transport)
     with pytest.raises(ValueError,match='超过'):
         run(task,section,context,manifest)
-    assert counts=={1:1,2:5}
+    assert counts=={1:1,2:7}  # five legacy rewrites plus two bounded contract repairs
     step=checkpoint(task);saved=unblob(step['output_blob'])
     assert step['state']=='needs_review' and len(saved['units'])==1
     assert saved['units'][0]['candidate']['paragraphs'][0]['text']=='已完成首单元。'
@@ -161,7 +172,7 @@ def test_invalid_saved_unit_is_archived_and_replaced_without_replaying_valid_pre
 
 
 def test_literal_citation_markers_share_the_same_five_repair_budget(writing_project,monkeypatch):
-    task,section,context,manifest=_unit_setup(writing_project);counts={}
+    task,section,context,manifest=_legacy_unit_setup(writing_project);counts={}
     def transport(system,user,images=None):
         unit=db.loads(user)['argument_unit']['index'];counts[unit]=counts.get(unit,0)+1
         text='必须根据原文讨论[cite:real-looking-id]。' if unit==1 and counts[unit]<5 else '结构化单元'+str(unit)
@@ -173,8 +184,9 @@ def test_literal_citation_markers_share_the_same_five_repair_budget(writing_proj
     assert '字面引用标记' in saved['unit_validation_attempts']['0'][0]['error']
 
 
-def test_connection_failures_and_unit_quality_share_five_real_http_opportunities(writing_project,monkeypatch):
-    task,section,context,manifest=_unit_setup(writing_project);calls=[]
+@pytest.mark.parametrize('selective',[False,True])
+def test_connection_failures_and_unit_quality_share_five_real_http_opportunities(writing_project,monkeypatch,selective):
+    task,section,context,manifest=(_unit_setup if selective else _legacy_unit_setup)(writing_project);calls=[]
     def handle(request):
         import json
         payload=json.loads(json.loads(request.content)['messages'][-1]['content'])

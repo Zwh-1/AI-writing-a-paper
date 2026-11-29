@@ -89,7 +89,8 @@ def test_only_actual_execution_records_supply_results_plans_and_keep_their_scope
     assert record['evidence_ids']==['actual'] and record['outcome']=='exit_code=1'
     assert '其他代码快照' in record['scope'] and '夹具' in record['scope']
     plan=actual['visual_plans'][0]
-    assert plan['group']=='execution' and '通过率' in plan['spec']['note']
+    assert plan['group']=='execution' and plan['spec']['note']==''
+    assert '通过率' in plan['paragraph_task']
     assert not chapter_materials.available(actual,[])['execution_records']
 
 
@@ -141,12 +142,29 @@ def test_requirements_chapter_gets_entry_module_and_route_visuals(structured_pro
     materials,_=collect(structured_project,'requirements')
     plans=materials['visual_plans']
     assert {'requirements','frontend','api'}<={plan['group'] for plan in plans}
-    graph=next(plan['spec'] for plan in plans if plan['group']=='frontend')
-    assert graph['kind']=='structure'
-    assert [node['label'] for node in graph['nodes']]==['凭证申请','CredentialView']
-    assert all('credentialApi.apply' not in node['label'] for node in graph['nodes'])
-    routes=next(plan['spec'] for plan in plans if plan['group']=='api')
-    assert routes['kind']=='three_line_table' and routes['rows']
+    # Diagram kinds are chosen from the section's question and the registered
+    # materials, not from a fixed chapter -> diagram type mapping. The old
+    # behaviour pinned the third chapter to one 'structure' figure.
+    diagrams=[plan['spec'] for plan in plans if plan['spec']['kind']!='three_line_table']
+    assert len({diagram['kind'] for diagram in diagrams})>=2
+    def elements(spec):
+        for key in ('nodes','entities','classes','participants'):
+            for node in spec.get(key,[]) or []:
+                yield node.get('label','')
+        for layer in spec.get('layers',[]) or []:
+            for node in layer.get('components',[]) or []:
+                yield node.get('label','')
+    labels=' '.join(value for diagram in diagrams for value in elements(diagram))
+    assert 'CredentialView' in labels or '凭证申请' in labels
+    assert all('credentialApi.apply' not in value for value in labels.split())
+    # The same demand and the same materials must yield the same diagram kinds
+    # in a different chapter: chapter numbers never decide the diagram type.
+    other=chapter_visual_plans.build({'kind':'system_design','title':'','goal':''},materials)
+    other_kinds={plan['spec']['kind'] for plan in other if plan['spec']['kind']!='three_line_table'}
+    assert {diagram['kind'] for diagram in diagrams}==other_kinds
+    routes=next(plan['spec'] for plan in plans
+                if plan['group']=='api' and plan['spec']['kind']=='three_line_table')
+    assert routes['rows']
 
 
 def test_named_id_columns_do_not_create_foreign_keys_or_er_edges(structured_project):
@@ -186,7 +204,8 @@ def test_results_plan_contains_real_test_names_but_no_fabricated_measurements(st
     assert len(materials['test_cases'])==2
     plan=next(plan for plan in materials['visual_plans'] if plan['group']=='testing')
     assert plan['spec']['rows'][0][0]=='reject missing student'
-    assert all(row[2]=='未提供执行记录' for row in plan['spec']['rows'])
+    assert all(row[2]=='未执行' for row in plan['spec']['rows'])
+    assert all('未提供执行记录' not in row[2] for row in plan['spec']['rows'])
 
 
 def test_narrow_contract_does_not_force_unrelated_database_or_frontend_visuals(structured_project):
@@ -199,8 +218,10 @@ def test_argument_card_assignment_keeps_table_explanation_in_the_data_task(struc
     cards=[{'question':'总体架构','point_ids':['a']},{'question':'数据模型与接口','point_ids':['b']},{'question':'前端模块与代码结构','point_ids':['c']}]
     assigned=chapter_visual_plans.attach_cards(cards,materials['visual_plans'])
     database={plan['id'] for plan in materials['visual_plans'] if plan['group']=='database'}
-    assert database<=set(assigned[1]['visual_plan_ids'])
+    data_cards=[card for card in assigned if card.get('point_ids')==['b'] or card.get('parent_point_ids')==['b']]
+    assert database<={pid for card in data_cards for pid in card['visual_plan_ids']}
     assert not database & set(assigned[0]['visual_plan_ids'])
+    assert all(len(card['visual_plan_ids'])<=1 for card in assigned)
 
 
 def test_units_only_offer_the_visual_plans_assigned_to_their_tasks(structured_project):
@@ -298,7 +319,7 @@ def test_writer_creates_real_tables_diagrams_and_one_explanation_per_plan(struct
     assert tasks.run_one()
     saved=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],));assert saved['status']=='succeeded',saved['error']
     output=db.loads(saved['result']);doc=output['document']
-    plans=next(row['chapter_materials']['visual_plans'] for row in seen if row.get('operation')=='generate')
+    plans=list({plan['id']:plan for row in seen if row.get('operation')=='generate' for plan in row['chapter_materials']['visual_plans']}.values())
     visuals=[node for node in doc['content'] if node['type'] in {'figure','table'}]
     assert len(visuals)==len(plans)
     assert len([node for node in doc['content'] if node['type']=='paragraph'])==len(plans)

@@ -1170,7 +1170,7 @@ export default function GraphWikiWorkspace({
       {tab === "query" && (
         <div>
           <p>
-            检索后查看拟读文献。执行阅读计划会保存实际读取范围，随后可在写作工作台生成章节候选。
+            检索后查看拟读文献。执行阅读计划会保存实际读取范围，随后可在正文编辑生成章节候选。
           </p>
           <label>
             目标章节

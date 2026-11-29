@@ -8,7 +8,7 @@ def affected_snapshot(pid,snapshot):
     for rule in snapshot:
         if rule['id'] not in quarantine:continue
         live=db.one('SELECT * FROM rules WHERE id=? AND project_id=?',(rule['id'],pid))
-        if not live or live['state'] not in ('confirmed','machine_verified') or live['statement']!=rule['statement']:result.append(rule['id'])
+        if not live or live['state'] not in ('confirmed','machine_verified') or live['statement']!=rule.get('original_statement',rule['statement']):result.append(rule['id'])
     return result
 
 

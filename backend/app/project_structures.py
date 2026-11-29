@@ -234,3 +234,94 @@ def test_cases(text,path):
                      'execution_status':'definition_only_no_execution_judgment',
                      'limitations':['此条目只描述测试定义，运行结果须另据明确执行记录核对']})
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Demand-driven diagram facts. These are conservative static declarations with
+# exact source offsets; no runtime order, permission, result or deployment is
+# inferred. The chapter material collector only reads the file types that the
+# section's current question actually needs.
+# ---------------------------------------------------------------------------
+_ROLE_TERMS=frozenset(('管理员','学生','教师','审核员','签发方','持有者','访客','辅导员','教务员','验证方',
+                       'issuer','admin','student','teacher','reviewer','auditor','holder','wallet','verifier'))
+
+
+def _clip(value,limit=72):
+    return re.sub(r'\s+',' ',str(value or '')).strip()[:limit]
+
+
+def domain_facts(text,path):
+    """Register real identifiers/literals that can back a demanded diagram."""
+    masked=code_mask(text);lower=path.lower()
+    stem=path.rsplit('/',1)[-1].split('.',1)[0]
+    rows=[]
+    def emit(category,name,detail,start,end):
+        rows.append({'kind':'domain_fact','category':category,'name':_clip(name,80),
+                     'detail':detail,'source_start':max(0,int(start)),
+                     'source_end':min(len(text),max(int(start)+1,int(end))),
+                     'limitations':['该条目为源码静态声明登记，不证明部署、权限或运行结果']})
+    if lower.endswith('.sol'):
+        declarations=[(m.group(1),m.start()) for m in
+                      re.finditer(r'\b(?:contract|interface|library)\s+([A-Za-z_]\w*)',masked)]
+        def owner(position):
+            found=''
+            for value,at in declarations:
+                if at<=position:found=value
+                else:break
+            return found
+        location='on_chain' if re.search(r'(?:^|/)contracts?/',lower) else 'off_chain'
+        for match in re.finditer(r'\bfunction\s+([A-Za-z_]\w*)\s*\(',masked):
+            method=match.group(1);contract=owner(match.start()) or stem
+            window=masked[match.end():match.end()+320]
+            calls=[]
+            for call in re.finditer(r'\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(',window):
+                if call.group(1) in ('this','super','msg','abi','require','keccak256','address'):continue
+                calls.append(call.group(1)+'.'+call.group(2))
+            emit('contract',contract+'.'+method,
+                 {'contract':contract,'method':method,
+                  'calls':list(dict.fromkeys(calls))[:4],'location':location},
+                 match.start(),match.end()+len(window))
+        for match in re.finditer(r'\b(require|revert|if)\s*\(',masked):
+            expression=_clip(text[match.end():match.end()+110].split(';')[0].split('\n')[0],56)
+            emit('branch',(owner(match.start()) or stem)+'.'+match.group(1),
+                 {'kind':'revert' if match.group(1)=='revert' else 'decision',
+                  'label':match.group(1)+'('+expression+')'},
+                 match.start(),match.end()+110)
+    elif lower.endswith('.circom'):
+        for match in re.finditer(r'\btemplate\s+([A-Za-z_]\w*)\s*\(',masked):
+            window=masked[match.end():match.end()+1400]
+            inputs=list(dict.fromkeys(re.findall(r'\bsignal\s+input\s+([A-Za-z_]\w*)',window)))[:6]
+            outputs=list(dict.fromkeys(re.findall(r'\bsignal\s+output\s+([A-Za-z_]\w*)',window)))[:4]
+            components=list(dict.fromkeys(re.findall(r'\bcomponent\s+\w+\s*=\s*([A-Za-z_]\w*)\s*\(',window)))[:6]
+            emit('circuit',match.group(1),
+                 {'template':match.group(1),'inputs':inputs,'outputs':outputs,'components':components},
+                 match.start(),match.end()+len(window))
+    elif lower.endswith(('.ts','.tsx','.js','.jsx','.py')):
+        for match in re.finditer(r'\b(?:export\s+)?(?:abstract\s+)?(?:class|interface|type)\s+([A-Za-z_]\w*)',masked):
+            window=masked[match.end():match.end()+800]
+            attributes=list(dict.fromkeys(re.findall(r'\b(?:private|public|protected|readonly)\s+([A-Za-z_]\w*)',window)))[:6]
+            operations=[x for x in dict.fromkeys(re.findall(r'\b(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{',window))
+                        if x not in ('if','for','while','switch','catch','constructor','function','return')][:6]
+            emit('class',match.group(1),{'attributes':attributes,'operations':operations,'relations':[]},
+                 match.start(),match.end()+len(window))
+        for match in re.finditer(r'\b(if|switch|throw|require|assert)\s*\(',masked):
+            expression=_clip(text[match.end():match.end()+90].split('\n')[0],52)
+            emit('branch',match.group(1)+'@'+str(match.start()),
+                 {'kind':'decision','label':match.group(1)+'('+expression+')'},
+                 match.start(),match.end()+90)
+        for match in re.finditer(r'\b(?:await\s+)?(?:db|prisma|repository|repo|this\.repository)\s*\.\s*([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(',masked):
+            emit('data_flow',match.group(1)+'.'+match.group(2),
+                 {'operation':match.group(2),'target':match.group(1),
+                  'processing':_clip(text[match.start():match.end()],80)},
+                 match.start(),match.end())
+        for literal in literals(text):
+            value=literal['text'].strip()
+            if value in _ROLE_TERMS:
+                emit('role',value,{'source':_clip(value,40)},literal['start'],literal['end'])
+    seen=set();out=[]
+    for row in rows:
+        key=(row['category'],row['name'])
+        if key in seen:continue
+        seen.add(key);out.append(row)
+        if len(out)>=40:break
+    return out

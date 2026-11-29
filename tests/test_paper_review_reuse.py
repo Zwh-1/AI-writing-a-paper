@@ -6,8 +6,8 @@ from fastapi import HTTPException
 
 from test_workbench import client,file  # noqa: F401
 from test_ai_runtime import live_task  # noqa: F401
-from test_paper_writing import manuscript,finish  # noqa: F401
-from test_paper_review_coverage import inner,envelope
+from test_paper_writing import finish  # noqa: F401
+from test_paper_review_coverage import inner,envelope,manuscript,base_manuscript  # noqa: F401
 from app import db,documents,paper_writing,provider,tasks
 from app.ai_runtime import policy
 from app.writing_agent import evidence,paper_pipeline
@@ -45,7 +45,7 @@ def test_new_task_and_only_abstract_edit_reuse_unchanged_chapters_with_original_
     assert len(chunks)==len(sections) and baseline['coverage_complete']
     _,same,new_chunks,calls=new_review(manuscript,sections,paper_hash='another-global-hash')
     assert not new_chunks and same['coverage_complete']
-    assert len(calls)==1 and db.loads(calls[0]['manifest'])['stage']=='paper_cross_passages'
+    assert not calls and same['cross_passage_checks'][0]['reuse']['new_model_requests']==0
     assert all(row['reuse']['writing_task_id']==first['id'] for row in same['chunks'])
     assert all(row['reuse']['new_model_requests']==0 for row in same['chunks'])
     assert set(same['run_ids']) & {row['id'] for row in chunks}=={row['id'] for row in chunks}
@@ -146,7 +146,8 @@ def test_complete_coverage_followup_and_findings_are_reused_with_their_own_recei
     assert baseline['coverage_complete'] and len(calls)==len(sections)+2
     record=next(row for row in baseline['chunks'] if row['coverage_receipt']['declaration']=='not_reported')
     _,result,chunks,calls=new_review(manuscript,sections)
-    assert result['coverage_complete'] and not chunks and len(calls)==1
+    assert result['coverage_complete'] and not chunks and not calls
+    assert result['cross_passage_checks'][0]['reuse']['new_model_requests']==0
     reused=next(row for row in result['chunks'] if row['section_id']==record['section_id'])
     assert reused['coverage_receipt']==record['coverage_receipt'] and 'reuse' in reused
     assert any(row['message']=='保留原始核验发现。' for row in result['findings'])
@@ -171,3 +172,89 @@ def test_cancelled_executor_cannot_reuse_a_complete_chapter(live_task,monkeypatc
     monkeypatch.setattr(tasks,'_validate_model_source_inputs',lambda *a,**k:pytest.fail('cancelled executor continued'))
     with pytest.raises(InterruptedError,match='失效或已取消'):
         paper_review_reuse.validate(live_task,{})
+
+
+@pytest.mark.parametrize('field',['findings_note','coverage_complete_note','note'])
+def test_auxiliary_note_is_retained_in_scope_receipt_and_reused_without_new_chapter_charge(manuscript,monkeypatch,field):
+    sections=fresh_sections(manuscript);original=provider.generate
+    def generate(system,user,images=None):
+        payload=inner(user)
+        if payload.get('scope','').startswith('连续原文单元'):
+            return envelope({'findings':[],'coverage_complete':True,'summary':'本批原文已核对',
+                field:'仅当前范围，不证明未提供章节或测试已经通过'})
+        return original(system,user,images)
+    monkeypatch.setattr(provider,'generate',generate)
+    _,baseline,first,_=new_review(manuscript,sections,paper_hash='note-first')
+    assert first and baseline['coverage_complete']
+    assert all(row['coverage_receipt'][field]=='仅当前范围，不证明未提供章节或测试已经通过' for row in baseline['chunks'])
+    _,replayed,new_chunks,_=new_review(manuscript,sections,paper_hash='note-next')
+    assert not new_chunks and replayed['coverage_complete']
+    assert all(row['coverage_receipt'][field]=='仅当前范围，不证明未提供章节或测试已经通过' for row in replayed['chunks'])
+
+
+@pytest.mark.parametrize('note',[None,'仅实际正文和来源范围，不代表实测通过'])
+def test_coverage_followup_note_and_receipts_survive_cache_reuse_without_new_chapter_request(manuscript,monkeypatch,note):
+    sections=fresh_sections(manuscript);original=provider.generate
+    def generate(system,user,images=None):
+        payload=inner(user)
+        if payload.get('coverage_requirement'):
+            return envelope({'findings':[],'coverage_complete':True,'coverage_complete_note':note,
+                'summary':'逐一完成当前范围核对','receipts':[
+                    {'node_id':row['node_id'],'read':True,'reason':'已核对本块与所给来源'} for row in payload['passages']]})
+        if payload.get('scope','').startswith('连续原文单元'):
+            return envelope({'findings':[],'summary':'未声明覆盖，须实际补审'})
+        return original(system,user,images)
+    monkeypatch.setattr(provider,'generate',generate)
+    _,baseline,first,_=new_review(manuscript,sections,paper_hash='coverage-note-first')
+    assert first and baseline['coverage_complete']
+    receipts=[row['coverage_receipt']['followup'] for row in baseline['chunks']]
+    assert all(row['coverage_complete'] and row['receipts'] for row in receipts)
+    if note is not None:assert all(row['coverage_complete_note']==note for row in receipts)
+    _,replayed,new_chunks,_=new_review(manuscript,sections,paper_hash='coverage-note-next')
+    assert not new_chunks and replayed['coverage_complete']
+    assert [row['coverage_receipt']['followup'] for row in replayed['chunks']]==receipts
+
+
+
+def test_coverage_followup_severity_classification_and_receipts_are_reused_without_repeating_model_work(manuscript,monkeypatch):
+    sections=fresh_sections(manuscript);original=provider.generate;repairs=[]
+    def generate(system,user,images=None):
+        payload=inner(user)
+        if payload.get('format_repair'):
+            items=payload['format_repair']['invalid_findings'];repairs.append(items)
+            return envelope({'severities':[{'finding_index':x['finding_index'],'severity':'info','reason':'仅表达清晰度建议'} for x in items]})
+        if payload.get('coverage_requirement'):
+            return envelope({'findings':[{'kind':'coherence','severity':'style','message':'保留补审原始建议'}],
+                'coverage_complete':True,'summary':'已逐项补审','receipts':[
+                    {'node_id':x['node_id'],'read':True,'reason':'已核对本段和实际来源'} for x in payload['passages']]})
+        if payload.get('scope','').startswith('连续原文单元'):return envelope({'findings':[]})
+        return original(system,user,images)
+    monkeypatch.setattr(provider,'generate',generate)
+    _,baseline,chunks,_=new_review(manuscript,sections,paper_hash='coverage-severity-first')
+    assert chunks and baseline['coverage_complete'] and repairs
+    receipts=[row['coverage_receipt'] for row in baseline['chunks']]
+    assert all(row['followup_severity_repairs'][0]['human_approval'] is False for row in receipts)
+    assert all(row['followup']['findings'][0]['message']=='保留补审原始建议' for row in receipts)
+    count=len(repairs);_,replayed,new_chunks,calls=new_review(manuscript,sections,paper_hash='coverage-severity-next')
+    assert not new_chunks and replayed['coverage_complete'] and len(repairs)==count
+    assert [row['coverage_receipt'] for row in replayed['chunks']]==receipts
+    assert not any(db.loads(row['manifest'])['stage'] in ('paper_chunk_coverage','paper_chunk_coverage_severity_repair') for row in calls)
+    assert {row['followup_severity_repairs'][0]['run_id'] for row in receipts} <= set(replayed['run_ids'])
+
+
+
+@pytest.mark.parametrize('fault',['unknown','wrong_parent','wrong_scope'])
+def test_cache_rejects_unfinished_or_unrelated_coverage_severity_classification(monkeypatch,fault):
+    from app.writing_agent import paper_review_reuse
+    follow={'run_id':'follow','findings':[],'coverage_complete':True,'summary':'实际覆盖',
+        'receipts':[{'node_id':'p','read':True,'reason':'已核对'}]}
+    record={'scope_id':'scope','section_id':'s','coverage_complete':True,'node_ids':['p'],
+        'coverage_receipt':{'initial_run_id':'initial','declaration':'not_reported','followup':follow,
+            'followup_severity_repairs':[{'run_id':'repair','coverage_run_id':'follow','batch_index':0}]}}
+    def lookup(query,args):
+        if args[0]=='repair':return {'project_id':'pid','status':'outcome_unknown' if fault=='unknown' else 'completed',
+            'manifest':db.dumps({'stage':'paper_chunk_coverage_severity_repair','scope_id':'other' if fault=='wrong_scope' else 'scope',
+                'section_id':'s','severity_repair_for':'other' if fault=='wrong_parent' else 'follow'})}
+        return {'project_id':'pid','status':'completed','manifest':db.dumps({'stage':'paper_chunk' if args[0]=='initial' else 'paper_chunk_coverage','scope_id':'scope','section_id':'s'})}
+    monkeypatch.setattr(db,'one',lookup)
+    assert not paper_review_reuse.complete('pid',record,{'findings':[],'coverage_complete':True,'summary':'当前范围'})

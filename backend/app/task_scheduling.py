@@ -10,6 +10,11 @@ _BURST=0
 INTERACTIVE=frozenset({'project_brief','assistant','assistant_chat','write','agent_step','provider_probe','provider_image_probe','mcp_call','visual'})
 
 
+def class_for(kind,payload=None):
+    body=db.loads(payload,{}) if isinstance(payload,str) else payload or {}
+    return 'interactive' if kind in INTERACTIVE or kind=='studio' and body.get('action')=='chat' else 'background'
+
+
 class WorkUnitYield(Exception):
     def __init__(self,not_before=None):self.not_before=not_before
 
@@ -20,7 +25,7 @@ def initialize(task):
     delivery=delivery_policy(task)
     if not task['project_id'] or not for_task(task) and not delivery:return
     policy={'version':'task.deadline.v1','work_unit_seconds':30,'task_deadline_at':None,
-            'transport_idle_seconds':900,'background_max_wait_seconds':120,'task_class':'interactive' if task['kind'] in INTERACTIVE else 'background'}
+            'transport_idle_seconds':900,'background_max_wait_seconds':120,'task_class':class_for(task['kind'],task.get('payload'))}
     settings=db.setting('task_execution_policy',{})
     for key in ('work_unit_seconds','transport_idle_seconds','background_max_wait_seconds'):
         if key in settings:policy[key]=settings[key]
@@ -123,12 +128,38 @@ def request_stop(task,reason):
             return value
 
 
-def choose(connection,task_id=None,now=None):
+def ready(task_id=None,*,task_class,project_exclusive=True,now=None):
+    """Cheap idle probe; the write-transaction claim always repeats admission."""
+    if task_class not in ('interactive','background'):raise ValueError('Unknown worker lane')
+    arguments=[time.time() if now is None else now,*sorted(INTERACTIVE),task_class]
+    sql=("SELECT 1 FROM tasks t LEFT JOIN ai_task_execution e ON e.task_id=t.id "
+         "WHERE t.status='queued' AND (e.next_eligible_at IS NULL OR e.next_eligible_at<=?) "
+         "AND COALESCE(e.task_class,CASE WHEN t.kind IN ("+','.join('?' for _ in INTERACTIVE)+
+         ") OR (t.kind='studio' AND CASE WHEN json_valid(t.payload) THEN json_extract(t.payload,'$.action') END='chat') THEN 'interactive' ELSE 'background' END)=? ")
+    if task_id is not None:sql+='AND t.id=? ';arguments.append(task_id)
+    if project_exclusive:
+        sql+=("AND NOT EXISTS(SELECT 1 FROM tasks running WHERE running.status='running' "
+              "AND (running.project_id IS NULL OR t.project_id IS NULL OR running.project_id=t.project_id)) ")
+    return db.one(sql+'LIMIT 1',arguments) is not None
+
+
+def choose(connection,task_id=None,now=None,*,task_class=None,project_exclusive=False):
     global _BURST
     now=time.time() if now is None else now
     rows=connection.execute("SELECT t.*,e.task_class,e.policy_blob FROM tasks t LEFT JOIN ai_task_execution e ON e.task_id=t.id WHERE t.status='queued' AND (e.next_eligible_at IS NULL OR e.next_eligible_at<=?)"+
         (' AND t.id=?' if task_id else '')+' ORDER BY t.created_at,t.id',(now,task_id) if task_id else (now,)).fetchall()
+    if project_exclusive:
+        active=connection.execute("SELECT project_id FROM tasks WHERE status='running'").fetchall()
+        occupied={row['project_id'] for row in active}
+        if None in occupied:return None
+        rows=[row for row in rows if row['project_id'] not in occupied
+              and (row['project_id'] is not None or not active)]
+    if task_class is not None:
+        if task_class not in ('interactive','background'):raise ValueError('Unknown worker lane')
+        rows=[row for row in rows if (row['task_class'] or
+              class_for(row['kind'],row['payload']))==task_class]
     if not rows:return None
+    if task_class is not None:return rows[0]
     interactive=[r for r in rows if r['task_class']=='interactive'];background=[r for r in rows if r['task_class']!='interactive']
     old=False
     if background:

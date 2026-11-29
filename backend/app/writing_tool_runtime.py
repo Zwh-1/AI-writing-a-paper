@@ -6,6 +6,7 @@ request. This module collects material; it never creates or adopts prose.
 """
 import json
 import math
+import re
 from copy import deepcopy
 
 from fastapi import HTTPException
@@ -44,6 +45,40 @@ def _model_observation(name, result):
                                    'reference_ids', 'read_scope', 'semantic_support', 'channel')}
                        for item in bundle.get(group, [])]
     return {**result, 'data': view}
+
+
+_DSML_INVOKE = re.compile(r'<｜｜DSML｜｜\s*invoke\s+name="([^"]+)"')
+_DSML_ARGUMENTS = re.compile(r'<｜｜DSML｜｜\s*parameter\s+name="arguments"\s*:\s*')
+
+
+def _dsml_actions(text):
+    """Decode native tool markup returned under a JSON-action contract.
+
+    Some routed models emit DeepSeek's DSML call markup even when the session
+    asks for JSON tool actions.  A generic JSON extractor then reads the inner
+    argument object as the whole action and loses the ``action`` field.  Decode
+    the markup explicitly so the already paid response stays replayable.
+    """
+    if not isinstance(text, str) or '<｜｜DSML｜｜' not in text:
+        return None
+    invokes = list(_DSML_INVOKE.finditer(text))
+    if not invokes:
+        return None
+    actions = []
+    for index, match in enumerate(invokes):
+        end = invokes[index + 1].start() if index + 1 < len(invokes) else len(text)
+        marker = _DSML_ARGUMENTS.search(text[match.end():end])
+        if not marker:
+            return None
+        start = match.end() + marker.end()
+        try:
+            arguments, _ = json.JSONDecoder().raw_decode(text[start:].lstrip())
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(arguments, dict):
+            return None
+        actions.append({'action': 'tool', 'name': match.group(1), 'arguments': arguments})
+    return actions or None
 
 
 def current_evidence(pid, identities):
@@ -103,6 +138,7 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                             include_code=bool(session.get('target_snapshot_id')),allowed_tools=allowed_tools)
     from .mcp_integration.catalog import tools_for_task
     mcp_tools=tools_for_task(task,'collect_materials')
+    mcp_tools=[tool for tool in mcp_tools if 'tool:'+tool['entry']['name'] not in tool['binding']['policy'].get('write_operations',[]) and not tool['entry'].get('host_write',False)]
     if allowed_tools is not None:mcp_tools=[tool for tool in mcp_tools if tool['alias'] in allowed_tools]
     catalog.extend(tool['schema'] if native else {'name':tool['alias'],'description':tool['schema']['function']['description'],
                    'parameters':tool['entry']['input_schema']} for tool in mcp_tools)
@@ -195,8 +231,9 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                 if response.get('items'):
                     checkpoint['items'] = (items if items is not None else messages[:1]) + response['items']
             elif not native:
+                dsml = _dsml_actions(response['text']) or []
                 try:
-                    action = provider.parse_json(response['text'])
+                    action = dsml[0] if dsml else provider.parse_json(response['text'])
                     if optimized:
                         from .ai_contracts.responses import action as validate_action
                         action=validate_action(action)
@@ -214,6 +251,9 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                     fail('INVALID_ACTION', '调查必须返回工具动作或完成说明')
                 calls = [{'id': str(checkpoint['turn']) + '-json-' + digest([action.get('name'), action.get('arguments', {})])[:24],
                           'name': action.get('name'), 'arguments': action.get('arguments', {})}]
+                for extra in dsml[1:]:
+                    calls.append({'id': str(checkpoint['turn']) + '-json-' + digest([extra['name'], extra['arguments']])[:24],
+                                  'name': extra['name'], 'arguments': extra['arguments']})
                 messages.append({'role': 'assistant', 'content': response['text']})
             else:
                 return finish(response.get('text', '取材完成'))
@@ -244,7 +284,12 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
                 if optimized and not parse_error and not prior_error:
                     from jsonschema import validate as validate_arguments
                     from jsonschema.exceptions import ValidationError as SchemaError
-                    schema=next((t.get('function') or t)['parameters'] for t in catalog if (t.get('function') or t)['name']==call['name'])
+                    definition=next((t.get('function') or t) for t in catalog if (t.get('function') or t)['name']==call['name'])
+                    schema=definition.get('parameters')
+                    if schema is None:
+                        required=definition.get('required',{})
+                        optional=definition.get('optional',{})
+                        schema={'type':'object','properties':{k:{'type':v} for k,v in {**required,**optional}.items()},'required':list(required),'additionalProperties':False}
                     try:validate_arguments(arguments,schema)
                     except SchemaError:fail('INVALID_TOOL_ARGUMENTS','参数不符合本次目录Schema')
                 if prior_error:
@@ -441,8 +486,10 @@ def collect(task, section, query, *, operation='generate', initial_context=None,
         _validate_result(pid, finished)
         with db.transaction():
             assert_lease(step['id'], task.get('attempt', 0))
-            db.execute("UPDATE writing_steps SET state='completed',output_blob=? WHERE id=?", (blob(finished), step['id']))
-            db.execute("UPDATE writing_sessions SET status='completed',updated_at=? WHERE id=?", (db.now(), session['id']))
+            step_state='completed' if finished.get('status')=='completed' else 'limited'
+            session_state='completed' if step_state=='completed' else 'incomplete'
+            db.execute("UPDATE writing_steps SET state=?,output_blob=? WHERE id=?", (step_state, blob(finished), step['id']))
+            db.execute("UPDATE writing_sessions SET status=?,updated_at=? WHERE id=?", (session_state, db.now(), session['id']))
         return finished
     except Exception as error:
         from .task_scheduling import WorkUnitYield

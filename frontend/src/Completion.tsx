@@ -1,3 +1,4 @@
+import ResourceState from "./ui/ResourceState";
 import RuleEditor, { operationLabels } from "./RuleEditor";
 import RuleTaskReview from "./RuleTaskReview";
 import { useEffect, useRef, useState } from "react";
@@ -13,19 +14,21 @@ type Props = {
 };
 function useData(path: string, tick: number, hold = false) {
   const [data, set] = useState<any>(null);
+  const [error, setError] = useState("");
   useEffect(() => {
     if (hold) return;
     let alive = true;
+    setError("");
     api(path)
       .then((d) => {
         if (alive) set(d);
       })
-      .catch(() => {});
+      .catch((failure) => { if (alive) setError(failure.message); });
     return () => {
       alive = false;
     };
   }, [path, tick, hold]);
-  return [data, set] as const;
+  return [data, set, error] as const;
 }
 const safe = (v: any, f: any = {}) => {
   try {
@@ -306,8 +309,9 @@ export function OutlineManager({ pid, tick, act }: Props) {
 }
 
 export function FormatPlans({ pid, tick, act }: Props) {
-  const [preview] = useData("/projects/" + pid + "/format/rules", tick);
-  const [profiles] = useData("/projects/" + pid + "/format-profiles", tick);
+  const [preview, , previewError] = useData("/projects/" + pid + "/format/rules", tick);
+  const [profiles, , profilesError] = useData("/projects/" + pid + "/format-profiles", tick);
+  if (!preview || !profiles) return <ResourceState loading={!previewError && !profilesError} error={previewError || profilesError} label="正在读取版式方案与规范联动…"/>;
   return (
     <section className="panel mb">
       <div className="section-heading">
@@ -350,7 +354,7 @@ export function FormatPlans({ pid, tick, act }: Props) {
         </>
       ) : (
         <p className="muted">
-          尚无可执行排版条款。可在论文规则中设置“排版参数”检查器，核对后重新发布规则包。
+          尚无可执行排版条款。可在写作规范中设置“排版参数”检查器，核对后重新发布规则包。
         </p>
       )}
       <div className="section-heading mt">
@@ -567,7 +571,7 @@ export function PageSourceTools({
           disabled={!capabilities?.available}
           onClick={() =>
             act(
-              () => send("/pages/" + pageId + "/ocr-local", {}),
+              () => send("/pages/" + pageId + "/ocr-local", { force: true }),
               "本地OCR已排队，不发送资料到网络；识别后仍需核对",
             )
           }
@@ -656,7 +660,7 @@ export function MaterialAutomation({ pid, tick, act }: Props) {
           disabled={!fileId || !capabilities?.available}
           onClick={() =>
             act(
-              () => send("/files/" + fileId + "/ocr-local", {}),
+              () => send("/files/" + fileId + "/ocr-local", { force: true }),
               "本地批量识别已排队，结果保留为待核对候选",
             )
           }
@@ -907,7 +911,7 @@ export function AIRuleExtraction({ pid, tick, act, refresh, onRuleSource }: Prop
       {files &&
         !files.some((f: Row) => f.role === "rules" && f.status === "ready") && (
           <p className="muted">
-            暂无已完成解析的规则材料。请在资料中心将相关文件设为规则来源。
+            暂无已完成解析的规则材料。请在资料库将相关文件设为规则来源。
           </p>
         )}
       {result && (
@@ -1047,7 +1051,7 @@ export function ImpactPanel({ pid, tick }: Props) {
           <p className="muted">{s.reason}</p>
           <small>
             关联上游对象 {s.dependencies.length}{" "}
-            项；复查后在写作工作台记录审阅。
+            项；复查后在正文编辑记录审阅。
           </small>
         </div>
       ))}

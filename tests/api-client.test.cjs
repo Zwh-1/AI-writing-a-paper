@@ -6,9 +6,9 @@ const esbuild = require('../frontend/node_modules/esbuild');
 const result = esbuild.buildSync({entryPoints: [path.resolve(__dirname, '../frontend/src/api/client.ts')], bundle: true, platform: 'node', format: 'cjs', write: false});
 const compiled = new Module('api-client-test', module);
 compiled._compile(result.outputFiles[0].text, 'api-client-test.cjs');
-const { api, request, send, apiUrl, setCsrf, ApiError } = compiled.exports;
+const { api, request, send, apiUrl, setCsrf, ApiError, clearReadCache } = compiled.exports;
 const originalFetch = global.fetch;
-afterEach(() => { global.fetch = originalFetch; setCsrf(''); });
+afterEach(() => { global.fetch = originalFetch; setCsrf(''); clearReadCache(); });
 
 test('one URL builder maps domains and preserves query and encoded IDs', () => {
   assert.equal(apiUrl('/projects/p/writing-sessions/s/resume', 'POST'), '/api/v2/projects/p/writing/sessions/s/actions/resume');
@@ -124,4 +124,41 @@ test('completed and failed reads are evicted instead of returning stale results'
   await assert.rejects(api('/retry-read'), {status: 503});
   assert.deepEqual(await api('/retry-read'), {calls: 2});
   assert.deepEqual(await api('/retry-read'), {calls: 3});
+});
+
+
+test('opted-in browser reads reuse a bounded snapshot and return isolated values', async () => {
+  let calls = 0;
+  global.fetch = async () => Response.json({value: ++calls});
+  const first = await api('/cached-page', {cacheTtl: 2000});
+  first.value = 99;
+  assert.deepEqual(await api('/cached-page', {cacheTtl: 2000}), {value: 1});
+  assert.equal(calls, 1);
+  assert.deepEqual(await api('/cached-page', {cache: 'reload'}), {value: 2});
+  assert.deepEqual(await api('/cached-page', {cacheTtl: 2000}), {value: 3});
+});
+
+test('a mutation and a session change invalidate completed browser reads', async () => {
+  let calls = 0;
+  global.fetch = async () => Response.json({value: ++calls});
+  await api('/cached-mutable', {cacheTtl: 2000});
+  await api('/save', {method: 'POST', body: '{}'});
+  assert.deepEqual(await api('/cached-mutable', {cacheTtl: 2000}), {value: 3});
+  setCsrf('new-session');
+  assert.deepEqual(await api('/cached-mutable', {cacheTtl: 2000}), {value: 4});
+});
+
+test('a read completed after mutation cannot refill browser cache', async () => {
+  let reads = 0, complete;
+  global.fetch = async (_, options) => {
+    if (options.method === 'POST') return Response.json({saved: true});
+    reads++;
+    if (reads === 1) return new Promise(resolve => { complete = () => resolve(Response.json({value: 'old'})); });
+    return Response.json({value: 'new'});
+  };
+  const old = api('/cached-race', {cacheTtl: 2000});
+  await api('/save', {method: 'POST', body: '{}'});
+  complete(); await old;
+  assert.deepEqual(await api('/cached-race', {cacheTtl: 2000}), {value: 'new'});
+  assert.equal(reads, 2);
 });

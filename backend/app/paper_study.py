@@ -52,9 +52,10 @@ def inventory(pid, snapshot_id=None):
     figures = db.one("SELECT COUNT(*) n FROM artifacts WHERE project_id=? AND kind IN ('figure','table')", (pid,))['n']
     terms = db.one('SELECT COUNT(*) n FROM terms WHERE project_id=?', (pid,))['n']
     units = db.one('SELECT COUNT(*) n FROM code_units WHERE snapshot_id=?', (snapshot_id,))['n'] if snapshot_id else 0
-    binding=db.one('SELECT b.root_path_local FROM repository_snapshots s JOIN repository_bindings b ON b.id=s.binding_id WHERE s.id=? AND s.project_id=?',
+    binding=db.one('SELECT b.id,b.root_path_local FROM repository_snapshots s JOIN repository_bindings b ON b.id=s.binding_id WHERE s.id=? AND s.project_id=?',
                    (snapshot_id,pid)) if snapshot_id else None
-    root_hint=(binding['root_path_local'] if binding else '').replace('\\','/').lower()
+    from .project_source_identity import get as source_identity
+    identity=source_identity(pid,binding['id']) if binding else None
     return {'facts': len(facts),
             'measured_facts': len([f for f in facts if f['status'] == 'measured']),
             'checked_facts': len([f for f in facts if f['verification'] != 'unverified']),
@@ -63,7 +64,8 @@ def inventory(pid, snapshot_id=None):
             'materials': materials, 'rule_materials': rule_files,
             'figures': figures, 'terms': terms, 'code_units': units,
             'code_snapshot': bool(snapshot_id),
-            'diagnostic_source_binding':'/.runtime/' in root_hint and 'frozen' in root_hint}
+            'source_identity':identity,
+            'diagnostic_source_binding':bool(identity and identity['source_kind']=='frozen_copy')}
 
 
 def brief_of(pid):

@@ -763,7 +763,7 @@ function Studio({
     } else {
       onSaved();
       setMessage(
-        "已保存到本项目的研究产物。可下载文件，也可在写作工作台插入。",
+        "已保存到本项目的研究产物。可下载文件，也可在正文编辑插入。",
       );
     }
   };
@@ -1365,6 +1365,9 @@ function Studio({
                     {placementError}。请先处理目标位置或针对当前正文重新生成。
                   </p>
                 )}
+                {(read(saved?.metadata).image_output_quality?.warnings ?? []).map((warning: string, index: number) => (
+                  <p className="pv-error" role="alert" key={`image-quality-${index}`}>{warning}</p>
+                ))}
                 {read(saved?.metadata).image_brief?.goal && (
                   <p>本图生成要求：{read(saved?.metadata).image_brief.goal}</p>
                 )}
@@ -1887,7 +1890,7 @@ function Studio({
             </div>
           ) : (
             <p className="muted">
-              保存的图表会出现在这里，也会进入“研究与成果”。
+              保存的图表会出现在这里，也会进入“研究记录”。
             </p>
           )}
         </section>

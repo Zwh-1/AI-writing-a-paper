@@ -23,7 +23,11 @@ async def lifespan(app):
     session_directory=Path(os.environ.get('PAPER_SESSION_DIR',str(ROOT/'.runtime')))
     session_directory.mkdir(parents=True,exist_ok=True)
     (session_directory/f'session-{PORT}.json').write_text(db.dumps({'port':PORT,'bootstrap_token':security.BOOTSTRAP_TOKEN,'pid':os.getpid(),'data_directory':str(DATA)}),encoding='utf-8')
-    yield
+    try:
+        yield
+    finally:
+        from .read_cache import cache
+        cache.close()
 
 app=FastAPI(title='砚台 · 论文工作台',version=APP_VERSION,lifespan=lifespan)
 from .api.routers import mount as mount_api_routers
@@ -47,6 +51,8 @@ async def boundary(request,call_next):
     response=await call_next(request)
     if response.headers.get('content-type','').startswith('text/html'):
         response.headers['Cache-Control']='no-store'
+    if request.url.path.startswith('/assets/') and re.search(r'-[A-Za-z0-9_-]{8,}\.(?:js|css|woff2?)$',request.url.path):
+        response.headers['Cache-Control']='public, max-age=31536000, immutable'
     response.headers['X-Content-Type-Options']='nosniff';response.headers['Referrer-Policy']='same-origin';response.headers['X-Frame-Options']='SAMEORIGIN'
     return response
 @app.exception_handler(ValueError)
@@ -60,6 +66,10 @@ def health():
     return {'status':'ok','version':APP_VERSION,'key_configured':security.key_status()['configured'],
             'build_id':identity['build_id'],'loaded_at':identity['loaded_at'],
             'capabilities':identity['capabilities'],'health_scope':'http_liveness'}
+@app.get('/api/v1/runtime/read-cache')
+def read_cache_status():
+    from .read_cache import cache
+    return cache.status()
 @app.post('/api/v1/session')
 def session(body:dict,request:Request):
     token=body.get('token','')
@@ -78,7 +88,7 @@ def projects(include_archived:bool=False): return db.rows('SELECT * FROM project
 def create_project(body:dict):
     from .input_validation import project_fields
     values=project_fields(body,create=True)
-    pid=db.uid();stamp=db.now();db.execute('INSERT INTO projects(id,title,paper_type,brief,target_words,budget,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(pid,values['title'],values['paper_type'],db.dumps(values['brief']),values['target_words'],values['budget'],stamp,stamp));return body_project(pid)
+    pid=db.uid();stamp=db.now();db.execute('INSERT INTO projects(id,title,paper_type,brief,target_words,budget,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(pid,values['title'],values['paper_type'],db.dumps(values['brief']),values['target_words'],values['budget'],stamp,stamp));db.set_setting('paper_plan_required:'+pid,True);return body_project(pid)
 @app.get('/api/v1/projects/{pid}')
 def project(pid):
     p=body_project(pid);p['brief']=db.loads(p['brief'],{});p['stats']={name:db.one(f'SELECT COUNT(*) AS n FROM {table} WHERE project_id=?',(pid,))['n'] for name,table in [('files','files'),('rules','rules'),('sections','sections'),('facts','facts'),('references','bibliography')]};p['word_count']=sum(documents.counts(r['text'])['total'] for r in db.rows('SELECT r.text FROM sections s JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=?',(pid,)));p['findings']=db.rows('SELECT * FROM findings WHERE project_id=? ORDER BY created_at DESC LIMIT 12',(pid,));p['cost']=db.one('SELECT COALESCE(SUM(cost),0) AS known_cost,SUM(CASE WHEN cost IS NULL AND status=\'completed\' THEN 1 ELSE 0 END) AS unknown_calls FROM generation_runs WHERE project_id=?',(pid,));return p
@@ -100,10 +110,10 @@ def project_budget(pid):
     from .summary_billing import budget
     return budget(pid)
 @app.get('/api/v1/projects/{pid}/files')
-def files(pid):
+def files(pid,include_summary_state:bool=True):
     body_project(pid)
-    summary_states={r['file_id']:r for r in material_summary.batch_status(pid)['files']}
-    return [{**f,'parse_quality':material_quality.summary(f),'summary_state':summary_states.get(f['id'],{}).get('state','not_started')} for f in db.rows('SELECT * FROM files WHERE project_id=? ORDER BY created_at DESC',(pid,))]
+    summary_states={r['file_id']:r for r in material_summary.batch_status(pid)['files']} if include_summary_state else {}
+    return [{**f,'parse_quality':material_quality.summary(f),'summary_state':summary_states.get(f['id'],{}).get('state','not_started' if include_summary_state else 'loading')} for f in db.rows('SELECT * FROM files WHERE project_id=? ORDER BY created_at DESC',(pid,))]
 @app.get('/api/v1/material-summary/settings')
 def summary_settings():return material_summary.settings()
 @app.put('/api/v1/material-summary/settings')
@@ -163,14 +173,7 @@ def material_summary_markdown(fid):
     return Response('\n'.join(lines),media_type='text/markdown; charset=utf-8',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(f['name']+'-总结.md')})
 @app.post('/api/v1/projects/{pid}/materials/summarize')
 def summarize_materials(pid):
-    body_project(pid);queued=[];skipped=[];cached=0
-    for f in db.rows('SELECT id,name FROM files WHERE project_id=? AND active=1 ORDER BY created_at',(pid,)):
-        try:
-            result=material_summary.enqueue(f['id'])
-            if not result.get('cached'):queued.append(result['task']['id'])
-            else:cached+=1
-        except HTTPException as error:skipped.append({'file_id':f['id'],'name':f['name'],'reason':error.detail})
-    return {'task_ids':queued,'count':len(queued),'cached':cached,'skipped':skipped}
+    return material_summary.enqueue_batch(pid)
 @app.post('/api/v1/projects/{pid}/materials/repair')
 def repair_materials(pid):
     body_project(pid);queued=[]
@@ -216,11 +219,16 @@ def download_file(fid):
 def pages(fid):
     f=file_record(fid);quality=material_quality.summary(f,include_pages=True)
     states={p['id']:p for p in quality['page_states']}
-    return [{**p,'extraction':states.get(p['id'],{})} for p in db.rows('SELECT * FROM pages WHERE file_id=? ORDER BY page_number',(fid,))]
+    rows=db.rows('SELECT * FROM pages WHERE file_id=? ORDER BY page_number',(fid,))
+    from .content_view import page_views
+    views=page_views(f,rows) if f['active'] else {}
+    return [{**p,**views.get(p['page_number'],{}),'extraction':states.get(p['id'],{})} for p in rows]
 @app.post('/api/v1/files/{fid}/review')
 def review_document(fid,body:dict):
     from .material_review import review_file
     result=review_file(fid,body)
+    from .content_view import record_current_review
+    result['current_reviewed_pages']=record_current_review(fid,body.get('expected_text_hashes'))
     return {**result,'pages':pages(fid),'parse_report':material_quality.summary(file_record(fid),include_pages=True)}
 @app.get('/api/v1/projects/{pid}/materials/review')
 def project_material_review_state(pid):
@@ -234,11 +242,20 @@ def review_all_materials(pid,body:dict):
 def page_detail(page_id):
     p=db.one('SELECT p.*,f.project_id,f.name,f.extension FROM pages p JOIN files f ON f.id=p.file_id WHERE p.id=?',(page_id,))
     if not p: raise HTTPException(404,'页面不存在')
-    p['images']=db.loads(p['images'],[]);p['sources']=db.rows('SELECT * FROM sources WHERE page_id=?',(page_id,));p['extraction']=next((x for x in material_quality.summary(file_record(p['file_id']),True)['page_states'] if x['id']==page_id),{});return p
+    p['images']=db.loads(p['images'],[]);p['sources']=db.rows('SELECT * FROM sources WHERE page_id=?',(page_id,));p['extraction']=next((x for x in material_quality.summary(file_record(p['file_id']),True)['page_states'] if x['id']==page_id),{});
+    from .content_view import page_views
+    original=file_record(p['file_id'])
+    if original['active']:p.update(page_views(original,db.rows('SELECT * FROM pages WHERE file_id=? ORDER BY page_number',(p['file_id'],))).get(p['page_number'],{}))
+    return p
 @app.patch('/api/v1/pages/{page_id}')
 def review_page(page_id,body:PagePatch):
     from .resource_mutations import review_page as update
-    update(page_id,body.model_dump(exclude_unset=True))
+    values=body.model_dump(exclude_unset=True)
+    expected=values.pop('expected_text_hash',None)
+    update(page_id,values)
+    if values.get('review_state')=='reviewed' and expected:
+        from .content_view import record_current_review
+        page=db.one('SELECT file_id FROM pages WHERE id=?',(page_id,));record_current_review(page['file_id'],{page_id:expected})
     return page_detail(page_id)
 @app.post('/api/v1/pages/{page_id}/ocr')
 def ocr_page(page_id):
@@ -247,8 +264,8 @@ def ocr_page(page_id):
 def page_preview(page_id):
     p=page_detail(page_id)
     if p['extension']!='.pdf': raise HTTPException(422,'PPT页面请查看原文件及提取的图片')
-    import pypdfium2 as pdfium
-    f=file_record(p['file_id']);pdf=pdfium.PdfDocument(str(security.safe_object(f['sha256'])));page=pdf[p['page_number']-1];bitmap=page.render(scale=1.25);image=bitmap.to_pil();path=DATA/'previews'/f'{page_id}.png';image.save(path);bitmap.close();page.close();pdf.close();return FileResponse(path)
+    from services.pdfium_runtime import render_page
+    f=file_record(p['file_id']);image,_=render_page(str(security.safe_object(f['sha256'])),p['page_number']-1,1.25);path=DATA/'previews'/f'{page_id}.png';image.save(path);image.close();return FileResponse(path)
 @app.get('/api/v1/images/{sha}')
 def image(sha):
     # Require the asset to be reachable from an imported page or project artifact.
@@ -287,6 +304,8 @@ def extract_rules(pid): body_project(pid);return tasks.enqueue(pid,'extract_rule
 @app.post('/api/v1/projects/{pid}/rules')
 def add_rule(pid,body:dict):
     body_project(pid);statement=str(body.get('statement','')).strip()
+    from .rule_lifecycle import validate_scope
+    validate_scope(body.get('scope','global'),pid)
     if not statement: raise HTTPException(422,'规则内容不能为空')
     from .rule_engine import validate_execution,execution_key
     from .rule_workspace import validate_rule
@@ -301,14 +320,21 @@ def add_rule(pid,body:dict):
         db.execute('UPDATE rules SET source_id=? WHERE id=?',(body['source_id'],rid))
     if 'operations' in body:db.execute('UPDATE rules SET operations=? WHERE id=?',(db.dumps(body['operations']),rid))
     if 'conditions' in body:db.execute('INSERT INTO rule_conditions VALUES(?,?)',(rid,db.dumps(body['conditions'])))
-    return db.one('SELECT * FROM rules WHERE id=?',(rid,))
+    from .rule_lifecycle import expose
+    return expose(db.one('SELECT * FROM rules WHERE id=?',(rid,)))
 @app.patch('/api/v1/rules/{rid}')
+@db.atomic
 def patch_rule(rid,body:dict):
     r=db.one('SELECT * FROM rules WHERE id=?',(rid,))
     if not r:raise HTTPException(404,'规则不存在')
+    from .rule_lifecycle import check_edit,validate_scope
+    check_edit(r,body)
+    if 'scope' in body:validate_scope(body['scope'],r['project_id'])
     if body.get('state')=='machine_verified' and r['state']!='machine_verified':raise HTTPException(422,'请运行自动审核生成机器审核状态')
-    if r['state']=='machine_verified' and any(k in body and (db.dumps(body[k]) if k in ('value','operations') else body[k])!=r.get(k) for k in ('statement','scope','modality','checker','rule_key','value','operations','source_id','category')):
-        if body.get('state')!='confirmed':body['state']='candidate'
+    prior_condition=db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(rid,))
+    prior_conditions=db.loads(prior_condition['expression'],{}) if prior_condition else {}
+    changed_fields=any(k in body and (db.dumps(body[k]) if k in ('value','operations') else body[k])!=r.get(k) for k in ('statement','scope','modality','checker','rule_key','value','operations','source_id','category')) or ('conditions' in body and body['conditions']!=prior_conditions)
+    if r['state']=='machine_verified' and changed_fields and body.get('state')!='confirmed':body['state']='candidate'
     from .rule_engine import validate_execution,execution_key
     from .rule_workspace import validate_rule
     validate_rule(body)
@@ -323,7 +349,10 @@ def patch_rule(rid,body:dict):
         if 'conditions' in body:c.execute('INSERT INTO rule_conditions VALUES(?,?) ON CONFLICT(rule_id) DO UPDATE SET expression=excluded.expression',(rid,db.dumps(body['conditions'])))
     from .knowledge_lineage import changed
     changed(r['project_id'],'rule',rid,'论文规则已修改，复用内容需复查')
-    db.audit(r['project_id'],'edit_rule',{'id':rid,'previous':r,'changes':body});return db.one('SELECT * FROM rules WHERE id=?',(rid,))
+    db.audit(r['project_id'],'edit_rule',{'id':rid,'previous':r,'changes':body})
+    from .rule_lifecycle import record_human,expose
+    after=db.one('SELECT * FROM rules WHERE id=?',(rid,));record_human({**r,'conditions':prior_conditions},after)
+    return expose(after)
 @app.post('/api/v1/projects/{pid}/rules/batch-review')
 def batch_review_rules(pid,body:dict):
     body_project(pid);ids=body.get('rule_ids');state=body.get('state')
@@ -373,10 +402,17 @@ def restore_duplicate_rules(pid,merge_id:int):
 def publish_rules(pid): body_project(pid);return rules.publish(pid)
 @app.get('/api/v1/projects/{pid}/sections')
 def sections(pid):
-    body_project(pid);return db.rows("SELECT s.*,r.text AS current_text,r.document AS current_document FROM sections s LEFT JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=? AND s.state!='archived' ORDER BY s.position",(pid,))
+    body_project(pid)
+    rows=db.rows("SELECT s.*,r.text AS current_text,r.document AS current_document FROM sections s LEFT JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=? AND s.state!='archived' ORDER BY s.position",(pid,))
+    from .paper_plans import head as plan_head
+    active=plan_head(pid)
+    return [{**row,'plan_revision':active['revision_id']} for row in rows] if active else rows
 @app.post('/api/v1/projects/{pid}/sections')
 @db.atomic
 def add_section(pid,body:dict):
+    from .paper_plans import head as plan_head
+    expected=body.pop('plan_revision',None)
+    if expected is not None and (plan_head(pid) or {}).get('revision_id')!=expected:raise HTTPException(409,{'code':'PLAN_VERSION_CONFLICT','message':'编辑期间方案已变化，请比较后重试'})
     from .input_validation import section_fields
     body=section_fields(body)
     body_project(pid)
@@ -386,6 +422,9 @@ def add_section(pid,body:dict):
     validate_outline(active_sections(pid)+[new])
     title=body.get('title','新章节');words=body.get('target_words',1500)
     if not title or len(title)>300 or not 0<=words<=300000:raise HTTPException(422,'章节标题或目标篇幅无效')
+    from .paper_plan_edits import propose_section
+    proposed=propose_section(pid,sid,{**body,'title':title,'target_words':words,'position':body.get('position',position)},new=True)
+    if proposed is not None:return proposed
     with db.transaction() as c:
         c.execute('INSERT INTO sections(id,project_id,parent_id,title,kind,position,target_words,goal,dependencies) VALUES(?,?,?,?,?,?,?,?,?)',(sid,pid,new['parent_id'],title,body.get('kind','body'),body.get('position',position),words,body.get('goal',''),db.dumps(new['dependencies'])))
         c.execute('UPDATE projects SET outline_revision=outline_revision+1 WHERE id=?',(pid,))
@@ -406,9 +445,16 @@ def outline_template(pid):
 @app.patch('/api/v1/sections/{sid}')
 @db.atomic
 def patch_section(sid,body:dict):
+    from .paper_plans import head as plan_head
+    expected=body.pop('plan_revision',None)
+    if expected is not None and (plan_head(security.require_section(sid)['project_id']) or {}).get('revision_id')!=expected:raise HTTPException(409,{'code':'PLAN_VERSION_CONFLICT','message':'编辑期间方案已变化，请比较后重试'})
     from .input_validation import section_fields
     body=section_fields(body)
     s=security.require_section(sid)
+    if body.get('state') not in (None,'empty','draft','user_reviewed'):raise HTTPException(422,'归档请使用专用接口')
+    from .paper_plan_edits import propose_section
+    proposed=propose_section(s['project_id'],sid,body)
+    if proposed is not None:return proposed
     from .completion import active_sections,validate_outline
     validate_outline([{**n,**body} if n['id']==sid else n for n in active_sections(s['project_id'])])
     if body.get('state') not in (None,'empty','draft','user_reviewed'):raise HTTPException(422,'归档请使用专用接口')
@@ -451,7 +497,8 @@ def create_writing(sid,body:dict,request:Request):
         from .writing_continuity import status
         preview=status(s['project_id'],sid)
         if not preview['can_load']:raise HTTPException(422,{'code':preview['code'],'message':preview['message']})
-    return tasks.enqueue(s['project_id'],'write',body,request.headers.get('idempotency-key'))
+    from .memory_store import enqueue_author_task
+    return enqueue_author_task(s['project_id'],'write',body,request.headers.get('idempotency-key'))
 @app.get('/api/v1/sections/{sid}/writing-context')
 def writing_context(sid):
     from .writing_continuity import status
@@ -640,6 +687,8 @@ def cancel(tid):
 @app.post('/api/v1/tasks/{tid}/retry')
 def retry(tid,body:dict):
     t=task(tid)
+    from .paper_plan_recovery import KINDS as plan_kinds,resume as resume_plan
+    if t['kind'] in plan_kinds:return resume_plan(t['project_id'],tid,body)
     research=db.one("SELECT id FROM deepagent_runs WHERE task_id=? AND status NOT IN ('completed','limited') ORDER BY rowid DESC LIMIT 1",(tid,))
     if research:
         from .deepagent_runtime.api import resume as resume_research
@@ -660,7 +709,7 @@ def retry(tid,body:dict):
         if body.get('retry_invalid'):payload['retry_invalid']=bool(body.get('acknowledge_possible_duplicate_charge'))
     if 'provider_profile' in body:
         if body['provider_profile'] not in ('primary','gpt'):raise HTTPException(422,'重试接口选择无效')
-        if t['kind'] not in ('project_brief','write','rules_ai','outline_ai','semantic_review','support_check','ocr','material_summary','provider_probe','provider_image_probe'):raise HTTPException(422,'此任务不使用模型接口')
+        if t['kind'] not in ('project_brief','write','rules_ai','outline_ai','semantic_review','support_check','ocr','material_summary','material_summary_batch','provider_probe','provider_image_probe'):raise HTTPException(422,'此任务不使用模型接口')
         if body['provider_profile']=='gpt':model_routing.snapshot()
         payload['provider_profile']=body['provider_profile']
     return tasks.enqueue(t['project_id'],t['kind'],payload)
@@ -791,5 +840,8 @@ if frontend.exists():
         return FileResponse(frontend/'index.html')
 
 install_api_v2(app)
+# Compress the final v2 envelope, after its JSON adaptation, including assets.
+from starlette.middleware.gzip import GZipMiddleware
+app.add_middleware(GZipMiddleware,minimum_size=2048,compresslevel=4)
 from .http_io import install as install_http_io
 install_http_io(app)

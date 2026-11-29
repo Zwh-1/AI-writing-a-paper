@@ -102,6 +102,7 @@ def translate(task, project, section, payload, package):
         },
         'terminology': db.rows('SELECT zh,en FROM terms WHERE project_id=?', (pid,)),
         'rules': rule_text,
+        'rule_applications':__import__('app.writing_rule_use',fromlist=['for_context']).for_context(content_rules,include_statement=True),
         'translation_preferences': payload.get('instruction', ''),
     }
     system = (
@@ -110,7 +111,7 @@ def translate(task, project, section, payload, package):
         '研究目的、方法、结果、数值、限定条件、结论和关键词必须与中文原文对应；不得补写、删减、扩写或重新推断研究内容。'
         '保留原文段落顺序；若含关键词，翻译为Keywords。已有术语译法优先采用。'
         '翻译偏好仅能调整术语和英文表达，不能改变原文事实；目标篇幅不用于强行压缩或扩充译文。'
-        '遵守给定适用规则。只返回JSON：'
+        'rule_applications保留适用对象、强弱和条件，只在对应部位使用。保持中文已有事实，缺少的内容仅报告，不为满足规则添加研究结果。只返回JSON：'
         '{"paragraphs":[{"text":"英文译文","source_ids":[],"reference_ids":[],"fact_ids":[]}],'
         '"missing_materials":[],"notes":"翻译说明"}。不添加摘要标题或新的来源、文献、事实。'
     )
@@ -134,7 +135,7 @@ def translate(task, project, section, payload, package):
             'core_version_id': head['core_version_id'],
             'target_snapshot_id': head['target_snapshot_id'],
             'contract_version_id': head['contracts'].get(section['id']),
-            'rule_package_id': project['rule_package_id'],
+            'rule_package_id': package['id'],
             'project_brief_hash': digest(db.loads(project['brief'], {})),
             'related_revisions': {source['id']: revision['id']},
             'evidence_versions': {},

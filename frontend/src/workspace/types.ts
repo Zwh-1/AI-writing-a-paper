@@ -7,7 +7,7 @@ export type WorkspaceAction = (
 ) => Promise<any>;
 export type SourceRenderer = (file: Row, onClose: () => void) => ReactNode;
 export const materialRoles: Record<string, string> = {
-  rules: "论文规则",
+  rules: "写作规范",
   example: "写作示例",
   research: "研究文献",
   data: "研究数据",

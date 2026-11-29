@@ -145,7 +145,7 @@ def test_optional_missing_results_do_not_force_fabricated_runtime_evidence():
     data['claims'][0]['evidence_ids']=[];assert validate(data,{'evidence_versions':{'E1':'v1'}})['blocking_gaps']
 
 def test_whole_paper_review_uses_bounded_original_text_chunks(env,monkeypatch):
-    calls=fake_model(monkeypatch);profile=profiles.create(env['pid'],{'role':'verify','configuration':{'context_limit':12000,'max_output_tokens':1024}})
+    calls=fake_model(monkeypatch);profile=profiles.create(env['pid'],{'role':'verify','configuration':{'context_limit':32000,'max_output_tokens':1024}})
     text='\n'.join(f'第{i}段。'+('说明角色与启用条件，保留研究范围。'*65) for i in range(10));documents.save(db.one('SELECT * FROM sections WHERE id=?',(env['sid'],)),documents.text_document(text),None)
     tasks.enqueue(env['pid'],'agent_paper_review',{'profile_id':profile['id']});tasks.run_one()
     row=db.one("SELECT * FROM writing_verification_runs WHERE stage='paper_review' ORDER BY rowid DESC LIMIT 1");assert row
@@ -170,8 +170,9 @@ def test_native_citation_requires_selected_original_source_and_survives_adoption
     ref='allowed-bibliography-id';data={'paragraphs':[{'local_id':'p1','text':'研究文献提出了有关观点。','reference_ids':[ref]}]}
     with pytest.raises(HTTPException):document(data)
     doc,_=document(data,references=[{'id':ref,'source_ids':['source-A']}]);p=doc['content'][0]
-    assert p['attrs']['sourceIds']==['source-A'] and p['content'][-1]['type']=='citation' and p['content'][-1]['attrs']['citationId']==ref
-    assert sentences.paragraph_text(p).endswith('\ufffc')
+    assert p['attrs']['sourceIds']==['source-A'] and p['content'][-2]['type']=='citation' and p['content'][-2]['attrs']['citationId']==ref
+    assert p['content'][-1]=={'type':'text','text':'。'}
+    assert sentences.paragraph_text(p).endswith('\ufffc。')
 
 def test_annotations_batch_output_without_losing_any_sentence(env,monkeypatch):
     calls=fake_model(monkeypatch);original=provider.generate

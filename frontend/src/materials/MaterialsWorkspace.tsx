@@ -50,7 +50,7 @@ type Props = {
 };
 const tabs = [
   { key: "library", label: "资料库", icon: BookOpen },
-  { key: "flow", label: "用途与流向", icon: GitBranch },
+  { key: "flow", label: "用途关联", icon: GitBranch },
   { key: "automation", label: "AI 处理", icon: Sparkles },
   { key: "originals", label: "原文核对", icon: ScanText },
   { key: "advanced", label: "高级工具", icon: Settings2 },
@@ -93,7 +93,7 @@ function Workspace({
     <div className="materials-workspace">
       <WorkspaceHeader
         section="MATERIALS / 资料"
-        title="资料中心"
+        title="资料库"
         description="统一管理原件、用途与解析，再进入规则整理或文献研究。"
         actions={
           <>
@@ -113,7 +113,8 @@ function Workspace({
             </button>
             <button className="btn primary" onClick={() => c.setUpload(true)}>
               <Plus size={16} />
-              添加资料
+
+              导入资料
             </button>
           </>
         }
@@ -140,13 +141,13 @@ function Workspace({
           <button onClick={() => c.setView("library")}>
             <span>已有 AI 总结</span>
             <strong>
-              {c.data ? s.completed : "—"}
+              {c.data && s.completed !== null ? s.completed : "—"}
               <small>份</small>
             </strong>
             <p>概括、分点与主题</p>
           </button>
           <button onClick={() => c.setView("originals")}>
-            <span>原文范围</span>
+            <span>已解析原文</span>
             <strong>
               {c.data ? s.pages.toLocaleString() : "—"}
               <small>页 / 片段</small>
@@ -273,7 +274,8 @@ function Workspace({
           原件保留在本机，资料用途与使用范围可随时调整。
         </span>
         <button className="text-button" onClick={onRules}>
-          前往论文规则
+
+          前往写作规范
           <ArrowUpRight size={13} />
         </button>
       </footer>

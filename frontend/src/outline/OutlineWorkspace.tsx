@@ -1,3 +1,4 @@
+import SectionTabs from "../ui/SectionTabs";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ArrowUpRight,
@@ -9,14 +10,16 @@ import {
   Sparkles,
 } from "lucide-react";
 import { OutlineManager } from "../Completion";
-import ProductLink from '../products/ProductLink';
+import ProductLink from "../products/ProductLink";
 import { send } from "../client";
 import WorkspaceDialog from "../workspace/WorkspaceDialog";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
 import "./outlineWorkspace.css";
 import { PaperWritingButton } from "../paper/PaperWriting";
+import PaperPlanWorkspace from "./PaperPlanWorkspace";
 
 type Section = {
+  plan_revision?: string;
   id: string;
   title: string;
   kind: string;
@@ -228,13 +231,21 @@ function SectionPlanDialog({
   );
 }
 
-export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }: Props) {
+export default function OutlineWorkspace({
+  pid,
+  tick,
+  act,
+  onWrite,
+  navigation,
+}: Props) {
   const {
     data: sections,
     error,
     loading,
     load,
   } = useWorkspaceResource<Section[]>("/projects/" + pid + "/sections", tick);
+  const [view, setView] = useState("chapters");
+  const [planReady, setPlanReady] = useState(false);
   const [editing, setEditing] = useState<Partial<Section> | null>(null);
   const [pending, setPending] = useState("");
   const [batchNotice, setBatchNotice] = useState("");
@@ -265,7 +276,12 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
           <p>明确写作目标、篇幅与前置材料，再从准备充分的章节开始。</p>
         </div>
         <div className="actions" aria-label="提纲操作">
-          <PaperWritingButton pid={pid} act={act} onChanged={() => void load()} />
+          <ProductLink pid={pid} />
+          <PaperWritingButton
+            pid={pid}
+            act={act}
+            onChanged={() => void load()}
+          />
           <button
             className="btn"
             disabled={!!pending}
@@ -290,8 +306,16 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
             onClick={() =>
               void run(
                 "ai",
-                () => send("/projects/" + pid + "/outline/ai"),
-                "提纲候选任务已创建，结果在任务中心",
+                async () => {
+                  setView("plan");
+                  requestAnimationFrame(() =>
+                    document
+                      .getElementById("paper-plan-workspace")
+                      ?.scrollIntoView({ block: "start" }),
+                  );
+                  return { opened: true };
+                },
+                "已打开全文写作方案，可规划章节、段落、图表与材料",
               )
             }
           >
@@ -300,11 +324,11 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
             ) : (
               <Sparkles size={18} />
             )}
-            AI 规划候选
+            全文写作方案
           </button>
           <button
             className="btn"
-            disabled={!!pending || !sections?.length}
+            disabled={!!pending || !sections?.length || !planReady}
             onClick={async () => {
               if (
                 confirm(
@@ -329,12 +353,14 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
             ) : (
               <Sparkles size={18} />
             )}
-            连续生成候选
+            批量生成章节候选
           </button>
           <button
             className="btn primary"
             disabled={!!pending || !sections}
-            onClick={() => setEditing({})}
+            onClick={() =>
+              setEditing({ plan_revision: sections?.[0]?.plan_revision })
+            }
           >
             <Plus size={18} />
             新增章节
@@ -343,166 +369,211 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
       </header>
 
       {navigation}
-      <div className="studio-toolbar"><ProductLink pid={pid}/></div>
 
-      <OutlineManager pid={pid} tick={tick} act={act} />
-
-      <div className="summary-strip" aria-label="章节统计">
-        <span>
-          共 <strong>{sections?.length ?? "—"}</strong> 个章节
-        </span>
-        <span>
-          分配篇幅 <strong>{total?.toLocaleString("zh-CN") ?? "—"}</strong>
-        </span>
-        <span>
-          待复查{" "}
-          <strong>
-            {sections?.filter((section) => section.stale).length ?? "—"}
-          </strong>
-        </span>
-      </div>
-
-      {batchNotice && (
-        <p className="panel outline-batch-notice" role="status">
-          {batchNotice}
-        </p>
-      )}
-
-      {error ? (
-        <div className="panel outline-feedback" role="alert">
-          <BookOpen size={28} />
-          <h2>暂时无法加载章节</h2>
-          <p>{error}</p>
-          <button
-            className="btn"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            <RefreshCw size={16} className={loading ? "spin" : ""} />
-            重新加载
-          </button>
+      <SectionTabs
+        id="outline"
+        label="提纲计划工作区"
+        value={view}
+        onChange={setView}
+        tabs={[
+          { id: "chapters", label: "章节提纲" },
+          { id: "plan", label: "全文方案" },
+          { id: "dependencies", label: "层级与依赖" },
+        ]}
+      />
+      <section
+        role="tabpanel"
+        id="outline-panel-plan"
+        aria-labelledby="outline-tab-plan"
+        hidden={view !== "plan"}
+      >
+        <PaperPlanWorkspace
+          pid={pid}
+          tick={tick}
+          act={act}
+          onReadyChange={setPlanReady}
+          onWrite={onWrite}
+        />
+      </section>
+      <section
+        role="tabpanel"
+        id="outline-panel-dependencies"
+        aria-labelledby="outline-tab-dependencies"
+        hidden={view !== "dependencies"}
+      >
+        <OutlineManager pid={pid} tick={tick} act={act} />
+      </section>
+      <section
+        role="tabpanel"
+        id="outline-panel-chapters"
+        aria-labelledby="outline-tab-chapters"
+        hidden={view !== "chapters"}
+      >
+        <div className="summary-strip" aria-label="章节统计">
+          <span>
+            共 <strong>{sections?.length ?? "—"}</strong> 个章节
+          </span>
+          <span>
+            分配篇幅 <strong>{total?.toLocaleString("zh-CN") ?? "—"}</strong>
+          </span>
+          <span>
+            待复查{" "}
+            <strong>
+              {sections?.filter((section) => section.stale).length ?? "—"}
+            </strong>
+          </span>
         </div>
-      ) : !sections ? (
-        <div className="panel outline-feedback" role="status">
-          <LoaderCircle size={24} className="spin" />
-          <p>正在加载章节计划…</p>
-        </div>
-      ) : sections.length ? (
-        <ol className="panel no-padding outline-chapters" aria-label="论文章节">
-          {sections.map((section, index) => (
-            <li
-              className="outline-row"
-              key={section.id}
-              data-section-id={section.id}
+
+        {batchNotice && (
+          <p className="panel outline-batch-notice" role="status">
+            {batchNotice}
+          </p>
+        )}
+
+        {error ? (
+          <div className="panel outline-feedback" role="alert">
+            <BookOpen size={28} />
+            <h2>暂时无法加载章节</h2>
+            <p>{error}</p>
+            <button
+              className="btn"
+              onClick={() => void load()}
+              disabled={loading}
             >
-              <span className="outline-index" aria-hidden="true">
-                {String(index + 1).padStart(2, "0")}
-              </span>
-              <div className="grow outline-chapter-copy">
-                <h3>
-                  {section.title}
-                  {(section.kind === "abstract" ||
-                    section.kind === "abstract_en") && (
-                    <span className="outline-abstract-language">
-                      {section.kind === "abstract" ? "中文摘要" : "英文摘要"}
-                    </span>
-                  )}
-                </h3>
-                <p>{sectionGoal(section)}</p>
-                <small>
-                  {section.kind === "abstract_en"
-                    ? chineseAbstractFor(
-                        section,
-                        sections,
-                      )?.current_text?.trim()
-                      ? `来源：${chineseAbstractFor(section, sections)?.title} · ${section.current_revision_id ? "已有译文" : "尚未翻译"}`
-                      : "请先完成并保存中文摘要"
-                    : `目标 ${section.target_words} 字 · ${section.current_revision_id ? "已有正文" : "尚未写作"}`}
-                  {section.stale ? " · 需要复查" : ""}
-                </small>
-              </div>
-              <div className="outline-row-actions">
-                <span className={`badge ${section.stale ? "amber" : ""}`}>
-                  {section.stale
-                    ? "待复查"
-                    : section.state === "empty"
-                      ? section.kind === "abstract_en"
-                        ? "待翻译"
-                        : "待写作"
-                      : "已有草稿"}
+              <RefreshCw size={16} className={loading ? "spin" : ""} />
+              重新加载
+            </button>
+          </div>
+        ) : !sections ? (
+          <div className="panel outline-feedback" role="status">
+            <LoaderCircle size={24} className="spin" />
+            <p>正在加载章节计划…</p>
+          </div>
+        ) : sections.length ? (
+          <ol
+            className="panel no-padding outline-chapters"
+            aria-label="论文章节"
+          >
+            {sections.map((section, index) => (
+              <li
+                className="outline-row"
+                key={section.id}
+                data-section-id={section.id}
+              >
+                <span className="outline-index" aria-hidden="true">
+                  {String(index + 1).padStart(2, "0")}
                 </span>
-                {section.kind === "abstract_en" ? (
-                  <button
-                    className="btn"
-                    disabled={
-                      !!pending ||
-                      !chineseAbstractFor(
-                        section,
-                        sections,
-                      )?.current_text?.trim()
-                    }
-                    title={
-                      chineseAbstractFor(
-                        section,
-                        sections,
-                      )?.current_text?.trim()
-                        ? "将已保存的中文摘要翻译为英文候选"
-                        : "请先完成并保存中文摘要"
-                    }
-                    onClick={() =>
-                      void run(
-                        "translate:" + section.id,
-                        () =>
-                          send("/sections/" + section.id + "/writing-tasks", {
-                            operation: "translate",
-                            base_revision_id: section.current_revision_id,
-                            translation_source_section_id: chineseAbstractFor(
-                              section,
-                              sections,
-                            )?.id,
-                            translation_source_revision_id: chineseAbstractFor(
-                              section,
-                              sections,
-                            )?.current_revision_id,
-                          }),
-                        "英文摘要翻译候选已创建，请在任务中心审阅后采用",
-                      )
-                    }
-                  >
-                    {pending === "translate:" + section.id && (
-                      <LoaderCircle className="spin" size={16} />
+                <div className="grow outline-chapter-copy">
+                  <h3>
+                    {section.title}
+                    {(section.kind === "abstract" ||
+                      section.kind === "abstract_en") && (
+                      <span className="outline-abstract-language">
+                        {section.kind === "abstract" ? "中文摘要" : "英文摘要"}
+                      </span>
                     )}
-                    {section.current_revision_id ? "重新翻译" : "翻译中文摘要"}
+                  </h3>
+                  <p>{sectionGoal(section)}</p>
+                  <small>
+                    {section.kind === "abstract_en"
+                      ? chineseAbstractFor(
+                          section,
+                          sections,
+                        )?.current_text?.trim()
+                        ? `来源：${chineseAbstractFor(section, sections)?.title} · ${section.current_revision_id ? "已有译文" : "尚未翻译"}`
+                        : "请先完成并保存中文摘要"
+                      : `目标 ${section.target_words} 字 · ${section.current_revision_id ? "已有正文" : "尚未写作"}`}
+                    {section.stale ? " · 需要复查" : ""}
+                  </small>
+                </div>
+                <div className="outline-row-actions">
+                  <span className={`badge ${section.stale ? "amber" : ""}`}>
+                    {section.stale
+                      ? "待复查"
+                      : section.state === "empty"
+                        ? section.kind === "abstract_en"
+                          ? "待翻译"
+                          : "待写作"
+                        : "已有草稿"}
+                  </span>
+                  {section.kind === "abstract_en" ? (
+                    <button
+                      className="btn"
+                      disabled={
+                        !!pending ||
+                        !chineseAbstractFor(
+                          section,
+                          sections,
+                        )?.current_text?.trim()
+                      }
+                      title={
+                        chineseAbstractFor(
+                          section,
+                          sections,
+                        )?.current_text?.trim()
+                          ? "将已保存的中文摘要翻译为英文候选"
+                          : "请先完成并保存中文摘要"
+                      }
+                      onClick={() =>
+                        void run(
+                          "translate:" + section.id,
+                          () =>
+                            send("/sections/" + section.id + "/writing-tasks", {
+                              operation: "translate",
+                              base_revision_id: section.current_revision_id,
+                              translation_source_section_id: chineseAbstractFor(
+                                section,
+                                sections,
+                              )?.id,
+                              translation_source_revision_id:
+                                chineseAbstractFor(section, sections)
+                                  ?.current_revision_id,
+                            }),
+                          "英文摘要翻译候选已创建，请在任务中心审阅后采用",
+                        )
+                      }
+                    >
+                      {pending === "translate:" + section.id && (
+                        <LoaderCircle className="spin" size={16} />
+                      )}
+                      {section.current_revision_id
+                        ? "重新翻译"
+                        : "翻译中文摘要"}
+                    </button>
+                  ) : (
+                    <button className="btn" onClick={() => setEditing(section)}>
+                      编辑计划
+                    </button>
+                  )}
+                  <button
+                    className="icon-button"
+                    aria-label={"打开写作：" + section.title}
+                    title={"打开写作：" + section.title}
+                    onClick={() => onWrite(section.id)}
+                  >
+                    <ArrowUpRight size={20} />
                   </button>
-                ) : (
-                  <button className="btn" onClick={() => setEditing(section)}>
-                    编辑计划
-                  </button>
-                )}
-                <button
-                  className="icon-button"
-                  aria-label={"打开写作：" + section.title}
-                  title={"打开写作：" + section.title}
-                  onClick={() => onWrite(section.id)}
-                >
-                  <ArrowUpRight size={20} />
-                </button>
-              </div>
-            </li>
-          ))}
-        </ol>
-      ) : (
-        <div className="panel outline-feedback">
-          <BookOpen size={32} />
-          <h2>建立论文的章节结构</h2>
-          <p>使用类型提纲开始，或逐章添加。自动建议仍需按学校要求确认。</p>
-          <button className="btn primary" onClick={() => setEditing({})}>
-            <Plus size={17} />
-            新增章节
-          </button>
-        </div>
-      )}
-
+                </div>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <div className="panel outline-feedback">
+            <BookOpen size={32} />
+            <h2>建立论文的章节结构</h2>
+            <p>使用类型提纲开始，或逐章添加。自动建议仍需按学校要求确认。</p>
+            <button
+              className="btn primary"
+              onClick={() =>
+                setEditing({ plan_revision: sections?.[0]?.plan_revision })
+              }
+            >
+              <Plus size={17} />
+              新增章节
+            </button>
+          </div>
+        )}
+      </section>
       {editing && (
         <SectionPlanDialog
           section={editing}
@@ -517,12 +588,23 @@ export default function OutlineWorkspace({ pid, tick, act, onWrite, navigation }
                   editing.id
                     ? "/sections/" + editing.id
                     : "/projects/" + pid + "/sections",
-                  values,
+                  {
+                    ...values,
+                    ...(editing.plan_revision
+                      ? { plan_revision: editing.plan_revision }
+                      : {}),
+                  },
                   editing.id ? "PATCH" : "POST",
                 ),
               "章节计划已保存",
             );
-            if (result) setEditing(null);
+            if (result) {
+              if (result.planning_change_pending)
+                setBatchNotice(
+                  "章节调整已保存为全文方案候选，请在上方核对并采用；当前正文和采用版本保留。",
+                );
+              setEditing(null);
+            }
           }}
         />
       )}

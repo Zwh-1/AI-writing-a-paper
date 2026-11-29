@@ -1,12 +1,13 @@
 """Read-only source capture. Captures bytes, not a promise of a filesystem instant."""
-import fnmatch,os,re,subprocess
+import fnmatch,os,re,subprocess,hashlib
 from pathlib import Path,PurePosixPath
 from .. import db,security
 from .common import blob,unblob,digest,owned,fail,state,update_state
 from .models import RepositoryInput
 
 EXCLUDED={'.git','node_modules','.runtime','.experimental','.next','dist','build','coverage','__pycache__','.pytest_cache','.codex','.agents','.aws','.venv','venv','.cache','.hardhat-global-cache','cache','artifacts','typechain-types','chroma-data'}
-EXTENSIONS={'.ts','.tsx','.js','.jsx','.mjs','.cjs','.sol','.circom','.py','.md','.txt','.json','.yaml','.yml','.toml','.sql','.css','.html','.xml'}
+EXTENSIONS={'.ts','.tsx','.js','.jsx','.mjs','.cjs','.sol','.circom','.py','.md','.txt','.json','.yaml','.yml','.toml','.sql','.css','.html','.xml',
+    '.java','.go','.rs','.cs','.c','.h','.cpp','.hpp','.vue','.svelte','.php','.rb','.kt','.swift','.scala','.dart','.prisma','.proto','.graphql','.gradle'}
 SECRET=re.compile(r'(?:\bsk-[A-Za-z0-9_-]{20,}|(?:private[_-]?key|api[_-]?key|mnemonic|secret[_-]?key)\s*[=:]\s*[\"\'](?:0x)?[A-Za-z0-9 /+_=.-]{24,}[\"\'])',re.I)
 
 def reparse(path):
@@ -21,9 +22,12 @@ def bind(pid,body):
     if not p.is_absolute() or not p.is_dir() or reparse(p):fail('INVALID_ROOT','请选择真实存在且非链接的项目目录')
     root=p.resolve()
     if root==Path(root.anchor) or root==Path.home():fail('INVALID_ROOT','不能把磁盘根或整个用户目录作为项目')
-    identity=db.uid();scope=data.model_dump(exclude={'root','egress'})
+    identity=db.uid();scope=data.model_dump(exclude={'root','egress','source_kind','copied_from','copied_at'})
     db.execute('INSERT INTO repository_bindings VALUES(?,?,?,?,?,?,?)',(identity,pid,str(root),db.dumps(scope),1,data.egress,db.now()))
     security.require_project(pid)
+    from ..project_source_identity import set_identity
+    set_identity(pid,identity,{'source_kind':data.source_kind,'origin_root':str(root),
+        'copied_from':data.copied_from,'copied_at':data.copied_at},initial=True)
     return owned('repository',identity,pid)
 
 def set_egress(pid,rid,value):
@@ -40,10 +44,20 @@ def decode(raw):
     text=raw.decode(encoding)
     return text,encoding
 
+
+def snapshot_text(file):
+    raw=security.safe_object(file['blob_sha256']).read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=file['blob_sha256']:
+        fail('SOURCE_HASH_MISMATCH','冻结原文对象的内容与记录哈希不一致，已停止读取；请核对来源完整性。',409)
+    return raw.decode(file['encoding'])
+
 def capture(pid,rid,mode='working_tree',ref=None,progress=None):
     binding=owned('repository',rid,pid);root=Path(binding['root_path_local']);scope=db.loads(binding['scope_json'],{})
     if not binding['root_path_local'] or not root.is_absolute():fail('REBIND_REQUIRED','恢复的项目需重新绑定本机代码目录')
     if mode not in ('working_tree','git_commit'):fail('INVALID_CAPTURE_MODE','快照模式无效')
+    from ..project_source_identity import get as source_identity
+    if source_identity(pid,rid)['source_kind']=='git_commit' and mode!='git_commit':
+        fail('GIT_REFERENCE_REQUIRED','此来源声明为Git提交，请填写明确引用并按提交采集，不能改用工作目录')
     if not root.is_dir() or reparse(root):fail('INVALID_ROOT','来源目录已变化')
     snapshot=db.uid();start=db.now();raws={};entries=[];gaps=[];excluded=[];total=0;head=None
     read=0
@@ -124,7 +138,8 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
         current=state(pid)
         if not current['target_snapshot_id'] and not unstable:update_state(pid,current['revision'],target_snapshot_id=snapshot)
     from .code_index import index_snapshot
-    index_snapshot(pid,snapshot)
+    if progress:index_snapshot(pid,snapshot,progress=progress)
+    else:index_snapshot(pid,snapshot)
     if not unstable:
         from ..project_map import index_snapshot as index_project_map
         index_project_map(pid,snapshot)
@@ -134,21 +149,54 @@ def get_snapshot(pid,sid):
     r=owned('snapshot',sid,pid)
     map_state=db.one('SELECT status,map_version,fingerprint,file_count,indexed_content_count,created_at '
                      'FROM project_map_snapshots WHERE snapshot_id=?',(sid,))
-    return {**r,'manifest':unblob(r['manifest_blob']),'parse_states':db.rows('SELECT parse_state,COUNT(*) n FROM repository_snapshot_files WHERE snapshot_id=? GROUP BY parse_state',(sid,)),'project_map':map_state or {'status':'not_built'},'index_limitations':['静态关系及导入别名只提供调查线索，解析缺口或动态调用不能用来认定功能不存在']}
+    from ..project_source_identity import get as source_identity
+    retrieval=db.one('SELECT * FROM project_retrieval_indexes WHERE snapshot_id=?',(sid,))
+    return {**r,'manifest':unblob(r['manifest_blob']),'source_identity':source_identity(pid,r['binding_id'],r),
+        'retrieval_index':retrieval or {'status':'not_built'},
+        'parse_states':db.rows('SELECT parse_state,COUNT(*) n FROM repository_snapshot_files WHERE snapshot_id=? GROUP BY parse_state',(sid,)),'project_map':map_state or {'status':'not_built'},'index_limitations':['静态关系及导入别名只提供调查线索，解析缺口或动态调用不能用来认定功能不存在']}
 
-def read(pid,sid,path,line_start=1,line_end=None,remote=False):
+def read(pid,sid,path,line_start=1,line_end=None,remote=False,*,char_start=None,char_end=None):
     s=owned('snapshot',sid,pid);binding=owned('repository',s['binding_id'],pid)
     if remote and binding['egress_policy']!='selected_content':fail('SOURCE_ACCESS_REVOKED','该代码来源禁止外发',403)
     if s['state']!='ready':fail('SNAPSHOT_UNSTABLE','快照尚未稳定',409)
     safe_relative(path)
     f=db.one('SELECT * FROM repository_snapshot_files WHERE snapshot_id=? AND relative_path=?',(sid,path))
     if not f:fail('NOT_FOUND','此文件未纳入冻结范围',404)
-    text=security.safe_object(f['blob_sha256']).read_bytes().decode(f['encoding']);lines=text.splitlines(keepends=True)
+    text=snapshot_text(f);lines=text.splitlines(keepends=True)
+    if type(line_start)is not int or line_end is not None and type(line_end)is not int:fail('INVALID_RANGE','行范围必须为整数')
     end=min(len(lines),line_end if line_end is not None else len(lines))
-    if not isinstance(line_start,int) or line_start<1 or end<line_start-1 or end-line_start>2000:fail('INVALID_RANGE','行范围无效或过大')
-    return {'path':path,'text':''.join(lines[line_start-1:end]),'line_start':line_start,'line_end':end,'file_sha256':f['blob_sha256'],'snapshot_id':sid,'binding_revision':binding['scope_revision'],'parse_state':f['parse_state'],'total_lines':len(lines),'truncated':False,'requested_range_complete':True,'more_lines_available':end<len(lines),'next_line':end+1 if end<len(lines) else None,'file_complete_in_result':line_start==1 and end==len(lines),'text_warnings':['原始文件已含U+FFFD；未修复或替换，不应推断丢失部分'] if '\ufffd' in text else []}
+    if line_start<1 or end<line_start-1 or end-line_start>2000:fail('INVALID_RANGE','行范围无效或过大')
+    first=sum(len(line) for line in lines[:line_start-1]);last=first+sum(len(line) for line in lines[line_start-1:end])
+    if char_start is None and char_end is None:char_start,char_end=first,last
+    elif type(char_start)is not int or type(char_end)is not int or not first<=char_start<char_end<=last:
+        fail('INVALID_RANGE','字符范围必须位于请求的完整行内，按解码后的Unicode字符定位')
+    complete=char_start==first and char_end==last
+    from bisect import bisect_right
+    starts=[];offset=0
+    for line in lines:starts.append(offset);offset+=len(line)
+    next_line=bisect_right(starts,char_end) if char_end<len(text) else None
+    return {'path':path,'text':text[char_start:char_end],'line_start':line_start,'line_end':end,
+        'char_start':char_start,'char_end':char_end,'offset_unit':'decoded_unicode_codepoints','complete_lines':complete,
+        'file_sha256':f['blob_sha256'],'snapshot_id':sid,'binding_revision':binding['scope_revision'],'parse_state':f['parse_state'],'total_lines':len(lines),
+        'truncated':False,'requested_range_complete':True,'more_lines_available':char_end<len(text),'total_characters':len(text),
+        'next_line':next_line,'next_line_char_end':starts[next_line-1]+len(lines[next_line-1]) if next_line else None,
+        'next_char':char_end if char_end<len(text) else None,
+        'file_complete_in_result':char_start==0 and char_end==len(text),
+        'text_warnings':['原始文件已含U+FFFD；未修复或替换，不应推断丢失部分'] if '\ufffd' in text else []}
+
+
+def read_chunks(pid,sid,path,line_start=1,line_end=None,remote=False,*,max_bytes=6000):
+    raw=read(pid,sid,path,line_start,line_end,remote)
+    from ..source_ranges import chunks
+    result=[]
+    for span in chunks(raw['text'],max_bytes=max_bytes):
+        result.append(read(pid,sid,path,raw['line_start']+span['line_start']-1,
+            raw['line_start']+span['line_end']-1,remote,
+            char_start=raw['char_start']+span['char_start'],char_end=raw['char_start']+span['char_end']))
+    return result
 
 def search(pid,sid,query,limit=15,remote=False):
-    if not isinstance(query,str) or not query.strip() or len(query)>1000:fail('INVALID_QUERY','请输入检索问题')
+    from ..project_retrieval import validate_query
+    validate_query(query)
     from ..project_map import search as search_project_map
     return search_project_map(pid,sid,query,limit,remote)

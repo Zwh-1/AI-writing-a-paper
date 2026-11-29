@@ -1,8 +1,11 @@
 from copy import deepcopy
-from .. import db,security,documents,rules
+from .. import db,security,documents,rules,knowledge_units
+from ..knowledge_lineage import validation_scope
 from .common import owned,state,section,blob,digest,fail
 from . import evidence
 
+@db.read_session()
+@validation_scope(fresh=True)
 def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation='generate'):
     p=security.require_project(pid);s=section(sid,pid);head=state(pid);contract=owned('contract',contract_id,pid);c=db.loads(contract['content_json'],{})
     if contract['section_id']!=sid:fail('INVALID_CONTRACT','任务不属于当前章节')
@@ -12,7 +15,10 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
         owned('claim',cid,pid)
         for link in db.rows('SELECT evidence_id FROM claim_evidence_links WHERE claim_version_id=?',(cid,)):
             if remote and not evidence.allowed_remote(pid,link['evidence_id']):fail('SOURCE_ACCESS_REVOKED','核心或任务引用了禁止外发的论断依据',403)
-    if snapshot and snapshot['state']!='ready':fail('SNAPSHOT_UNSTABLE','当前来源快照不稳定')
+    from ..section_evidence_policy import resolve as evidence_policy
+    chapter_policy=evidence_policy(s,c,operation=operation)
+    code_optional_literature=chapter_policy['intent']=='literature' and not chapter_policy['code_required']
+    if snapshot and snapshot['state']!='ready' and not code_optional_literature:fail('SNAPSHOT_UNSTABLE','当前来源快照不稳定')
     package=db.one('SELECT * FROM rule_packages WHERE id=? AND project_id=?',(p['rule_package_id'],pid))
     if not package:fail('RULE_PACKAGE_REQUIRED','请先发布论文规则包')
     rr=rules.applicable(package,s,operation);rr=[r for r in rr if r['category']!='format']
@@ -61,9 +67,11 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
             observed=evidence.get(pid,row['id'],remote)
             if observed['version_current']:ee.append(observed);known.add(observed['id'])
     grounding=None
-    if snapshot and remote:
+    if snapshot and remote and not code_optional_literature:
         from ..project_grounding import collect as collect_project
-        grounding,observed=collect_project(pid,snapshot['id'],{**s,'goal':c.get('goal') or s.get('goal','')},s['title']+' '+s['goal'],ee)
+        from ..section_evidence_policy import resolve as evidence_policy
+        grounding,observed=collect_project(pid,snapshot['id'],{**s,'goal':c.get('goal') or s.get('goal',''),
+            'evidence_policy':evidence_policy(s,c)},s['title']+' '+s['goal'],ee)
         known={item['id'] for item in ee}
         added=[item for item in observed if item['id'] not in known]
         ee.extend(added)
@@ -84,15 +92,39 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
             source=db.one('SELECT file_id FROM sources WHERE id=?',(e['origin_id'],))
             if source:
                 file_ids.add(source['file_id']);reference_sources.setdefault(source['file_id'],[]).append(e['origin_id'])
-    references=[{**r,'metadata':db.loads(r['metadata'],{}),'source_ids':reference_sources[r['file_id']],'knowledge_unit_ids':list(dict.fromkeys(reference_units.get(r['file_id'],[]))),'document_reading_ids':reference_readings.get(r['file_id'],[])} for r in db.rows('SELECT * FROM bibliography WHERE project_id=?',(pid,)) if r['file_id'] in reference_sources]
+    # Every registered reference must be visible to the writer. Filtering this
+    # list by "file_id appears in THIS section's evidence" used to reduce a
+    # 31-item bibliography to ~5 usable IDs and produced a 5-entry reference
+    # list. Evidence level is marked per item instead, so the model may cite
+    # any registered book but may only make concrete claims about full-text
+    # ones. The allocation plan guarantees full coverage across chapters.
+    from ..literature_allocation import allocate,annotate
+    all_reference_rows=db.rows('SELECT * FROM bibliography WHERE project_id=? ORDER BY created_at,id',(pid,))
+    all_sections=db.rows('SELECT id,title,kind FROM sections WHERE project_id=?',(pid,))
+    reference_plan=allocate(all_sections,all_reference_rows)
+    section_plan_ids=list(reference_plan.get(sid,[]))
+    references=annotate(all_reference_rows,reference_sources,reference_units,reference_readings,section_plan_ids)
     for e in ee:
         if not e['version_current'] or e['validity'] not in ('current','historical'):fail('INPUT_VERSION_CHANGED','证据已过期',409)
     from ..writing_continuity import collect
     continuity,continuity_manifest,continuity_files=collect(pid,sid,c.get('depends_on_sections',[]),remote)
     related=continuity['related_sections'];versions=continuity_manifest['related_revisions'];file_ids.update(continuity_files)
     payload={'project':{'title':p['title'],'brief':db.loads(p['brief'],{})},'thesis_core':core_content,'section':{'id':sid,'title':s['title'],'kind':s['kind'],'goal':s['goal']},'contract':c,'rules':[{'id':r['id'],'statement':r['statement'],'modality':r['modality'],'scope':r['scope'],'conditions':r.get('conditions',{})} for r in rr],'evidence':[{'id':e['id'],'kind':e['kind'],'conditions':e['conditions'],'payload':e['payload']} for e in ee],'facts':facts,'existing_document':db.loads(current['document'],{}) if current else None,'related_sections':related,'terminology':db.rows('SELECT zh,en FROM terms WHERE project_id=?',(pid,))}
+    from ..writing_rule_use import for_context as rule_applications
+    payload['rule_applications']=rule_applications(rr,include_statement=True)
+    payload['rules']=payload['rule_applications']
     payload['project_inputs']={'rule_package_id':package['id'],'rule_ids':[r['id'] for r in rr],'evidence_ids':[e['id'] for e in ee],'reference_ids':[r['id'] for r in references],'material_evidence_ids':[e['id'] for e in ee if e['kind'] in ('material_observation','literature')]}
+    payload['reference_plan']={'section_id':sid,'reference_ids':section_plan_ids,'bibliography_total':len(all_reference_rows),'evidence_levels':{'full_text':sum(1 for r in references if r['evidence_level']=='full_text'),'bibliographic_only':sum(1 for r in references if r['evidence_level']=='bibliographic_only')}}
+    from ..section_evidence_policy import resolve,assess
+    payload['section_evidence_policy']=resolve(s,c,operation=operation)
+    payload['section_evidence_assessment']=assess(payload['section_evidence_policy'],ee,snapshot_id=snapshot['id'] if snapshot else None)
+    if payload['section_evidence_assessment']['status']=='needs_material':
+        fail('EVIDENCE_INSUFFICIENT','当前章节的必要主张缺少适用原文，已保留现有资料；请补充指定来源或限定主张。',
+            assessment=payload['section_evidence_assessment'])
     manifest={'project_id':pid,'section_id':sid,'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],'target_snapshot_id':head['target_snapshot_id'],'contract_version_id':contract_id,'rule_package_id':p['rule_package_id'],'evidence_versions':{e['id']:e['origin_version'] for e in ee},'fact_versions':{f['id']:f['revision'] for f in facts},'related_revisions':versions,'base_revision_id':s['current_revision_id'],'rule_ids':[r['id'] for r in rr],'file_ids':sorted(file_ids),'remote':remote,'profile_fingerprint':profile['route_fingerprint'],'prompt_version':'agent.v1','schema_version':'agent.v1','permissions_hash':digest([(e['id'],evidence.allowed_remote(pid,e['id'])) for e in ee])}
+    manifest['section_evidence_policy_hash']=digest(payload['section_evidence_policy'])
+    manifest['reference_plan_hash']=digest(section_plan_ids)
+    manifest['bibliography_total']=len(all_reference_rows)
     payload.update(continuity);manifest.update(continuity_manifest);manifest['terminology_hash']=digest(payload['terminology'])
     for row,rule in zip(payload['rules'],rr):row['applies_to']=rule.get('applies_to',[])
     if grounding:
@@ -109,7 +141,7 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
     manifest['resource_refs']=[value['source_ref'] for value in product_inputs]
     manifest['file_ids']=sorted(set(manifest['file_ids'])|set(source_files(pid,manifest['resource_refs'])))
     from ..source_payload import compact_reference_metadata
-    payload['evidence']=[evidence.for_model(e) for e in ee];payload['references']=[{**{k:r[k] for k in ('id','source_ids','knowledge_unit_ids','document_reading_ids','verification')},'metadata':compact_reference_metadata(r['metadata'])} for r in references]
+    payload['evidence']=[evidence.for_model(e) for e in ee];payload['references']=[{**{k:r[k] for k in ('id','file_id','source_ids','knowledge_unit_ids','document_reading_ids','verification')},'metadata':compact_reference_metadata(r['metadata'])} for r in references]
     if s['kind']=='results':
         from ..chapter_materials import empty,with_execution_records
         chapter=with_execution_records(payload.get('chapter_materials') or empty(snapshot['id'] if snapshot else None),s,payload['evidence'])
@@ -132,6 +164,10 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
             version=stored['revision']
         reference_versions[reference['id']]=version
     manifest['reference_versions']=reference_versions
+    from ..table_note_policy import resolve as note_policy
+    table_notes=note_policy(pid,s,package_id=package['id'],operation=operation)
+    payload['table_note_policy']={'auto_generate':table_notes['auto_generate']}
+    manifest['table_note_policy']=table_notes
     manifest['operation']=operation
     manifest['rule_modalities']={r['id']:r['modality'] for r in rr}
     manifest['source_evidence']={e['id']:{'source_id':e['origin_id'],'file_id':e['payload'].get('file_id'),'title':db.one('SELECT name FROM files WHERE id=?',(e['payload'].get('file_id'),))['name']} for e in ee if e['origin_type']=='source'}
@@ -157,7 +193,78 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
         payload['repository']={'snapshot_id':snapshot['id'],'head_commit':snapshot.get('head_commit'),'project_directory_name':Path(binding['root_path_local']).name,'entry_paths':entry_paths[:12]}
     else:
         payload['repository']={'snapshot_id':None,'available':False,'entry_paths':[],'scope_note':'当前为资料写作；可检索文献、规则、笔记和正文，未提供代码或执行证据。'}
+    from ..paper_plan_runtime import attach_agent_context
+    attach_agent_context(pid,sid,payload,manifest)
+    if manifest.get('paper_plan'):manifest['paper_plan']['project_id']=pid
     return payload,manifest
+
+@db.read_session()
+@validation_scope(fresh=True)
+def extend_evidence(pid,payload,manifest,identities):
+    """Add newly read originals without repeating project-wide preparation."""
+    from ..source_payload import compact_reference_metadata
+    additions=[evidence.get(pid,identity,remote=bool(manifest.get('remote'))) for identity in dict.fromkeys(identities)
+               if identity not in manifest['evidence_versions']]
+    if len(payload['evidence'])+len(additions)>80:fail('CONTEXT_BUDGET_EXCEEDED','本单元证据过多，请缩小范围')
+    references={row['id']:row for row in payload['references']}
+    files=set(manifest['file_ids'])
+    for item in additions:
+        if not item['version_current'] or item['validity'] not in ('current','historical'):
+            fail('INPUT_VERSION_CHANGED','补读证据已过期',409)
+        identity=item['id'];value=item['payload'];kind=item['origin_type'];fid=value.get('file_id')
+        manifest['evidence_versions'][identity]=item['origin_version']
+        manifest['evidence_payload_hashes'][identity]=item['payload_hash']
+        manifest['permission_stamps'][identity]=evidence.permission_stamp(pid,identity)
+        payload['evidence'].append(evidence.for_model(item))
+        if fid:
+            files.add(fid)
+            file=db.one('SELECT name FROM files WHERE id=? AND project_id=?',(fid,pid))
+            if not file:fail('INPUT_VERSION_CHANGED','补读原件已不存在',409)
+            source={'file_id':fid,'title':file['name']}
+            if kind=='source':source['source_id']=item['origin_id']
+            elif kind=='knowledge_unit':
+                source['knowledge_unit_id']=item['origin_id']
+                manifest['knowledge_unit_versions'][item['origin_id']]=value['unit_hash']
+                manifest['knowledge_read_scopes'][item['origin_id']]={'parse_id':value['parse_id'],'scope':value['scope'],
+                    'passage_ids':[row['id'] for row in value['passages']]}
+            elif kind=='document_reading':
+                source['reading_id']=item['origin_id']
+                manifest['document_reading_versions'][item['origin_id']]=item['origin_version']
+            if kind in ('source','knowledge_unit','document_reading'):
+                manifest['source_evidence'][identity]=source
+                for book in db.rows('SELECT * FROM bibliography WHERE project_id=? AND file_id=?',(pid,fid)):
+                    if book['id'] not in references:
+                        metadata=db.loads(book['metadata'],{})
+                        references[book['id']]={'id':book['id'],'file_id':fid,'verification':book['verification'],
+                            'metadata':compact_reference_metadata(metadata),'source_ids':[],
+                            'knowledge_unit_ids':[],'document_reading_ids':[]}
+                        manifest['reference_metadata_hashes'][book['id']]=digest(metadata)
+                        manifest['reference_versions'][book['id']]=book['revision']
+                    reference=references[book['id']]
+                    if kind=='source':reference['source_ids']=list(dict.fromkeys([*reference['source_ids'],item['origin_id']]))
+                    if kind=='knowledge_unit':reference['knowledge_unit_ids']=list(dict.fromkeys([*reference['knowledge_unit_ids'],item['origin_id']]))
+                    if kind=='document_reading':
+                        reference['document_reading_ids']=list(dict.fromkeys([*reference['document_reading_ids'],item['origin_id']]))
+                        reference['knowledge_unit_ids']=list(dict.fromkeys([*reference['knowledge_unit_ids'],*[row['unit_id'] for row in value['passages']]]))
+    payload['references']=list(references.values())
+    payload['evidence']=share_exact_code_text(payload['evidence'])
+    manifest['file_ids']=sorted(files)
+    manifest['pinned_evidence_ids']=sorted(set(manifest.get('pinned_evidence_ids',[]))|set(identities))
+    manifest['permissions_hash']=digest([(item['id'],evidence.allowed_remote(pid,item['id'])) for item in payload['evidence']])
+    payload['project_inputs'].update(evidence_ids=[item['id'] for item in payload['evidence']],
+        reference_ids=list(references),material_evidence_ids=[item['id'] for item in payload['evidence'] if item['kind'] in ('material_observation','literature')])
+    from ..section_evidence_policy import assess,assess_available
+    current=payload['section_evidence_assessment']
+    added=assess(payload['section_evidence_policy'],additions,snapshot_id=manifest.get('target_snapshot_id'))
+    available=deepcopy(current['available_source_types'])
+    for kind,ids in added['available_source_types'].items():available[kind]=list(dict.fromkeys([*available.get(kind,[]),*ids]))
+    payload['section_evidence_assessment']=assess_available(payload['section_evidence_policy'],available,blocked=current.get('blocker'))
+    if payload['section']['kind']=='results':
+        from ..chapter_materials import empty,with_execution_records
+        materials=with_execution_records(payload.get('chapter_materials') or empty(manifest.get('target_snapshot_id')),
+            payload['section'],payload['evidence'])
+        if materials['test_cases'] or materials['execution_records']:payload['chapter_materials']=materials
+
 
 def share_exact_code_text(items):
     """Share only byte-identical contained passages; keep every ID, condition and locator."""
@@ -197,6 +304,8 @@ def save_context(step_id,payload,manifest,system,cfg):
     # dependencies and already expanded premises retain their version guards.
     from ..writing_continuity import fit_optional
     fit_optional(payload,manifest,lambda:estimate_payload()+reserve<=limit)
+    from ..paper_plan_runtime import validate_manifest
+    validate_manifest(manifest.get('project_id') or payload.get('project',{}).get('id') or manifest.get('paper_plan',{}).get('project_id'),manifest,remote=True,context=payload)
     serialized=db.dumps(payload)
     estimate=estimate_payload()
     if estimate+reserve>limit:fail('CONTEXT_BUDGET_EXCEEDED','完整论文正文、必要规则和证据超过预算；未截断全文，请调整已验证的接口上下文配置或缩小项目资料范围',input_estimate=estimate,reserved_output=reserve,limit=limit)

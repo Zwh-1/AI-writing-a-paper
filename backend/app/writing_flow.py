@@ -1,3 +1,4 @@
+from . import documents
 """Shared, bounded evidence-driven writing for ordinary and whole-paper tasks.
 
 The module reuses the task ledger and immutable writing-step checkpoints. It
@@ -110,6 +111,8 @@ def merge_context(context, patch):
             else:
                 by_id[ident] = len(existing)
                 existing.append(deepcopy(row))
+    from .paper_plan_runtime import select_visuals
+    select_visuals(context)
     return context
 
 
@@ -311,7 +314,7 @@ def _cached_input_manifest(manifest):
           'document_reading_versions','evidence_versions','permission_stamps','fact_revisions',
           'source_read_scopes','asset_versions',
           'knowledge_selection','knowledge_refs','resource_refs','section_materials',
-          'paper_draft_hashes','project_grounding_hash')
+          'paper_draft_hashes','project_grounding_hash','paper_plan','paper_plan_lineage','plan_coverage_document_hash')
     live=manifest.get('live_input_versions')
     if live is not None:
         from .writing_live import scoped_versions
@@ -362,6 +365,32 @@ def _cached_call(task, system, context, manifest, *, stage, index=0):
     timeout=float(provider.config().get('timeout_seconds',600))+15
     with singleflight(task,manifest,stage,index,timeout=timeout):
         return _cached_call_locked(task,system,context,manifest,stage=stage,index=index)
+
+
+def _recover_exhausted_output(manifest,runs,cfg):
+    """Only enlarge a paid, known exhausted slot; keep batch inputs unchanged."""
+    configured=int(cfg.get('max_output_tokens',8192))
+    normal=int(manifest.get('request_options',{}).get('max_output_tokens',configured))
+    limit=normal;receipts=[]
+    for run in runs:
+        if run['status']!='completed_invalid' or run.get('cost') is None:continue
+        meta=db.loads(run.get('manifest'),{})
+        if _cached_input_manifest(meta)!=_cached_input_manifest(manifest):continue
+        previous=(meta.get('request_options') or {}).get('max_output_tokens')
+        if type(previous) is not int:continue
+        usage=db.loads(run.get('usage'),{}) or {}
+        raw=usage.get('raw') or {};details=raw.get('completion_tokens_details') or {}
+        reasoning=details.get('reasoning_tokens',0)
+        exhausted=(run.get('error')=='模型输出被截断，请减少单次篇幅或调整输出上限' or
+            run.get('error') in ('模型返回内容为空','模型未完整完成，已保存响应、终态和用量') and type(usage.get('output_tokens')) is int and
+            usage['output_tokens']>=previous and type(reasoning) is int and reasoning>=previous*.9)
+        if exhausted:
+            limit=max(limit,min(configured,previous*2));receipts.append(run['id'])
+    if limit<=normal:return manifest
+    result={**manifest,'request_options':{**manifest.get('request_options',{}),'max_output_tokens':limit},
+        'paid_output_exhaustion_recovery':{'run_ids':receipts,'previous_limit':normal,'output_limit':limit}}
+    if manifest.get('review_batch_plan_key'):result['review_current_output_limit']=configured
+    return result
 
 
 def _cached_call_locked(task, system, context, manifest, *, stage, index=0):
@@ -435,6 +464,7 @@ def _cached_call_locked(task, system, context, manifest, *, stage, index=0):
                 'http_requests_avoided':1,'new_budget_reserved':0})
             return {'text': security.safe_object(meta['output_blob']).read_text(encoding='utf-8'),
                     'run_id': run['id'], 'cache_hit': True,'local_response_cache_hit':True}
+    manifest=_recover_exhausted_output(manifest,runs,provider.config())
     from .token_measurement import input_estimate as token_upper_bound
     wire_system,wire_context,layout_meta=prompt_layout.prepare(task,system,context,stage,index=index)
     output=int(manifest.get('request_options',{}).get('max_output_tokens',provider.config().get('max_output_tokens',8192)))
@@ -558,8 +588,30 @@ def completed_candidate_response(task, section, context, manifest, parser):
     return None
 
 
+def uses_argument_units(section,context,policy):
+    if isinstance(context.get('paper_plan'),dict) and context['paper_plan'].get('compiler')=='paper.plan.compiler.v1':
+        from .paper_plan_runtime import task_groups
+        return bool(policy['enabled'] and context.get('operation')=='generate' and len(task_groups(context))>1)
+    words=int(section.get('target_words') or 1500)
+    visuals=len((context.get('chapter_materials') or {}).get('visual_plans',[]))
+    return bool(policy['enabled'] and context.get('operation')=='generate'
+                and (words>=policy['unit_threshold_words'] or visuals>3))
+
+
+def argument_unit_count(section,context,policy):
+    if isinstance(context.get('paper_plan'),dict) and context['paper_plan'].get('compiler')=='paper.plan.compiler.v1':
+        from .paper_plan_runtime import task_groups
+        return len(task_groups(context))
+    words=int(section.get('target_words') or 1500)
+    visuals=len((context.get('chapter_materials') or {}).get('visual_plans',[]))
+    return max(2,math.ceil(words/policy['unit_target_words']),math.ceil(visuals/3))
+
+
 def _unit_request_context(section, context, cards, index, total, previous):
     """Make the current unit the only output target; keep global plans as data."""
+    if isinstance(context.get('paper_plan'),dict) and context['paper_plan'].get('compiler')=='paper.plan.compiler.v1' and not context.get('_paper_plan_unit_compiled'):
+        from .paper_plan_runtime import unit_context
+        return unit_context(section,context,cards,index,total,previous,_unit_request_context)
     target=math.ceil(int(section.get('target_words') or 1500)/total)
     continuation=None
     if cards and len(cards)<total:
@@ -584,6 +636,9 @@ def _unit_request_context(section, context, cards, index, total, previous):
             rows=rows[part*len(rows)//parts:(part+1)*len(rows)//parts]
     else:
         rows=deepcopy(original_rows[index*len(original_rows)//total:(index+1)*len(original_rows)//total])
+    extra_visuals=[card for card in unit_cards if card.get('role')=='visual_explanation']
+    if extra_visuals and len(extra_visuals)==len(unit_cards):rows=[]
+    rows.extend({'purpose':card['question'],'visual_plan_ids':card.get('visual_plan_ids',[]),'point_ids':[]} for card in extra_visuals)
     count=len(rows) or len(unit_cards) or max(1,math.ceil(target/220))
     if not rows:
         rows=[{'purpose':card.get('question') or '继续推进当前单元论证'} for card in unit_cards]
@@ -631,10 +686,115 @@ def _unit_request_context(section, context, cards, index, total, previous):
         materials['visual_plans']=[plan for plan in materials['visual_plans'] if plan['id'] in assigned]
         materials['source_materials_hash']=materials.pop('hash',None)
         materials['scope']='current_argument_unit_visual_plans'
+        from .chapter_visual_plans import figure_requirements
+        materials['picture_requirements']=figure_requirements(materials)
         materials['hash']=digest(materials)
         result['chapter_materials']=materials
         result['argument_unit']['visual_plan_ids']=sorted(assigned)
+        from .chapter_visual_plans import figure_guidance
+        result['instruction']+=' '+figure_guidance(materials)
     return result
+
+
+_UNIT_BINDING_ERRORS=('段落关联了本次未提供的项目材料或图表计划','每个首次关联的图表需要独立解释段落',
+    '图表解释段落未绑定该计划实际读取的全部依据','段落关联的项目材料没有回填实际读取的全部evidence_ids','同一图表计划重复生成')
+
+
+def _apply_unit_bindings(candidate, binding, context):
+    """Resolve model-selected diagram provenance without authoring or changing prose."""
+    materials=context.get('chapter_materials') or {}
+    known={row['id']:row for lane in ('database_tables','frontend_pages','api_routes','test_cases','execution_records','domain_facts')
+           for row in materials.get(lane,[])}
+    plans={row['id']:row for row in materials.get('visual_plans',[])}
+    rows=binding.get('paragraph_bindings') if isinstance(binding,dict) else None
+    if not isinstance(rows,list) or len(rows)!=len(candidate.get('paragraphs',[])):
+        raise ValueError('关联修复必须逐段完整覆盖原单元')
+    result=deepcopy(candidate);seen=set()
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={'paragraph_index','project_material_ids','visual_plan_ids'}:
+            raise ValueError('关联修复只可返回原段落索引、材料及图表计划编号')
+        index=row['paragraph_index']
+        if type(index) is not int or index in seen or not 1<=index<=len(rows):raise ValueError('关联修复段落索引重复或越界')
+        seen.add(index);paragraph=result['paragraphs'][index-1]
+        for key,allowed in (('project_material_ids',known),('visual_plan_ids',plans)):
+            ids=row[key]
+            if not isinstance(ids,list) or any(not isinstance(identity,str) for identity in ids) or set(ids)-set(allowed):
+                raise ValueError('关联修复使用了本次未提供的编号')
+            paragraph[key]=list(dict.fromkeys(ids))
+        evidence=list(paragraph.get('evidence_ids',[]))
+        evidence.extend(eid for key,allowed in (('project_material_ids',known),('visual_plan_ids',plans))
+                        for identity in paragraph[key] for eid in allowed[identity].get('evidence_ids',[]))
+        paragraph['evidence_ids']=list(dict.fromkeys(evidence))
+    return result
+
+
+def _repair_unit_bindings(task, candidate, context, manifest, index, parser, target, previous):
+    """One native model mapping pass; no text rewrite and no semantic approval."""
+    request={**context,'association_repair':{'candidate':deepcopy(candidate),
+        'expected_paragraph_indices':list(range(1,len(candidate['paragraphs'])+1)),
+        'required_output':{'paragraph_bindings':[{'paragraph_index':1,'project_material_ids':[],'visual_plan_ids':[]}]},
+        'policy':'只选实际支持原段落的项目材料及图表计划。每段至多一张图表，每个计划全单元至多一次；无法独立解释的计划暂不关联，不能虚构对应。程序将保留正文和引用原句，并从已读取计划解析来源；这不代表语义支持已通过。'}}
+    system=('本次仅修复已有单元的段落与材料、图表关联。不要起草或改写论文正文，不返回paragraphs。'
+        '只返回JSON对象paragraph_bindings，按原段落一一列出paragraph_index、project_material_ids、visual_plan_ids。'
+        '每段最多一个visual_plan_id，同一计划最多用一次，只选当前chapter_materials实际提供且被原段落解释的编号。'
+        '没有合适独立解释段落的计划返回空关联，不能强行绑定。所有原始证据、规则和事实限制仍适用。')
+    reply=_cached_call(task,system,request,manifest,stage='unit_binding_repair',index=index)
+    binding=provider.parse_json(reply['text'])
+    repaired=_apply_unit_bindings(candidate,binding,context)
+    parsed,_,problem=parser(db.dumps(repaired))
+    if parsed is None:raise ValueError(problem)
+    problem=_unit_quality_problem(parsed,target,previous,context)
+    if problem:raise ValueError(problem)
+    return parsed,reply
+
+
+def _repair_unit_contract(task, system, context, manifest, index, target, previous, parser, raw, problem):
+    """A bounded native rewrite of only an invalid unit with a simple contract."""
+    source_ids=[row['id'] for row in context.get('sources',[])]
+    evidence_ids=[row['id'] for row in context.get('project_evidence',[])]
+    unit_ids=[row.get('unit_id') or row.get('id') for row in context.get('knowledge_units',[])]
+    reference_ids=[row['id'] for row in context.get('references',[])]
+    request={**context,'invalid_unit_response_text':raw,
+        'unit_contract_repair':{'target_words':target,'maximum_words':math.ceil(target*1.35),
+            'previous_error':problem,'allowed_ids':{'source_ids':source_ids,'evidence_ids':evidence_ids,
+                'knowledge_unit_ids':unit_ids,'reference_ids':reference_ids},
+            'output_example':{'paragraphs':[{'text':'论文正文原句','evidence_ids':[],
+                'source_ids':[],'knowledge_unit_ids':[],'reference_ids':[],'claim_spans':[],'citation_intents':[],'brief_points':[]}],
+                'missing_materials':[],'visuals':[]},
+            'policy':'仅当前单元。原错误响应含不可靠编号，不是依据；重新依据提供的原件组织论述。引用须用claim_spans和citation_intents逐句定位；reference_ids清单不能代替位置，不集中追加段尾；不输出内部引用标记。已有前序段落不得重复。'}}
+    # Leave room for models that consistently overshoot Chinese word budgets.
+    # This is a model rewrite, never a local truncation of returned prose.
+    compression_target=max(100,min(650,math.floor(target*.65)))
+    fixed=(system+' 本次为unit_contract_repair，只重写当前无效单元，不写完整章节。'
+        '篇幅要求以本次修复预算为准，原目标仅供范围定位。只保留本单元核心论证，合并重复解释和接口枚举。'
+        f'正文只写4个自然段，合计约{compression_target}字；每段约{math.ceil(compression_target/4)}字。'
+        f'正文硬上限仍为{math.ceil(target*1.35)}字；不得通过删去来源字段节省正文篇幅。'
+        '只返回unit_contract_repair.output_example展示的JSON结构；每段可包含text、evidence_ids、source_ids、knowledge_unit_ids、reference_ids、brief_points以及引用定位的claim_spans、citation_intents。'
+        '有引用时提供具体原句的claim_spans和对应citation_intents，标注由系统放在句号前。不要输出项目材料编号或图表编号。所有编号只能逐字复制allowed_ids中的真实编号；没有对应依据则留空并在missing_materials说明。'
+        '正文不得输出[cite:...]、[figref:...]或写作任务说明。图表已在前序单元处理，当前单元只讨论其负责的问题。')
+    for attempt in range(2):
+        request={**request,'repair_prose_budget':{'target_words':compression_target,'paragraph_count':4,
+            'words_per_paragraph':math.ceil(compression_target/4),
+            'instruction':'只输出四段紧凑正文。错误响应是待压缩对象，不是论据；保留核心论证及真实依据，不展开已有单元。'}}
+        reply=_cached_call(task,fixed,request,manifest,stage='unit_contract_repair',index=index*2+attempt)
+        data,_,error=parser(reply['text'])
+        if data is not None:
+            error=_unit_quality_problem(data,target,previous,context)
+            if not error:return data,reply
+        if data is not None:
+            from .paper_review_checks import word_count
+            actual=word_count('\n'.join(row.get('text','') for row in data.get('paragraphs',[])))
+            if actual>math.ceil(target*1.35):
+                compression_target=max(100,min(compression_target-1,math.floor(compression_target*target/max(actual,1)*.75)))
+                fixed+=f' 上次正文实测{actual}字，仍过长；本次进一步压缩到约{compression_target}字，四段每段约{math.ceil(compression_target/4)}字。'
+        request={**request,'last_contract_error':error,'invalid_unit_response_text':reply['text']}
+    raise ValueError('当前单元受限修复仍未通过，已保留有效前序单元：'+error)
+
+
+def _unit_scope_manifest(manifest):
+    """Keep real evidence inputs; assembly timings and duplicate bundle digests vary."""
+    return {key:stable_input(value) for key,value in manifest.items()
+            if key not in ('prompt_preparation_profile','evidence_bundle_hash')}
 
 
 def _unit_quality_problem(candidate, target, previous, context=None):
@@ -642,7 +802,7 @@ def _unit_quality_problem(candidate, target, previous, context=None):
     from .paper_review_checks import word_count
     if context and context.get('chapter_materials'):
         from .chapter_visual_plans import candidate_problem
-        problem=candidate_problem(candidate,context,previous)
+        problem=candidate_problem(candidate,context,previous,require_figures=True)
         if problem:return problem
     paragraphs=candidate.get('paragraphs') or []
     text='\n'.join(p.get('text','') for p in paragraphs)
@@ -759,11 +919,52 @@ def _local_argument_unit_recovery(task, section, context, manifest, index, total
             'external_api_response':False,'human_review':'pending','semantic_review':'pending'}
 
 
-def _unit_prompt(task, system, context, index, total, target, attempt=0, problem=''):
+def _unit_repair_details(candidate, context, target):
+    """Return actionable diagnostics from this task's rejected response only."""
+    from .paper_review_checks import word_count
+    materials=context.get('chapter_materials') or {}
+    plans={row['id']:row for row in materials.get('visual_plans',[])}
+    known={row['id']:row for lane in ('database_tables','frontend_pages','api_routes','test_cases','execution_records','domain_facts')
+           for row in materials.get(lane,[])}
+    details=[]
+    used={identity:'previous_unit' for row in (context.get('argument_unit') or {}).get('previous_actual_paragraphs',[])
+          for identity in row.get('visual_plan_ids',[])}
+    for index,row in enumerate((candidate or {}).get('paragraphs',[])):
+        evidence=set(row.get('evidence_ids',[]))
+        for span in row.get('claim_spans',[]):evidence.update(span.get('evidence_ids',[]))
+        value={'paragraph_index':index+1}
+        unknown={key:sorted(set(row.get(key,[]))-set(items))
+                 for key,items in (('visual_plan_ids',plans),('project_material_ids',known))
+                 if set(row.get(key,[]))-set(items)}
+        if unknown:value['unprovided_association_ids']=unknown
+        repeated={identity:used[identity] for identity in row.get('visual_plan_ids',[]) if identity in used}
+        if repeated:value['repeated_visual_plans_first_explained_at']=repeated
+        for identity in row.get('visual_plan_ids',[]):used.setdefault(identity,index+1)
+        if len(row.get('visual_plan_ids',[]))>1:
+            value['separate_explanation_required_for']=row['visual_plan_ids']
+        missing={identity:sorted(set(items[identity].get('evidence_ids',[]))-evidence)
+                 for key,items in (('visual_plan_ids',plans),('project_material_ids',known))
+                 for identity in row.get(key,[]) if identity in items
+                 and set(items[identity].get('evidence_ids',[]))-evidence}
+        if missing:value['missing_original_evidence_by_association']=missing
+        if len(value)>1:details.append(value)
+    return {'actual_words':word_count('\n'.join(row.get('text','') for row in (candidate or {}).get('paragraphs',[]))),
+            'maximum_words':math.ceil(target*1.35),'paragraph_problems':details,
+            'available_visual_plan_ids':sorted(plans),'available_project_material_ids':sorted(known),
+            'instruction':'只修复当前单元。每个图表计划仅在首次解释段落绑定一次，后续讨论不重复绑定。表内字段不逐项复述，正文集中解释关系、约束和设计取舍。绑定当前计划列明且实际支持段落的原始依据；不得靠添加无关证据通过校验。'}
+
+
+def _unit_format_attempts(task):
+    from .paper_delivery_policy import format_attempts
+    from .unit_repair_policy import enabled, FORMAT_ATTEMPTS
+    maximum=format_attempts(task,MAX_FORMAT_ATTEMPTS)
+    return min(maximum,FORMAT_ATTEMPTS) if enabled(task) else maximum
+
+
+def _unit_prompt(task, system, context, index, total, target, attempt=0, problem='', *, rejected=None):
     """Keep legacy bytes; put v2 unit and retry parameters after the materials."""
     from . import prompt_layout
-    from .paper_delivery_policy import format_attempts
-    maximum=format_attempts(task,MAX_FORMAT_ATTEMPTS)
+    maximum=_unit_format_attempts(task)
     if prompt_layout.enabled(task):
         fixed=(system+' 本次唯一输出目标为argument_unit指定的当前单元，目标篇幅和上限见request_parameters。'
             '只返回该单元JSON，不返回完整章节；'
@@ -777,6 +978,10 @@ def _unit_prompt(task, system, context, index, total, target, attempt=0, problem
             'maximum_target_words':math.floor(target*1.1),'maximum_words':math.ceil(target*1.35),
             'format_attempt':attempt+1,'maximum_format_attempts':maximum,
             'prior_validation_error':problem if attempt else None}}
+        if attempt and rejected is not None:
+            request['invalid_unit_response']=deepcopy(rejected)
+            request[prompt_layout.PARAMETERS]['unit_repair_details']=_unit_repair_details(rejected,context,target)
+            fixed+=' invalid_unit_response仅为本任务刚被拒绝的待修单元，不是证据或历史正文；依据unit_repair_details一次修正全部结构、映射及篇幅问题。'
         return fixed,request
     fixed=(system+f' 本次唯一输出目标为argument_unit第{index+1}/{total}单元，目标{math.ceil(target*.9)}至{math.floor(target*1.1)}字，'
         f'正文不得超过{math.ceil(target*1.35)}字。只返回该单元JSON，不返回完整章节；'
@@ -789,12 +994,120 @@ def _unit_prompt(task, system, context, index, total, target, attempt=0, problem
     return fixed,context
 
 
+def _generate_argument_unit(task,section,system,context,manifest,parser,cards,index,total,target,paragraphs,scope,saved,*,position=None,progress=True):
+    """One recoverable draft, with its own repair allowance and unchanged paid slots."""
+    from .writing_tool_runtime import save_scope
+    position=index if position is None else position
+    existing=saved['units'][position] if position<len(saved['units']) else None
+    local=_local_argument_unit_recovery(task,section,context,manifest,index,total,paragraphs,parser,
+                required_blob=(existing or {}).get('local_recovery_blob'))
+    if local is not None:
+        data=local['candidate']
+        entry={'index':index,'candidate':data,'run_id':None,
+            'local_recovery_blob':local['candidate_blob'],'provenance':local['provenance'],
+            'derived_source_run_ids':local['derived_source_run_ids'],
+            'external_api_response':False,'human_review':'pending','semantic_review':'pending'}
+        if existing is not None:
+            old=existing['candidate']
+            changed_text=([p.get('text','') for p in old.get('paragraphs',[])]!=
+                          [p.get('text','') for p in data.get('paragraphs',[])])
+            if changed_text and not _unit_quality_problem(old,target,paragraphs):
+                from .writing_evidence_quality import check_candidate
+                old_local=check_candidate(task['project_id'],old.get('paragraphs',[]),context,manifest)
+                if not any(finding.get('kind') in _LOCAL_UNIT_CRITICAL_KINDS for finding in old_local['findings']):
+                    raise HTTPException(409,'有效已完成单元的本地恢复只可修正来源元数据，不得改写已有正文')
+            if existing!=entry:
+                saved.setdefault('local_recovery_replacements',[]).append({'index':index,
+                    'original_unit':deepcopy(existing),'local_recovery_blob':local['candidate_blob'],
+                    'reason':'explicit_local_invalid_unit_recovery' if changed_text else 'explicit_local_source_metadata_recovery',
+                    'checked_at':db.now()})
+            saved['units'][position]=entry
+        else:saved['units'].append(entry)
+        save_scope(task,scope,saved)
+    elif existing is not None:
+        data=existing['candidate']
+        problem=_unit_quality_problem(data,target,paragraphs)
+        if problem:
+            # Keep historical paid responses and the original checkpoint
+            # candidates. Only the valid prefix remains eligible for reuse.
+            saved.setdefault('rejected_units',[]).append({'from_index':index,
+                'reason':problem,'units':deepcopy(saved['units'][position:]),
+                'retained_prefix_count':position,'checked_at':db.now(),
+                'validation_contract':'argument_unit.v2'})
+            saved['units']=saved['units'][:position]
+            save_scope(task,scope,saved)
+            data=None
+    else:data=None
+    if data is None:
+        from .tasks import event
+        if progress:event(task['id'], f'按论证单元生成 {index + 1}/{total}', 40 + 35 * index / total)
+        unit_context=_unit_request_context(section,context,cards,index,total,paragraphs)
+        attempts=[];rejected=None;binding_candidates=[]
+        from .unit_repair_policy import enabled as selective_unit_repair
+        maximum=_unit_format_attempts(task)
+        from .paper_delivery_policy import format_attempts
+        # Limit whole-unit rewrites separately from the frozen transport
+        # opportunity cap; a pre-connect rejection consumes no new prose.
+        with provider.attempt_budget(format_attempts(task,MAX_FORMAT_ATTEMPTS)):
+            for attempt in range(maximum):
+                request_system,request_context=_unit_prompt(task,system,unit_context,index,total,target,attempt,problem if attempt else '',rejected=rejected)
+                reply = _cached_call(task,request_system,request_context,manifest,
+                    stage='argument_unit' if not attempt else 'unit_format_repair',
+                    index=index if not attempt else index*(MAX_FORMAT_ATTEMPTS-1)+attempt-1)
+                data, raw, problem = parser(reply['text'])
+                rejected=deepcopy(data) if data is not None else None
+                if data is not None and not _unit_quality_problem(data,target,paragraphs):
+                    binding_candidates.append(deepcopy(data))
+                if data is not None:
+                    problem=_unit_quality_problem(data,target,paragraphs,unit_context)
+                    if problem:data=None
+                attempts.append({'attempt':attempt+1,'valid':data is not None,
+                                 'error':problem or None,'run_id':reply.get('run_id')})
+                saved.setdefault('unit_validation_attempts',{})[str(index)]=deepcopy(attempts)
+                save_scope(task,scope,saved)
+                if data is not None:break
+                # A length-valid returned unit needs a mapping repair, not
+                # repeated whole-unit rewrites. Legacy tasks keep their path.
+                if (selective_unit_repair(task) and rejected is not None
+                        and not _unit_quality_problem(rejected,target,paragraphs)
+                        and problem.startswith(_UNIT_BINDING_ERRORS)):
+                    break
+        if data is None and binding_candidates and any(problem.startswith(prefix) for prefix in _UNIT_BINDING_ERRORS):
+            # Use an already returned, length-valid unit; mapping repair must
+            # never disguise truncation, overlong text or duplicated prose.
+            rejected=binding_candidates[-1]
+            try:
+                data,reply=_repair_unit_bindings(task,rejected,unit_context,manifest,index,parser,target,paragraphs)
+            except ValueError as error:
+                saved.setdefault('unit_repair_failures',{})[str(index)]={'stage':'binding_only','error':str(error)}
+                save_scope(task,scope,saved,status='needs_review')
+                raise
+            attempts.append({'attempt':'binding_only','valid':True,'error':None,'run_id':reply.get('run_id'),
+                             'text_changed':False,'semantic_review':'pending'})
+            saved.setdefault('unit_validation_attempts',{})[str(index)]=deepcopy(attempts)
+            save_scope(task,scope,saved)
+        if data is None:
+            try:
+                data,reply=_repair_unit_contract(task,system,unit_context,manifest,index,target,paragraphs,parser,reply['text'],problem)
+            except ValueError as error:
+                saved.setdefault('unit_repair_failures',{})[str(index)]={'stage':'bounded_contract_repair','error':str(error)}
+                save_scope(task,scope,saved,status='needs_review')
+                raise
+            attempts.append({'attempt':'bounded_contract_repair','valid':True,'error':None,'run_id':reply.get('run_id')})
+            saved.setdefault('unit_validation_attempts',{})[str(index)]=deepcopy(attempts)
+            save_scope(task,scope,saved)
+        saved['units'].append({'index': index, 'candidate': data, 'run_id': reply.get('run_id'),
+                               'validation_attempts':attempts})
+        save_scope(task, scope, saved)
+    return data
+
+
 def generate(task, section, system, context, manifest, parser):
     """Generate a whole short chapter or checkpointed complete argument units."""
     from .writing_tool_runtime import ensure_scope, save_scope
     policy = task_settings(task['project_id'], task)
     words = int(section.get('target_words') or 1500)
-    unit_mode = policy['enabled'] and words >= policy['unit_threshold_words'] and context.get('operation') == 'generate'
+    unit_mode = uses_argument_units(section,context,policy)
     if not unit_mode:
         # A short chapter may have an explicit local recovery too. Check it
         # before old model caches; an invalid record must never fall through
@@ -835,82 +1148,18 @@ def generate(task, section, system, context, manifest, parser):
         return _cached_call(task, system, context, manifest, stage='draft')
     from .project_understanding import prepare as understand_project
     understand_project(task,section,context,manifest,system)
-    scope = ensure_scope(task, section, context.get('operation', 'generate'), stable_input(manifest),
+    from .writing_concurrency import generate_units
+    concurrent=generate_units(task,section,system,context,manifest,parser)
+    if concurrent is not None:return concurrent
+    scope = ensure_scope(task, section, context.get('operation', 'generate'), _unit_scope_manifest(manifest),
                          stage='argument_units', input_key=digest([system, stable_input(context), policy]))
     saved = scope.get('output') or {'units': [], 'schema': VERSION}
-    total = min(12, max(2, math.ceil(words / policy['unit_target_words'])))
     cards = (context.get('argument_plan') or {}).get('paragraph_cards', [])
+    total = argument_unit_count(section,context,policy)
     paragraphs, missing, visuals,unresolved = [], [], [],[]
     for index in range(total):
         target=math.ceil(words/total)
-        existing=saved['units'][index] if index<len(saved['units']) else None
-        local=_local_argument_unit_recovery(task,section,context,manifest,index,total,paragraphs,parser,
-                    required_blob=(existing or {}).get('local_recovery_blob'))
-        if local is not None:
-            data=local['candidate']
-            entry={'index':index,'candidate':data,'run_id':None,
-                'local_recovery_blob':local['candidate_blob'],'provenance':local['provenance'],
-                'derived_source_run_ids':local['derived_source_run_ids'],
-                'external_api_response':False,'human_review':'pending','semantic_review':'pending'}
-            if existing is not None:
-                old=existing['candidate']
-                changed_text=([p.get('text','') for p in old.get('paragraphs',[])]!=
-                              [p.get('text','') for p in data.get('paragraphs',[])])
-                if changed_text and not _unit_quality_problem(old,target,paragraphs):
-                    from .writing_evidence_quality import check_candidate
-                    old_local=check_candidate(task['project_id'],old.get('paragraphs',[]),context,manifest)
-                    if not any(finding.get('kind') in _LOCAL_UNIT_CRITICAL_KINDS for finding in old_local['findings']):
-                        raise HTTPException(409,'有效已完成单元的本地恢复只可修正来源元数据，不得改写已有正文')
-                if existing!=entry:
-                    saved.setdefault('local_recovery_replacements',[]).append({'index':index,
-                        'original_unit':deepcopy(existing),'local_recovery_blob':local['candidate_blob'],
-                        'reason':'explicit_local_invalid_unit_recovery' if changed_text else 'explicit_local_source_metadata_recovery',
-                        'checked_at':db.now()})
-                saved['units'][index]=entry
-            else:saved['units'].append(entry)
-            save_scope(task,scope,saved)
-        elif existing is not None:
-            data=existing['candidate']
-            problem=_unit_quality_problem(data,target,paragraphs)
-            if problem:
-                # Keep historical paid responses and the original checkpoint
-                # candidates. Only the valid prefix remains eligible for reuse.
-                saved.setdefault('rejected_units',[]).append({'from_index':index,
-                    'reason':problem,'units':deepcopy(saved['units'][index:]),
-                    'retained_prefix_count':index,'checked_at':db.now(),
-                    'validation_contract':'argument_unit.v2'})
-                saved['units']=saved['units'][:index]
-                save_scope(task,scope,saved)
-                data=None
-        else:data=None
-        if data is None:
-            from .tasks import event
-            event(task['id'], f'按论证单元生成 {index + 1}/{total}', 40 + 35 * index / total)
-            unit_context=_unit_request_context(section,context,cards,index,total,paragraphs)
-            attempts=[]
-            from .paper_delivery_policy import format_attempts
-            maximum=format_attempts(task,MAX_FORMAT_ATTEMPTS)
-            with provider.attempt_budget(maximum):
-                for attempt in range(maximum):
-                    request_system,request_context=_unit_prompt(task,system,unit_context,index,total,target,attempt,problem if attempt else '')
-                    reply = _cached_call(task,request_system,request_context,manifest,
-                        stage='argument_unit' if not attempt else 'unit_format_repair',
-                        index=index if not attempt else index*(MAX_FORMAT_ATTEMPTS-1)+attempt-1)
-                    data, raw, problem = parser(reply['text'])
-                    if data is not None:
-                        problem=_unit_quality_problem(data,target,paragraphs,unit_context)
-                        if problem:data=None
-                    attempts.append({'attempt':attempt+1,'valid':data is not None,
-                                     'error':problem or None,'run_id':reply.get('run_id')})
-                    saved.setdefault('unit_validation_attempts',{})[str(index)]=deepcopy(attempts)
-                    save_scope(task,scope,saved)
-                    if data is not None:break
-            if data is None:
-                save_scope(task, scope, saved, status='needs_review')
-                raise ValueError('论证单元响应无效，已完成单元已保留：' + problem)
-            saved['units'].append({'index': index, 'candidate': data, 'run_id': reply.get('run_id'),
-                                   'validation_attempts':attempts})
-            save_scope(task, scope, saved)
+        data=_generate_argument_unit(task,section,system,context,manifest,parser,cards,index,total,target,paragraphs,scope,saved)
         offset = len(paragraphs)
         for visual in data.get('visuals', []):
             visuals.append({**visual, 'after_paragraph': int(visual.get('after_paragraph', 0)) + offset})
@@ -1013,7 +1262,7 @@ def completed_stage_candidate(task, section, candidate=None, *, stage=None):
     return payload
 
 
-def checkpointed_candidate_run_ids(task):
+def checkpointed_candidate_run_ids(task, already_covered=()):
     """Replay known returned drafts/checks without approving or recharging them.
 
     Only a parsed, sealed candidate with unchanged inputs qualifies. Unknown
@@ -1031,7 +1280,12 @@ def checkpointed_candidate_run_ids(task):
     sid=checkpoint.get('section_id');invalid=stored.get('invalid_output',{})
     if invalid.get('section_id')==sid and any(invalid.get(key) for key in ('degraded','checkpoint_rejected','removed_from_checkpoint')):
         return set()
-    source_ids=set(checkpoint.get('source_run_ids',[]));covered=set();known=[]
+    source_ids=set(checkpoint.get('source_run_ids',[]))
+    # A saved chapter already owns these requests. Revalidating every historic
+    # draft here only prolongs the resume write transaction; it grants no new
+    # reuse. Remaining requests keep their ordinary acknowledgement guard.
+    if source_ids and source_ids<=set(already_covered):return set()
+    covered=set();known=[]
     for row in db.rows("SELECT id,manifest FROM generation_runs WHERE task_id=? AND project_id=? AND status='completed'",(task['id'],task['project_id'])):
         meta=db.loads(row['manifest'],{})
         if meta.get('section_id')!=sid or not meta.get('output_blob') or meta.get('live_input_versions') is None:continue
@@ -1257,6 +1511,7 @@ def _revision_patch_available_context(context, candidate, issues, iteration, pat
                                         'paragraph_index': index, 'paragraph': deepcopy(paragraph)})
             collect(paragraph)
     collect(selected_issues)
+    collect(context.get('repair_material_ids',{}))
 
     request = _revision_request(context, candidate, selected_issues, iteration)
     request['candidate_to_repair'] = {'paragraphs': selected_paragraphs}
@@ -1265,12 +1520,14 @@ def _revision_patch_available_context(context, candidate, issues, iteration, pat
 
     materials = request.get('chapter_materials')
     if isinstance(materials, dict):
-        material_lanes = ('database_tables', 'frontend_pages', 'api_routes', 'test_cases', 'execution_records')
+        material_lanes = ('database_tables', 'frontend_pages', 'api_routes', 'test_cases', 'execution_records', 'domain_facts')
         for lane in material_lanes:
             materials[lane] = [row for row in materials.get(lane, [])
                                if row.get('id') in identities['project_material_ids']]
         materials['visual_plans'] = [row for row in materials.get('visual_plans', [])
                                     if row.get('id') in identities['visual_plan_ids']]
+        from .chapter_visual_plans import figure_requirements
+        materials['picture_requirements']=figure_requirements(materials)
         collect(materials)
         if not any(materials.get(lane) for lane in (*material_lanes, 'visual_plans')):
             request.pop('chapter_materials', None)
@@ -1300,6 +1557,7 @@ def _revision_patch_available_context(context, candidate, issues, iteration, pat
     from .writing_revision_patch import contract as revision_contract
     request['revision_patch_contract'] = revision_contract(candidate, issues,
         allowed_reference_ids=[row['id'] for row in request.get('references', [])])
+    request['repair_policy'] = request['revision_patch_contract']['response_contract']
 
     implicated_rules = {issue.get('rule_id') for issue in selected_issues if issue.get('rule_id')}
     request['rule_applications'] = [row for row in request.get('rule_applications', [])
@@ -1417,6 +1675,8 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
         return data, context, manifest, {'schema': VERSION, 'status': 'not_checked', 'findings': []}, bundle
     started = time.perf_counter()
     rounds, research_calls = [], 0
+    from .writing_material_requests import collect as material_requests, originals as material_originals, retrieve as retrieve_materials, provided as material_provided
+    material_queue = {}
     current = deepcopy(data)
     from .chapter_visual_plans import findings as material_findings,candidate_problem as material_problem
     from .ai_graphs.quality import initial as initial_quality,action as quality_action
@@ -1431,7 +1691,9 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
     delivery=delivery_policy(task)
     maximum_rounds=delivery['hard_revision_rounds'] if delivery else policy['max_revision_rounds']
     for iteration in range(maximum_rounds):
-        requests = current.get('retrieval_requests', [])
+        for request in material_requests(current,context,bundle):
+            material_queue.setdefault(request['id'],request)
+        requests = [row for row in material_queue.values() if row['status']=='pending'][:8]
         from .paper_issue_plan import coalesce
         issues = _repairable(coalesce(task,section,findings))
         if delivery:
@@ -1444,6 +1706,8 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
             break
         prior_context,prior_manifest,prior_bundle=deepcopy(context),deepcopy(manifest),deepcopy(bundle)
         def restore_candidate_inputs():
+            for request in requests:
+                if request['status']=='read_pending_verification':request['status']='read_not_applied'
             context.clear();context.update(deepcopy(prior_context))
             manifest.clear();manifest.update(deepcopy(prior_manifest))
             return deepcopy(prior_bundle)
@@ -1467,20 +1731,22 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
         query = '；'.join(dict.fromkeys(q for q in queries if q))[:5000] or section['title']
         # A located expression-only finding asks for rephrasing the supplied
         # sentence. Repeating literature search cannot fix that operation.
+        before_originals=material_originals(context)
         needs_retrieval=bool(requests) or any(issue.get('kind')!='style' or
             issue.get('method')!='model_assisted_discourse' for issue in issues)
         if needs_retrieval:
             additional = quality_action(task,section,'evidence_retrieval_'+str(iteration),
                 {'manifest':manifest,'query':query,'candidate_hash':digest(current),'round':iteration},
-                lambda:writing_retrieval.prepare(task['project_id'], section['id'], query,
-                           operation=context.get('operation', 'revise'), max_chars=policy['max_material_chars']))
+                lambda:retrieve_materials(
+                    task,section,query,requests,context.get('operation','revise'),policy['max_material_chars']))
             merge_context(context, writing_retrieval.for_writing(additional))
             bundle=writing_retrieval.combine(task['project_id'],section['id'],[old for old in (bundle,additional) if old],query,operation=context.get('operation','generate'))
             _manifest_bundle(manifest,bundle)
             context['evidence_bundle'] = writing_retrieval.for_model(bundle)
             sync_manifest(task['project_id'], context, manifest)
         dynamic = None
-        if requests and research_calls < policy['max_tool_calls']:
+        if requests and (any(row['origin']=='retrieval_requests' for row in requests) or
+                         not all(material_provided(row,context,before_originals) for row in requests)) and research_calls < policy['max_tool_calls']:
             from .writing_tool_runtime import collect
             from .deepagent_runtime.policy import enabled as deep_enabled
             dynamic = collect(task, section, query, operation='evidence_repair' if deep_enabled(task,context=context,manifest=manifest) else context.get('operation', 'generate'),
@@ -1505,6 +1771,17 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
                 if key in ('evidence_versions', 'permission_stamps'):
                     manifest[key] = {**manifest.get(key, {}), **value}
             sync_manifest(task['project_id'], context, manifest)
+        new_originals=material_originals(context)-before_originals
+        if new_originals:
+            context['repair_material_ids']={key:[identity for lane,identity,_ in new_originals if lane==field]
+                for field,key in (('sources','source_ids'),('knowledge_units','knowledge_unit_ids'),('project_evidence','evidence_ids'))}
+            new_files={row.get('file_id') for field in ('sources','knowledge_units','project_evidence')
+                for row in context.get(field,[]) if any(lane==field and identity==(row.get('unit_id') or row.get('id'))
+                    for lane,identity,_ in new_originals)}
+            context['repair_material_ids']['reference_ids']=[row['id'] for row in context.get('references',[]) if row.get('file_id') in new_files]
+        for request in requests:
+            request.update(status='read_pending_verification' if material_provided(request,context,before_originals) else 'awaiting_material',
+                attempts=request['attempts']+1, query_executed=query)
         revision_system=system+' 当前是依据补齐后的局部修订。返回完整候选JSON，但只改有问题句段；原有事实、数值、条件和引用不得无故改变。'
         patch_contract=None
         if patch_enabled(task):
@@ -1515,7 +1792,8 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
                                'rejection_stage':'patch_scope_unresolved','human_review':'pending'})
                 bundle=restore_candidate_inputs()
                 break
-            revision_system=system+' 当前仅执行受限段落补丁。严格按revision_patch_contract返回patch JSON，禁止返回完整候选或修改未授权段落。'
+            from .writing_revision_patch import SYSTEM as patch_system
+            revision_system=patch_system
             candidate_context=_revision_patch_available_context(context,current,issues,iteration + 1,patch_contract)
             patch_contract=candidate_context['revision_patch_contract']
         else:
@@ -1580,6 +1858,8 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
             from .writing_revision_patch import apply as apply_patch
             try:
                 patched,patch_receipt=apply_patch(current,provider.parse_json(reply['text']),patch_contract)
+                for request in material_requests(patch_receipt.get('model_feedback',{}),context):
+                    material_queue.setdefault(request['id'],request)
                 revised,raw,problem=parser(db.dumps(patched))
                 if revised is not None:
                     modified=set(patch_receipt['changed_paragraph_indices'])
@@ -1603,8 +1883,8 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
             bundle=restore_candidate_inputs()
             break
         if (revised==current and not requests
-                and {key:value for key,value in context.items() if key!='evidence_bundle'}==
-                    {key:value for key,value in prior_context.items() if key!='evidence_bundle'}
+                and {key:value for key,value in context.items() if key not in ('evidence_bundle','repair_material_ids')}==
+                    {key:value for key,value in prior_context.items() if key not in ('evidence_bundle','repair_material_ids')}
                 and _cached_input_manifest(manifest)==_cached_input_manifest(prior_manifest)):
             reject_revision(reply,'修订未改变正文、引用或核验依据，保留原有疑点，停止重复付费核验。',
                             [{'code':'unchanged_candidate','message':'正文与核验依据均未变化'}])
@@ -1619,17 +1899,25 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
             bundle=restore_candidate_inputs()
             break
         from .ai_runtime.parallel import run as parallel
-        regressions=parallel(task,{
+        operations={
             'semantic':lambda:quality_action(task,section,'regression_semantic_'+str(iteration),
                 {'manifest':manifest,'context':context,'paragraphs':revised['paragraphs'],'local':next_local},
                 lambda:_semantic(task, section, revised['paragraphs'], deepcopy(context), deepcopy(manifest), next_local)),
             'discourse':lambda:quality_action(task,section,'regression_discourse_'+str(iteration),
                 {'manifest':manifest,'context':context,'paragraphs':revised['paragraphs']},
-                lambda:_discourse(task, section, revised['paragraphs'], deepcopy(context), deepcopy(manifest)))},coordinators=True)
+                lambda:_discourse(task, section, revised['paragraphs'], deepcopy(context), deepcopy(manifest)))}
+
+        from .writing_concurrency import enabled as parallel_writing,limit as writing_limit
+        if parallel_writing(task):
+            operations['originality']=lambda:quality_action(task,section,'regression_originality_'+str(iteration),
+                {'manifest':manifest,'context':context,'paragraphs':revised['paragraphs']},
+                lambda:_originality(task['project_id'],section,revised['paragraphs'],deepcopy(context),task))
+        regressions=parallel(task,operations,coordinators=True,
+            maximum=writing_limit(task) if parallel_writing(task) else None)
         next_semantic,next_discourse=regressions['semantic'],regressions['discourse']
         from .paper_review_compact import merge_task_coverage
         merge_task_coverage(task,next_semantic,next_discourse)
-        next_originality=_originality(task['project_id'],section,revised['paragraphs'],context,task)
+        next_originality=regressions['originality'] if parallel_writing(task) else _originality(task['project_id'],section,revised['paragraphs'],context,task)
         next_findings = [*next_local['findings'], *next_semantic['findings'],*next_discourse['findings'],*next_originality['findings'],
                          *_project_anchor_findings(section,revised['paragraphs'],context),*material_findings(section,revised,context)]
         # A repair cannot improve by removing all substantive prose or changing
@@ -1685,12 +1973,19 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
         if not improved:
             bundle=restore_candidate_inputs()
             break
+        for request in requests:
+            if request['status']=='read_pending_verification':request['status']='provided_for_revision'
         current, local, semantic, findings,originality = revised, next_local, next_semantic, next_findings,next_originality
         discourse=next_discourse
     if verification_enabled(task):
         findings.append({'kind':'global_coherence_not_checked','severity':'warning',
                          'message':'逐主张窗口已单独核验；未执行全篇衔接检查，不能据此声明全文质量通过',
                          'method':'explicit_verification_scope','requires_human_review':True})
+    for request in material_queue.values():
+        if request['status'] in ('pending','awaiting_material','read_not_applied'):
+            findings.append({'kind':'material_request_unresolved','severity':'warning',
+                'message':'材料补查尚未完成：'+request['query'],'material_request_id':request['id'],
+                'status':request['status'],'requires_human_review':True})
     coverage_complete=(semantic['coverage_complete'] and not local['findings']
                        and discourse['coverage_complete']
                        and semantic.get('task_coverage',{}).get('complete',False)
@@ -1699,6 +1994,7 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
     report = {'schema': VERSION, 'status':report_status,
               'mapping': {'status': 'issues' if local['findings'] else 'checked', 'method': 'deterministic'},
               'semantic': semantic, 'discourse':discourse, 'originality':originality,'findings': findings, 'repair_rounds': rounds,
+              'material_requests':list(material_queue.values()),
               'tool_calls': research_calls, 'duration_ms': round((time.perf_counter() - started) * 1000, 2),
               'coverage_complete':coverage_complete,
               'candidate_hash': digest(current), 'argument_plan_hash': context.get('argument_plan', {}).get('hash'),
@@ -1706,17 +2002,20 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
     if context.get('project_understanding'):
         report['project_understanding']=deepcopy(context['project_understanding'])
         report['project_reading_scope']=deepcopy(context.get('project_grounding',{}).get('coverage',{}))
+    if context.get('section_evidence_policy'):
+        report['section_evidence_policy']=deepcopy(context['section_evidence_policy'])
+        report['section_evidence_assessment']=deepcopy(context.get('section_evidence_assessment',{}))
     if context.get('chapter_materials'):
         materials=context['chapter_materials']
         report['chapter_material_use']={'materials_hash':materials['hash'],
-            'provided':{lane:len(materials.get(lane,[])) for lane in ('database_tables','frontend_pages','api_routes','test_cases','execution_records')},
+            'provided':{lane:len(materials.get(lane,[])) for lane in ('database_tables','frontend_pages','api_routes','test_cases','execution_records','domain_facts')},
             'planned_visuals':len(materials['visual_plans']),
             'used_visual_plan_ids':list(dict.fromkeys(pid for row in current['paragraphs'] for pid in row.get('visual_plan_ids',[]))),
             'unresolved':material_findings(section,current,context),'semantic_review':'model_assisted_requires_human_review'}
     if context.get('rule_applications'):
         reviews=discourse.get('rule_reviews',[])
         report['rule_application_summary']={'applicable':len(context['rule_applications']),
-            'reviewed':len(reviews),'coverage_complete':discourse.get('rule_coverage_complete',False),
+            'reviewed':len(reviews),'coverage_complete':discourse.get('rule_coverage_complete',False),'scope':'section_objects','required_coverage_complete':discourse.get('coverage_complete',False),'deferred_document_rules':len(discourse.get('deferred_document_rule_ids',[])),
             'unknown':sum(row['status']=='unknown' for row in reviews),
             'violations':sum(row['status']=='violation' for row in reviews),'human_review':'pending'}
     report['dependency_projection']=dependency_shadow(local['claim_checks'],
@@ -1736,7 +2035,7 @@ def finish(task, section, data, system, context, manifest, parser, *, bundle=Non
     manifest['writing_quality_hash'] = report['hash']
     manifest['writing_quality_policy'] = digest(policy)
     manifest['writing_quality_blockers']=[f for f in findings if f.get('kind') in (
-        'result_evidence_level','claim_mapping_invalid','citation_mapping_invalid','citation_source_invalid','claim_span_invalid','citation_evidence_gap','project_grounding_missing')
+        'result_evidence_level','claim_mapping_invalid','citation_mapping_invalid','citation_source_invalid','claim_span_invalid','citation_evidence_gap','project_grounding_missing','project_claim_source_type')
         or f.get('kind')=='rule_application' and f.get('severity')=='blocker']
     from .paper_issue_plan import record as record_issues
     record_issues(task,section,current,findings,

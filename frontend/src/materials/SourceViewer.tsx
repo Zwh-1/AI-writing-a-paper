@@ -4,6 +4,7 @@ import { useApp } from "../core/WorkbenchContext";
 import { Row, parse } from "../core/presentation";
 import WorkspaceDialog from "../workspace/WorkspaceDialog";
 import { MaterialSummary } from "../MaterialSummary";
+import LiteratureEvidence from "./LiteratureEvidence";
 import { PageSourceTools } from "../Completion";
 import { useState, useEffect, useRef } from "react";
 import { Download, ChevronRight, ChevronLeft, Check, LoaderCircle, Sparkles } from "lucide-react";
@@ -25,9 +26,25 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
   const [reviewBusy, setReviewBusy] = useState(false);
   const [documentReviewBusy, setDocumentReviewBusy] = useState(false);
   const reviewInFlight = useRef(false);
+  const [pendingPage,setPendingPage]=useState<number|null>(null);
+  const goToOriginalPage=(number:number)=>{
+    if(reviewInFlight.current)return;
+    const next=pages?.findIndex((page:Row)=>page.page_number===number);
+    if(next!==undefined&&next>=0){setIdx(next);setPendingPage(null);document.querySelector('.source-content')?.scrollIntoView({behavior:'smooth',block:'start'});}
+    else if(!pages?.length)setPendingPage(number);
+    else notify('该页不在当前原件中，请核对引用版本。',true);
+  };
+  useEffect(()=>{setPendingPage(null);},[file.id]);
+  useEffect(()=>{
+    if(pendingPage===null||!pages?.length)return;
+    const next=pages.findIndex((page:Row)=>page.page_number===pendingPage);
+    setPendingPage(null);
+    if(next>=0){setIdx(next);document.querySelector('.source-content')?.scrollIntoView({behavior:'smooth',block:'start'});}
+    else notify('该页不在当前原件中，请核对引用版本。',true);
+  },[pages,pendingPage]);
   const hasTranscript = Boolean(transcript.trim());
-  const reviewComplete = p?.review_state === "reviewed" && !hasTranscript;
-  const documentReviewComplete = Boolean(parseReport?.pages) && parseReport.unreviewed_pages === 0;
+  const reviewComplete = (p?.current_review_state ?? p?.review_state) === "reviewed" && !hasTranscript;
+  const documentReviewComplete = Boolean(pages?.length) && pages.every((page:Row)=>["reviewed","not_applicable"].includes(page.current_review_state ?? page.review_state));
   useEffect(() => { setTranscript(""); setReason(""); }, [p?.id]);
   return (
     <WorkspaceDialog title={file.name} wide onClose={onClose} closeLabel="关闭资料查看" busy={reviewBusy || documentReviewBusy}>
@@ -39,7 +56,7 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
             onClick={() =>
               act(
                 () => send("/files/" + file.id + "/import-draft", {}),
-                "已有草稿已建立正文版本，请到写作工作台核对引用与图表",
+                "已有草稿已建立正文版本，请到正文编辑核对引用与图表",
               )
             }
           >
@@ -49,7 +66,8 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
         <Button disabled={documentReviewBusy || reviewBusy || idx === 0} onClick={() => setIdx((i) => i - 1)}>
           <ChevronLeft size={15} />
         </Button>
-        <select value={idx} disabled={reviewBusy || documentReviewBusy} onChange={(e) => setIdx(Number(e.target.value))}>
+        <select value={idx} disabled={reviewBusy || documentReviewBusy || !pages?.length} onChange={(e) => setIdx(Number(e.target.value))}>
+          {!pages?.length&&<option value="">{pages?"暂无可定位页面":"正在加载原文页…"}</option>}
           {pages?.map((p: Row, i: number) => (
             <option key={p.id} value={i}>
               第 {p.page_number} 页 · {p.title.slice(0, 40)}
@@ -67,11 +85,13 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
           原文件
         </a>
       </div>
-      <MaterialSummary file={file} tick={tick} onPage={(num) => { if (reviewInFlight.current) return; const next = pages?.findIndex((page: Row) => page.page_number === num); if (next !== undefined && next >= 0) { setIdx(next); document.querySelector(".source-content")?.scrollIntoView({ behavior: "smooth", block: "start" }); } }} />
+      {pendingPage!==null&&<p role="status">正在定位第{pendingPage}页原文…</p>}
+      <MaterialSummary file={file} tick={tick} onPage={goToOriginalPage} />
+      {file.role === "research" && <LiteratureEvidence pid={file.project_id} fid={file.id} tick={tick} onPage={goToOriginalPage} />}
       {parseReport && <div className="material-parse-detail" data-testid="parse-report">
         <div className="summary-heading">
           <div>
-            <strong>原文提取：{parseReport.label}</strong> · 图片识别完成 {parseReport.ocr_completed_pages} 页，待补 {parseReport.ocr_pending_pages} 页，缺项 {parseReport.ocr_failed_pages} 页。
+            <strong>原文提取：{parseReport.label}</strong>{parseReport.repair_needed && <p className="muted">待处理：{(parseReport.repair_reasons ?? []).join("；")}</p>} · 图片识别完成 {parseReport.ocr_completed_pages} 页，待补 {parseReport.ocr_pending_pages} 页，缺项 {parseReport.ocr_failed_pages} 页。
             <p>原文提取核对 {parseReport.reviewed_pages}/{parseReport.pages} 页{parseReport.excluded_pages > 0 ? "；已排除 " + parseReport.excluded_pages + " 页" : ""}。请对照原页检查数字、否定词、表格和正反例；此进度不代表 AI 总结已审核。</p>
           </div>
           {documentReviewComplete ? (
@@ -82,7 +102,7 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
               reviewInFlight.current = true;
               setDocumentReviewBusy(true);
               try {
-                const result = await act(() => send("/files/" + file.id + "/review", { confirm: true, page_ids: pages.map((page: Row) => page.id) }), "本文档原文核对已完成；AI 总结仍需另行审阅");
+                const result = await act(() => send("/files/" + file.id + "/review", { confirm: true, page_ids: pages.map((page: Row) => page.id), expected_text_hashes: Object.fromEntries(pages.map((page:Row)=>[page.id,page.current_text_hash])) }), "本文档原文核对已完成；AI 总结仍需另行审阅");
                 if (result) { setPages(result.pages); setParseReport(result.parse_report); }
               } finally { reviewInFlight.current = false; setDocumentReviewBusy(false); }
             }}>
@@ -100,7 +120,7 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
           <PageSourceTools key={p.id} pageId={p.id} tick={tick} act={act} />
           <div className="section-heading"><h3>本页原文提取核对</h3></div>
           <div className="viewer-status">
-            <Badge value={p.review_state === "reviewed" ? "原文已核对" : p.review_state === "not_applicable" ? "原文页已排除" : "原文待核对"} tone={p.review_state === "reviewed" ? "green" : p.review_state === "not_applicable" ? "" : "amber"} />
+            <Badge value={(p.current_review_state ?? p.review_state) === "reviewed" ? "当前提取已核对" : p.review_state === "not_applicable" ? "原文页已排除" : "原文待核对"} tone={(p.current_review_state ?? p.review_state) === "reviewed" ? "green" : p.review_state === "not_applicable" ? "" : "amber"} />
             <span>本页识别：{({pending:"待处理",running:"处理中",legacy_ocr:"旧版识别，需补解析",complete:"文字已识别，原文待核对",no_text:"已检查，未识别到文字",failed:"失败",partial:"存在缺项",unavailable:"引擎不可用",not_needed:"原生文字提取",reviewed:"保留原文人工核对结果",excluded:"原文页已人工排除"} as Row)[p.extraction?.ocr_state] ?? "待检查"}</span>
             <span>
               {p.has_visual
@@ -108,12 +128,16 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
                 : "请对照原页检查提取文字是否完整、准确"}
             </span>
           </div>
+          {!!p.extraction?.warnings?.length && <div className="material-parse-warnings" role="status">{p.extraction.warnings.map((warning: string, i: number) => <p key={i}>{warning}</p>)}</div>}
           {!!p.extraction?.errors?.length && <div className="material-parse-errors" role="status">{p.extraction.errors.map((error: string, i: number) => <p key={i}>{error}</p>)}</div>}
           <div className="source-content">
             <h3>{p.title}</h3>
             <pre>
-              {p.text || "本页没有可直接提取的文字，请查看图片或原件。"}
+              {(p.current_text ?? p.text) || "本页没有可直接提取的文字，请查看图片或原件。"}
             </pre>
+            {p.current_parse_id && <p className="muted">当前解析版本：{p.current_parse_id}</p>}
+            {!!p.independent_observations?.length && <details><summary>独立转录与补充观察（{p.independent_observations.length}）</summary>{p.independent_observations.map((o:Row)=><article key={o.unit_id}><small>{o.origin} · {o.review_state}</small><pre>{o.text}</pre></article>)}</details>}
+            {p.current_text !== undefined && p.current_text !== p.text && <details><summary>历史提取与补充记录</summary><pre>{p.text}</pre></details>}
             {p.notes && (
               <details>
                 <summary>讲者备注</summary>
@@ -166,7 +190,7 @@ export default function SourceViewer({ file, onClose }: { file: Row; onClose: ()
                   setReviewBusy(true);
                   try {
                     const d = await act(
-                      () => send("/pages/" + p.id, { review_state: "reviewed", transcript }, "PATCH"),
+                      () => send("/pages/" + p.id, { review_state: "reviewed", expected_text_hash: p.current_text_hash, transcript }, "PATCH"),
                       "本页原文已核对；AI 总结仍需另行对照原文审阅",
                     );
                     if (d) {

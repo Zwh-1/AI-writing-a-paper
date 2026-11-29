@@ -11,6 +11,11 @@ def queue_refresh(pid,fid=None):
     if fid:
         original=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(fid,pid))
         if not original or not original['active']:return None
+    from .maintenance import project_active
+    if db.setting('runtime_drain',False) or project_active(pid):
+        deferred={'project_id':pid,'file_id':fid,'mode':db.setting('knowledge_refresh_mode:'+pid,'literal'),'budget_limit':db.setting('knowledge_refresh_budget:'+pid,0),'state':'deferred_during_maintenance','updated_at':db.now()}
+        db.set_setting('knowledge_refresh_deferred:'+pid+':'+str(fid),deferred)
+        return deferred
     for task in db.rows("SELECT * FROM tasks WHERE project_id=? AND kind='knowledge_refresh' AND status='queued'",(pid,)):
         if db.loads(task['payload'],{}).get('file_id')==fid:return task
     return tasks.enqueue(pid,'knowledge_refresh',{'file_id':fid,'mode':db.setting('knowledge_refresh_mode:'+pid,'literal'),'budget_limit':db.setting('knowledge_refresh_budget:'+pid,0)})

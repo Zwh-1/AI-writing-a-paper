@@ -41,8 +41,8 @@ def test_native_citation_is_inserted_at_exact_claim_end_with_unicode(material):
     assert result['handled'] and result['coverage_complete'] and not result['findings']
     content=result['node']['content']
     assert [node['type'] for node in content]==['text','citation','text']
-    assert content[0]['text']=='😀研究指出模块分层便于维护。'
-    assert content[-1]['text']=='本文另讨论适用范围。'
+    assert content[0]['text']=='😀研究指出模块分层便于维护'
+    assert content[-1]['text']=='。本文另讨论适用范围。'
     assert result['claim_spans'][0]['start_cp']==1
     assert content[1]['attrs']['claimMapping']['support']=='not_checked'
     assert result['citation_proposals'][0]['source_ids']==[material['sid']]

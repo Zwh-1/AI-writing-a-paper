@@ -1,3 +1,4 @@
+from rule_api_client import patch as rule_api_patch
 import pytest
 from test_workbench import client,project,file
 from app import db,rules,rule_duplicates
@@ -52,13 +53,14 @@ def test_equivalent_condition_key_and_operation_order_do_group(client):
     assert len(work(client,p)['duplicates'])==1
 
 
-def test_conflict_view_collapses_same_rule_but_keeps_different_quantity(client):
+def test_duplicate_view_keeps_distinct_compatible_reference_minima(client):
     p=project(client)
     for _ in range(4):add(client,p,state='candidate')
     add(client,p,statement='参考文献不少于10篇',value=10,state='candidate')
-    conflict=work(client,p)['conflicts'][0]
-    assert len(conflict['rules'])==2
-    assert sorted(r['duplicate_count'] for r in conflict['rules'])==[1,4]
+    result=work(client,p)
+    assert result['conflicts']==[]
+    assert any(len(group['rules'])==4 for group in result['duplicates'])
+    assert len({row['value'] for row in result['rules']})==2
 
 
 def test_merge_keeps_confirmed_state_all_sources_and_can_restore(client):
@@ -99,7 +101,7 @@ def test_merge_validation_and_cross_project_are_atomic(client):
 def test_restore_does_not_overwrite_later_edits(client):
     p=project(client);a=add(client,p);b=add(client,p,state='candidate')
     merge=client.post(f'/api/v1/projects/{p}/rules/duplicates/merge',json={'canonical_id':a['id'],'duplicate_ids':[b['id']]}).json()
-    client.patch('/api/v1/rules/'+b['id'],json={'decision_note':'后续修改'})
+    rule_api_patch(client,'/api/v1/rules/'+b['id'],json={'decision_note':'后续修改'})
     r=client.post(f'/api/v1/projects/{p}/rules/duplicates/{merge["merge_id"]}/restore',json={});assert r.status_code==409
     assert db.one('SELECT decision_note FROM rules WHERE id=?',(b['id'],))['decision_note']=='后续修改'
 
@@ -125,7 +127,7 @@ def test_repeated_merge_history_does_not_repeat_provenance(client):
     route=f'/api/v1/projects/{p}/rules/duplicates/merge'
     payload={'canonical_id':a['id'],'duplicate_ids':[b['id']]}
     assert client.post(route,json=payload).status_code==200
-    assert client.patch('/api/v1/rules/'+b['id'],json={'state':'candidate'}).status_code==200
+    assert rule_api_patch(client,'/api/v1/rules/'+b['id'],json={'state':'candidate'}).status_code==200
     assert client.post(route,json=payload).status_code==200
     canonical=next(r for r in work(client,p)['rules'] if r['id']==a['id'])
     assert len(canonical['merged_sources'])==1

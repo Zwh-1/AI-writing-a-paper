@@ -28,8 +28,9 @@ def test_compound_constraints_default_comments_and_auto_increment_are_not_lost()
     assert table['fields'][0]['data_type']=='INT'
     assert 'AUTO_INCREMENT' in table['fields'][0]['constraints']
     assert table['fields'][3]['default']=="'not ready'" and table['fields'][3]['comment']=='审核状态'
-    spec=chapter_visual_plans.build({'kind':'system_design'},value)[0]['spec']
-    assert '联合唯一（issuer_id, external_id）' in spec['note']
+    plan=chapter_visual_plans.build({'kind':'system_design'},value)[0];spec=plan['spec']
+    assert spec['note']==''
+    assert '联合唯一（issuer_id, external_id）' in plan['paragraph_task']
     assert all('唯一' not in row[2] for row in spec['rows'])
     assert spec['rows'][3][-1]=='审核状态'
 
@@ -57,18 +58,25 @@ def test_summary_keeps_relationship_keys_and_business_status_instead_of_copying_
     spec=chapter_visual_plans.build({'kind':'system_design'},value)[0]['spec']
     assert len(spec['rows'])<len(value['database_tables'][0]['fields'])
     assert {'id','status'}<={row[0] for row in spec['rows']}
-    assert '仅列关键字段' in spec['note']
+    assert spec['note']==''
+    assert '仅列关键字段' in chapter_visual_plans.build({'kind':'system_design'},value)[0]['paragraph_task']
 
 
 def test_chapters_do_not_repeat_the_same_static_page_map(structured_project):
-    specs=[]
+    tables=[];diagram_kinds=[]
     for kind in ('requirements','system_design','implementation'):
         value,_=collect(structured_project,kind)
-        specs.append([p['spec'] for p in value['visual_plans']])
-    assert all(a!=b for i,group in enumerate(specs) for a in group for other in specs[i+1:] for b in other)
-    assert any(spec['kind']=='structure' for spec in specs[0])
-    assert not any(spec['kind']=='structure' for spec in specs[1])
-    assert any(spec['kind']=='structure' for spec in specs[2])
+        specs=[p['spec'] for p in value['visual_plans']]
+        tables.append([spec for spec in specs if spec['kind']=='three_line_table'])
+        diagram_kinds.append({spec['kind'] for spec in specs if spec['kind']!='three_line_table'})
+    # Tables must not be copied across chapters. Diagrams are chosen from the
+    # section's demand and the registered materials, so two chapters that ask
+    # the same question may legitimately reuse a diagram kind; the old pinning
+    # of chapter numbers to one fixed kind each is exactly what was removed.
+    assert all(all(a!=b for other in tables[i+1:] for b in other)
+               for i,group in enumerate(tables) for a in group)
+    assert all(len(kinds)>=2 for kinds in diagram_kinds)
+    assert len(set().union(*diagram_kinds))>=4
 
 
 def test_skip_and_todo_are_preserved_in_test_design_tables():
@@ -76,7 +84,7 @@ def test_skip_and_todo_are_preserved_in_test_design_tables():
     value['test_cases']=[{**c,'id':str(i),'evidence_ids':['test']} for i,c in enumerate(
         project_structures.test_cases("it.skip('skipped',()=>{}); it.todo('pending'); test('normal',()=>{});",'a.test.ts'))]
     rows=chapter_visual_plans.build({'kind':'results'},value)[0]['spec']['rows']
-    assert [r[2] for r in rows]==['已跳过（skip）','待实现（todo）','未提供执行记录']
+    assert [r[2] for r in rows]==['已跳过（skip）','待实现（todo）','未执行']
 
 
 def test_material_names_without_a_chart_link_do_not_satisfy_visual_coverage(structured_project):
@@ -217,6 +225,16 @@ export default function CredentialView(){
     page=value['frontend_pages'][0]
     assert '申请凭证' in page['labels'] and '提交申请' in page['labels'] and '已全部通过' not in page['labels']
     assert any('i18n/zh/student/apply.json' in r['path'] for r in value['readings'])
-    plan=next(p for p in value['visual_plans'] if p['spec']['kind']=='structure')
-    assert plan['spec']['nodes'][0]['label']=='申请凭证'
-    assert set(plan['evidence_ids'])<={r['id'] for r in items}
+    def labels(spec):
+        for key in ('nodes','entities','classes','participants'):
+            for node in spec.get(key,[]) or []:
+                yield node.get('label','')
+        for layer in spec.get('layers',[]) or []:
+            for node in layer.get('components',[]) or []:
+                yield node.get('label','')
+    diagrams=[p for p in value['visual_plans'] if p['spec']['kind']!='three_line_table']
+    assert diagrams
+    # The real, localised page name must appear in a demand-selected diagram,
+    # not in a chapter-number-pinned structure figure.
+    assert any('申请凭证' in list(labels(p['spec'])) for p in diagrams)
+    assert all(set(p['evidence_ids'])<={r['id'] for r in items} for p in value['visual_plans'])

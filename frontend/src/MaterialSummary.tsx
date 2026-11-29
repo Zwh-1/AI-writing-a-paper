@@ -371,7 +371,7 @@ export function MaterialSummary({
         <p className="summary-warning">
           项目本地预算占用 {Number(data.budget.used).toFixed(2)} /{" "}
           {Number(data.budget.limit).toFixed(2)}
-          ，可在资料中心“核对账单并继续”释放可核实的多余预留。此数值不代表实际
+          ，可在资料库“核对账单并继续”释放可核实的多余预留。此数值不代表实际
           API 余额。
         </p>
       )}
@@ -501,6 +501,8 @@ export function MaterialSummary({
 }
 
 export const summaryStateLabels: Row = {
+  loading: "正在核验总结",
+  unavailable: "总结状态暂不可用",
   completed: "总结已完成",
   queued: "总结排队中",
   running: "DeepSeek 整理中",

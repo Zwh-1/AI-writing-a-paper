@@ -9,7 +9,11 @@ def compile(task,applications):
     grouped={};members={}
     for row in applications:
         # Source, scope, strength, conditions and applicability all participate.
-        identity=digest({key:value for key,value in row.items() if key!='id'})
+        normalized={key:deepcopy(value) for key,value in row.items() if key!='id'}
+        for child in normalized.get('obligations',[]):
+            child.pop('id',None);child.pop('parent_rule_id',None)
+        if isinstance(normalized.get('semantics'),dict):normalized['semantics'].pop('hash',None)
+        identity=digest(normalized)
         if identity not in grouped:
             grouped[identity]=deepcopy(row)
             members[row['id']]=[]

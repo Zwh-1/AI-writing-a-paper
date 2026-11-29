@@ -8,6 +8,7 @@ from . import db
 
 VERSION='project.state.registry.v1'
 PROJECT_CONFIG=(
+    'project_retrieval:','project_retrieval_aliases:','project_retrieval_mode:',
     'rule_source_precedence:','rule_source_policy:','research_policy:','format:','template:',
     'graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:',
     'knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:',

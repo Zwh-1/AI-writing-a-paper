@@ -180,6 +180,7 @@ export default function RuleListRow({
                   `/rules/${rule.id}`,
                   {
                     state: rule.state === "rejected" ? "candidate" : "rejected",
+                    edit_revision: rule.edit_revision,
                   },
                   "PATCH",
                 ),

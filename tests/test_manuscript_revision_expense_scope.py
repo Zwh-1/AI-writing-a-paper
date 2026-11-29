@@ -3,7 +3,9 @@ import pytest
 from test_workbench import client,project  # noqa: F401
 from test_expense_evidence import configured,import_tariff,seed
 from test_manuscript_expense_ack import approved_manuscript,actual
-from test_paper_writing import manuscript  # noqa: F401
+# This suite checks budget lineage; use chapters with supplied research sources.
+# The original implementation fixture has no code and must fail evidence preflight.
+from test_paper_review_coverage import manuscript, base_manuscript  # noqa: F401
 from app import db,expense_evidence as expense
 from app.summary_billing import BudgetExceeded,budget
 

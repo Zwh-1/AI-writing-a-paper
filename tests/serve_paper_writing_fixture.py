@@ -26,7 +26,7 @@ if __name__ == '__main__':
     paused = set()
     def generate(task,system, user,manifest, images=None):
         payload = db.loads(user)
-        if '预算中断样例' in payload.get('instruction', '') and payload.get('section', {}).get('kind') == 'implementation' and not paused:
+        if '预算中断样例' in payload.get('instruction', '') and payload.get('section', {}).get('kind') == 'body' and not paused:
             from app.summary_billing import BudgetExceeded
             paused.add('once')
             raise BudgetExceeded('模拟预算暂停；整篇已完成候选会保留')

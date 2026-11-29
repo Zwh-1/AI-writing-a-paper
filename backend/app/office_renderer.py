@@ -38,8 +38,8 @@ def render_path(source,destination,kind,updated_docx=None):
     if result.returncode or not pending.exists():raise ValueError('本地Office渲染失败：'+result.stderr.decode('utf-8',errors='replace')[-700:])
     try:receipt=json.loads(result.stdout.decode('utf-8-sig').strip())
     except ValueError:receipt={'engine':'Office COM','diagnostic':'进程已完成，未返回引擎元数据'}
-    import pypdfium2 as pdfium
-    pdf=pdfium.PdfDocument(str(pending));receipt['actual_pdf_pages']=len(pdf);pdf.close()
+    from services.pdfium_runtime import page_count
+    receipt['actual_pdf_pages']=page_count(str(pending))
     if kind=='pptx' and receipt.get('pages') and receipt['pages']!=receipt['actual_pdf_pages']:raise ValueError('渲染页数与源幻灯片不一致，拒绝错误页码映射')
     if updated_docx is not None and not Path(updated_docx).is_file():raise ValueError('已渲染PDF，但Word字段缓存未写回独立导出副本')
     os.replace(pending,destination);receipt['visual_acceptance']='pending';return receipt
@@ -50,20 +50,16 @@ def render_file(file):
     if destination.exists() and metadata.exists():return {**json.loads(metadata.read_text(encoding='utf-8')),'cached':True}
     if file['extension']=='.pdf':
         shutil.copyfile(security.safe_object(file['sha256']),destination)
-        import pypdfium2 as pdfium
-        pdf=pdfium.PdfDocument(str(destination));receipt={'engine':'original_pdf','actual_pdf_pages':len(pdf),'source_readonly':True,'source_sha256':file['sha256'],'visual_acceptance':'pending'};pdf.close();metadata.write_text(json.dumps(receipt),encoding='utf-8');return receipt
+        from services.pdfium_runtime import page_count
+        receipt={'engine':'original_pdf','actual_pdf_pages':page_count(str(destination)),'source_readonly':True,'source_sha256':file['sha256'],'visual_acceptance':'pending'};metadata.write_text(json.dumps(receipt),encoding='utf-8');return receipt
     folder=Path(tempfile.mkdtemp(prefix='office-',dir=security.DATA/'tmp'));source=folder/('source'+file['extension']);shutil.copyfile(security.safe_object(file['sha256']),source)
     receipt=render_path(source,destination,file['extension'][1:]);receipt.update({'file_id':file['id'],'source_sha256':file['sha256'],'rendered_at':db.now()});metadata.write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding='utf-8');return receipt
 
 def page_image(file,number):
-    pdfpath=security.DATA/'previews'/(file['sha256']+'-office.pdf')
-    if not pdfpath.exists():raise FileNotFoundError('请先完成Office整页渲染')
-    import pypdfium2 as pdfium
-    pdf=pdfium.PdfDocument(str(pdfpath))
+    path=security.DATA/'previews'/(file['sha256']+'-office.pdf')
+    if not path.exists():raise FileNotFoundError('请先完成Office整页渲染')
+    from services.pdfium_runtime import render_page
+    image,_=render_page(str(path),number-1,1.6)
     try:
-        if not 1<=number<=len(pdf):raise ValueError('页码超出渲染结果')
-        page=pdf[number-1];bitmap=page.render(scale=1.6)
-        try:
-            output=security.DATA/'previews'/(file['sha256']+f'-office-{number}.png');bitmap.to_pil().save(output);return output
-        finally:bitmap.close();page.close()
-    finally:pdf.close()
+        output=security.DATA/'previews'/(file['sha256']+f'-office-{number}.png');image.save(output);return output
+    finally:image.close()

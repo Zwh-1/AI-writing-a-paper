@@ -4,6 +4,13 @@ from test_workbench import client,project,file
 from test_document_reading import synthetic_slides
 from app import db,parsers,provider,tasks,rules,rule_workspace,rule_rebuild as rebuild,knowledge_units as units,model_install
 
+def completed_dispositions(data):
+    return {'covered_unit_ids':data['target_unit_ids'],'needs_context':[],'items':[
+        {'unit_id':unit['id'],'quote_unit_id':unit['id'],'purpose':'recommendation' if '必须' in unit['text'] else 'knowledge',
+         'scope':'abstract' if '摘要' in unit['text'] else 'global','conditions':[],'reason':'本测试按完整原文逐项记录处理范围与用途。','confidence':.99}
+        for unit in data['units'] if unit['id'] in data['target_unit_ids']]}
+
+
 
 @pytest.fixture(autouse=True)
 def local_models(monkeypatch):
@@ -11,7 +18,7 @@ def local_models(monkeypatch):
     monkeypatch.setattr(model_install,'status',lambda name:{**original(name),'ready':False})
 
 
-def fake_model(monkeypatch,unknown=False):
+def fake_model(monkeypatch,unknown=False,whole_unit=False):
     calls=[]
     def call(task,system,user,manifest,**kwargs):
         data=json.loads(user[user.find('{'):]);calls.append(data)
@@ -19,7 +26,7 @@ def fake_model(monkeypatch,unknown=False):
         items=[]
         for unit in data['units']:
             text=unit['text']
-            quote='摘要必须说明研究方法。' if '摘要必须说明研究方法。' in text else text.strip()
+            quote=text.strip() if whole_unit else '摘要必须说明研究方法。' if '摘要必须说明研究方法。' in text else text.strip()
             items.append({'unit_id':unit['id'],'quote':quote,'purpose':'recommendation','scope':'abstract','conditions':[],'reason':'依据完整原文中的明确表述。','confidence':.99})
         return {'text':db.dumps({'covered_unit_ids':data['target_unit_ids'],'needs_context':[],'items':items}),'run_id':None}
     monkeypatch.setattr(tasks,'model_call',call)
@@ -84,7 +91,7 @@ def test_rebuild_routes_complete_json_with_streaming_endpoint_defaults(client,mo
     def executor(task,system,user,manifest,images=None):
         observed.append((provider.config(),provider._REQUEST.get()['request_options']))
         body=json.loads(user[user.find('{'):])
-        return {'text':db.dumps({'covered_unit_ids':body['target_unit_ids'],'needs_context':[],'items':[]})}
+        return {'text':db.dumps(completed_dispositions(body))}
     monkeypatch.setattr(tasks,'model_call',lambda *args,**kwargs:model_routing.call(executor,*args,**kwargs))
     result=rebuild.request_batch(task,task['id'],plans[0],documents[original['id']],cfg,task['id'])
     assert result['complete'] and len(observed)==1
@@ -159,7 +166,7 @@ def test_invalid_model_output_retries_complete_pages_without_rebilling_completed
         body=json.loads(user[user.find('{'):]);calls.append(body['target_unit_ids'])
         if len(body['target_unit_ids'])>1:
             return {'text':bad_text}
-        return {'text':db.dumps({'covered_unit_ids':body['target_unit_ids'],'items':[],'needs_context':[]})}
+        return {'text':db.dumps(completed_dispositions(body))}
     monkeypatch.setattr(tasks,'model_call',fake)
     result=rebuild.request_batch(task,task['id'],batch,documents[original['id']],cfg,task['id'])
     assert result['complete'] and result['split_complete_original_units']
@@ -216,7 +223,7 @@ def test_grading_document_does_not_become_unconditional_requirement(client,monke
     from app import material_policy
     pid=project(client);original=file(client,pid,'A级标准：摘要必须说明研究方法。',role='rules')
     material_policy.set_usages(pid,original['id'],{'usages':['writing_guidance','grading'],'source_kind':'grading_criteria','note':'合成测试评分条件'})
-    fake_model(monkeypatch);result=run(pid)
+    fake_model(monkeypatch,whole_unit=True);result=run(pid)
     assert result['complete']
     assert all(row['state']!='machine_verified' for row in rule_workspace.entries(pid))
 
@@ -311,7 +318,7 @@ def test_request_unit_limit_splits_whole_sources_and_reuses_completed_checkpoint
     def fake(task,system,user,manifest,**kwargs):
         body=json.loads(user[user.find('{'):]);calls.append(body)
         assert len(body['target_unit_ids'])<=2
-        return {'text':db.dumps({'covered_unit_ids':body['target_unit_ids'],'items':[],'needs_context':[]})}
+        return {'text':db.dumps(completed_dispositions(body))}
     monkeypatch.setattr(tasks,'model_call',fake)
     result=rebuild.request_batch(task,task['id'],batch,docs[original['id']],cfg,task['id'])
     assert result['complete'] and len(calls)==2

@@ -7,8 +7,8 @@ import pytest
 
 from test_workbench import client  # noqa: F401
 from test_ai_runtime import live_task  # noqa: F401
-from test_paper_writing import manuscript, finish  # noqa: F401
-from test_paper_review_coverage import inner
+from test_paper_writing import finish  # noqa: F401
+from test_paper_review_coverage import inner, manuscript, base_manuscript  # noqa: F401
 from app import db, documents, paper_writing, provider, tasks
 from app.ai_runtime import parallel, policy
 from app.writing_agent import paper_pipeline, provider_adapter
@@ -119,10 +119,11 @@ def test_multiple_blocks_in_each_chapter_remain_ordered_and_keep_complete_overla
         section['document']={'type':'doc','content':[
             documents.text_document('本章原文'+str(index))['content'][0] for index in range(3)]}
     from app.paper_review_wire import expand
-    def budget(system,user):
-        payload=expand(inner(user))
+    from app import paper_review_sources
+    def budget(task,system,payload,manifest,cfg):
+        payload=expand(payload)
         return 1000000 if len(payload.get('passages',[]))>2 else 0
-    monkeypatch.setattr(paper_pipeline,'token_upper_bound',budget)
+    monkeypatch.setattr(paper_review_sources,'prepared_input_estimate',budget)
     original=provider_adapter.call;positions={};active=set();lock=threading.Lock()
     def call(owner,profile,system,payload,manifest,*args,**kwargs):
         if manifest['stage']!='paper_chunk':return original(owner,profile,system,payload,manifest,*args,**kwargs)
@@ -181,3 +182,56 @@ def test_callback_failure_observes_inflight_unknown_before_raising(live_task):
     with pytest.raises(provider.ProviderError,match='already sent unknown') as error:
         parallel.run(live_task,{'success':success,'unknown':unknown},on_result=completed)
     assert error.value.unknown and seen==['success']
+
+
+def test_cross_review_preserves_disabled_thinking_and_length_cannot_complete(manuscript,monkeypatch):
+    task,body,sections=review_case(manuscript)
+    original=provider_adapter.call;seen=[];progress=[]
+    original_session=paper_pipeline.profiles.for_session
+    def frozen_configuration(*args,**kwargs):
+        profile,config,key=original_session(*args,**kwargs)
+        return profile,{**config,'thinking_enabled':False,'reasoning_effort':None},key
+    monkeypatch.setattr(paper_pipeline.profiles,'for_session',frozen_configuration)
+    def call(owner,profile,system,payload,manifest,*args,**kwargs):
+        if manifest['stage']=='paper_cross_passages':
+            seen.append((payload,manifest))
+            raise provider.ProviderError('fixture archived output length failure')
+        return original(owner,profile,system,payload,manifest,*args,**kwargs)
+    monkeypatch.setattr(provider_adapter,'call',call)
+    with pytest.raises(provider.ProviderError,match='length failure'):
+        paper_pipeline.review(task,body,sections,lambda value:progress.append(deepcopy(value)))
+    assert len(seen)==1
+    payload,manifest=seen[0];options=manifest['request_options']
+    from app.provider_capabilities import options as validate_options
+    validated,_=validate_options(options)
+    assert validated.effective['thinking_enabled'] is False
+    assert validated.effective.get('reasoning_effort') is None
+    assert options['max_output_tokens']<=8192
+    assert {p['section_id'] for p in payload['passages']}=={s['section_id'] for s in sections}
+    assert progress and all(not value['coverage_complete'] for value in progress)
+    assert not progress[-1]['cross_passage_checks']
+
+
+@pytest.mark.parametrize('thinking,effort',[(False,None),(True,'low'),(True,'high')])
+def test_length_recovery_options_pass_real_provider_configuration(manuscript,monkeypatch,thinking,effort):
+    from app import review_length_recovery
+    from app.provider_capabilities import options as validate_options
+    task,body,sections=review_case(manuscript)
+    original_session=paper_pipeline.profiles.for_session
+    def frozen_configuration(*args,**kwargs):
+        profile,config,key=original_session(*args,**kwargs)
+        return profile,{**config,'thinking_enabled':thinking,'reasoning_effort':effort},key
+    monkeypatch.setattr(paper_pipeline.profiles,'for_session',frozen_configuration)
+    target=sections[-1]['section_id']
+    monkeypatch.setattr(review_length_recovery,'confirmed',lambda owner,sid:
+        [{'run_id':'priced-length-failure','scope_id':'older-parent'}] if sid==target else [])
+    original=provider_adapter.call;seen=[]
+    def call(owner,profile,system,payload,manifest,*args,**kwargs):
+        if manifest['stage']=='paper_chunk' and manifest.get('section_id')==target:
+            requested=manifest['request_options'];validated,_=validate_options(requested)
+            seen.append(validated.effective)
+        return original(owner,profile,system,payload,manifest,*args,**kwargs)
+    monkeypatch.setattr(provider_adapter,'call',call)
+    result=paper_pipeline.review(task,body,sections)
+    assert result['coverage_complete'] and seen
+    assert all(row['thinking_enabled'] is thinking and row.get('reasoning_effort')==effort for row in seen)

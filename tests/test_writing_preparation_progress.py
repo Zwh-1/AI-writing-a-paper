@@ -30,6 +30,9 @@ def test_cancellation_after_project_preparation_prevents_literature_and_model_ca
 
 
 def test_final_request_is_checked_again_after_catalogue_alignment(env, monkeypatch):
+    # This case targets the post-alignment gate; the nominal request must fit first.
+    configuration=tasks.provider.config
+    monkeypatch.setattr(tasks.provider,'config',lambda *args,**kwargs:{**configuration(*args,**kwargs),'context_limit':65536})
     monkeypatch.setattr(knowledge_service, 'prepare_writing', lambda *args, **kwargs: {
         'sources': [], 'knowledge_units': [], 'selected_unit_ids': [],
         'gaps': [], 'document_readings': [],
@@ -268,6 +271,7 @@ def test_watchdog_recognizes_real_phase_changes_at_the_same_rounded_percentage(m
     monkeypatch.setattr(tasks.time, 'time', lambda: 100.0 if stop.steps <= 1 else 120.0)
     monkeypatch.setattr(db, 'setting', lambda *args: 10)
     monkeypatch.setattr(db, 'one', row)
+    monkeypatch.setattr(db,'rows',lambda sql,params=():[row(sql,params)])
     monkeypatch.setattr(db, 'execute', lambda *args: None)
     monkeypatch.setattr(db, 'audit', lambda *args: audits.append(args))
     monkeypatch.setattr(tasks, 'exit_immediately', exit_worker)

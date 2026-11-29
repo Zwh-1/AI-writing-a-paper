@@ -14,19 +14,9 @@ def condition(rule):
     return decoded(rule.get('conditions', rule.get('condition_expression')), {})
 
 
-def incompatible(a, b):
-    if not a.get('rule_key') or (a['rule_key'], a['scope']) != (b.get('rule_key'), b['scope']): return False
-    if decoded(a.get('value')) == decoded(b.get('value')): return False
-    if not set(decoded(a.get('operations'), [])) & set(decoded(b.get('operations'), [])): return False
-    ca, cb = condition(a), condition(b)
-    if ca.get('op') == cb.get('op') == 'eq' and ca.get('field') == cb.get('field') and ca.get('value') != cb.get('value'): return False
-    if a['checker'] in ('word_min', 'word_max', 'word_range') and b['checker'] in ('word_min', 'word_max', 'word_range'):
-        def interval(r):
-            v = decoded(r['value'])
-            return (v['min'], v['max']) if r['checker'] == 'word_range' else (v, float('inf')) if r['checker'] == 'word_min' else (0, v)
-        lo, hi = interval(a); other_lo, other_hi = interval(b)
-        if max(lo, other_lo) <= min(hi, other_hi): return False
-    return True
+def incompatible(a,b):
+    from .rule_constraints import incompatible as compare
+    return compare(a,b)
 
 
 def policy(pid):
@@ -67,7 +57,7 @@ def resolve(pid, items):
     for item in items:
         if item['id'] in removed: continue
         row = deepcopy(item)
-        row['source_precedence'] = {'policy_hash': digest(selected), 'overrides': [d for d in decisions if d['preferred_rule_id'] == row['id']]}
+        row['source_precedence'] = {'policy_hash': digest(selected), 'rank':rank(item), 'overrides': [d for d in decisions if d['preferred_rule_id'] == row['id']]}
         result.append(row)
     return result, decisions
 

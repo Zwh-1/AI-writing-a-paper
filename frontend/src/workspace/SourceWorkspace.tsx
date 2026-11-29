@@ -86,6 +86,7 @@ export function SourceWorkspaceNavigation({
   const billing = resource.data?.billing;
   const blocked = !!billing?.paid_blocked;
   return (
+    <details className="source-relationships"><summary>资料关联与使用范围 <span>{resource.data ? `${resource.data.counts.active_files} 份原件 · ${resource.data.counts.references} 篇文献` : "正在读取关联"}</span>{blocked && <strong className="badge amber">模型任务受限</strong>}</summary>
     <WorkspaceNavigation
       className="source-workspace-nav"
       label="资料规则文献联动"
@@ -135,7 +136,7 @@ export function SourceWorkspaceNavigation({
           onClose={() => setLedger(false)}
         >
           <p className="muted mb">
-            账本按调用逐笔列出缺口。补齐服务商凭证或计价依据后，收费任务才会解除暂停；本地整理、核对与已有结果不受影响。
+            账本按费用类型汇总，可展开查看每笔调用的缺口。补齐服务商凭证或计价依据后，收费任务才会解除暂停；本地整理、核对与已有结果不受影响。
           </p>
           <ExpenseLedger
             pid={pid}
@@ -153,6 +154,7 @@ export function SourceWorkspaceNavigation({
         </p>
       )}
     </WorkspaceNavigation>
+    </details>
   );
 }
 
@@ -346,7 +348,7 @@ export function SourceFlowPanel({
       </div>
       {!resource.loading && !resource.error && !files.length && (
         <p className="muted">
-          当前范围没有关联原件。可在资料中心添加资料或调整用途。
+          当前范围没有关联原件。可在资料库添加资料或调整用途。
         </p>
       )}
       {files.length > 10 && (

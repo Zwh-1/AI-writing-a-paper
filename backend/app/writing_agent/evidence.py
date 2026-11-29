@@ -11,13 +11,18 @@ def create(pid,body):
     if kind not in KINDS or not isinstance(locator,dict):fail('INVALID_EVIDENCE','证据类型或定位无效')
     if origin=='code':
         if kind not in ('code_observation','test_definition'):fail('EVIDENCE_LEVEL','源码不能直接升级为运行或部署证据')
-        data=repository.read(pid,origin_id,locator.get('path',''),locator.get('line_start',1),locator.get('line_end',150))
+        data=repository.read(pid,origin_id,locator.get('path',''),locator.get('line_start',1),locator.get('line_end',150),
+            char_start=locator.get('char_start'),char_end=locator.get('char_end'))
         version=data['file_sha256'];payload={**data,'title':body.get('title',data['path'])}
     elif origin=='source':
         s=db.one('SELECT s.*,f.project_id,f.sha256 AS file_hash,f.role,f.extension FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(origin_id,pid))
         if not s:fail('NOT_FOUND','资料来源不属于本项目',404)
         if kind not in ('literature','material_observation','author_statement','test_definition'):fail('EVIDENCE_LEVEL','普通资料不能自动声称为实际执行记录')
-        version=digest([s['text'],s['file_hash']]);payload={'text':s['text'],'locator':db.loads(s['locator'],{}),'file_id':s['file_id'],'method':s['method']}
+        text=s['text'];start=locator.get('char_start');end=locator.get('char_end')
+        if start is not None or end is not None:
+            if type(start)is not int or type(end)is not int or not 0<=start<end<=len(text):fail('INVALID_RANGE','资料字符范围无效')
+            text=text[start:end]
+        version=digest([s['text'],s['file_hash']]);payload={'text':text,'locator':{**db.loads(s['locator'],{}),**locator},'file_id':s['file_id'],'source_role':s['role'],'method':s['method']}
         from ..material_policy import source_context,is_research
         file_={'id':s['file_id'],'role':s['role'],'extension':s['extension']}
         payload['material_use']=source_context(file_,'research' if is_research(file_) else 'guidance')
@@ -60,7 +65,10 @@ def create(pid,body):
     if not isinstance(conditions,list) or len(conditions)>30 or any(not isinstance(x,str) or len(x)>1000 for x in conditions):fail('INVALID_CONDITIONS','证据条件无效')
     eid=db.uid();sha=blob(payload)
     db.execute('INSERT INTO evidence_items VALUES(?,?,?,?,?,?,?,?,?,?,?)',(eid,pid,kind,origin,origin_id,version,db.dumps(locator),sha,db.dumps(conditions),'current',db.now()))
-    return get(pid,eid)
+    result=get(pid,eid)
+    from ..project_evidence_search import index_item
+    index_item(result)
+    return result
 
 def author_dependencies(pid,origin_id):
     for table in ('thesis_core_versions','section_contract_versions'):
@@ -136,6 +144,8 @@ def permission_stamp(pid,eid,_ancestors=None):
         f=db.one('SELECT f.* FROM files f JOIN sources s ON s.file_id=f.id WHERE s.id=?',(e['origin_id'],))
         if f:
             scope.extend([f['sha256'],f['active'],f['egress']]);queue=[f['id']];seen=set()
+            from ..material_policy import usages,source_kind
+            scope.extend([usages(f),source_kind(f)])
             while queue:
                 fid=queue.pop()
                 if fid in seen:continue
@@ -171,6 +181,12 @@ def for_model(item):
     elif item['origin_type']=='source':
         from ..source_payload import compact_locator
         result['payload']={key:value for key,value in payload.items() if key!='file_id'}
+        if item.get('project_id') and payload.get('file_id'):
+            original=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(payload['file_id'],item['project_id']))
+            if original:
+                from ..material_policy import is_research,source_context
+                result['payload']['material_use']=source_context(original,'research' if is_research(original) else 'guidance')
+                result['payload']['source_role']=original['role']
         result['payload']['locator']=compact_locator(payload.get('locator'));result['original_payload_hash']=item['payload_hash']
         if item.get('origin_id'):result['payload']['source_id']=item['origin_id']
     elif item['origin_type']=='artifact' and item['kind'] in ('test_run','deployment','data_result'):

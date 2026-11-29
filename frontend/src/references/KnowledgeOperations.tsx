@@ -849,7 +849,7 @@ export default function KnowledgeOperations({
                       {
                         (
                           {
-                            isolated: "恢复隔离副本",
+                            isolated: "从备份创建恢复副本",
                             fork: "导入新项目分支",
                             restore: "恢复尚不存在的原项目",
                           } as Row

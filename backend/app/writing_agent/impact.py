@@ -122,14 +122,28 @@ def resolve_manual(pid,sid,body):
 
 @db.read_session()
 def check_manifest(pid,manifest):
-    from ..knowledge_units import cache_inputs
-    # Every check is a new preflight. Share only input hashes across its reads;
+    from ..knowledge_lineage import validation_scope,in_validation_batch
+    # Every check is a new preflight. Share validated reads within this check;
     # later stages must observe source edits and fresh permission checks.
-    with cache_inputs(fresh=True):
+    with validation_scope(fresh=not in_validation_batch()):
         return _check_manifest(pid,manifest)
 
 
 def _check_manifest(pid,manifest):
+    if manifest.get('rule_package_id') or manifest.get('rule_application_plan'):
+        from ..rule_task_context import validate_manifest as validate_rule_sources
+        from fastapi import HTTPException
+        try:validate_rule_sources(pid,manifest)
+        except HTTPException as error:return ['规则或必要上下文：'+str(error.detail)]
+    if manifest.get('paper_plan'):
+        from ..paper_plan_runtime import validate_manifest
+        from fastapi import HTTPException
+        try:validate_manifest(pid,manifest,remote=bool(manifest.get('remote',True)))
+        except HTTPException as error:return ['全文方案：'+str(error.detail)]
+    if manifest.get('writing_session_id'):
+        session=db.one('SELECT policy_json FROM writing_sessions WHERE id=? AND project_id=?',(manifest['writing_session_id'],pid))
+        if not session or db.loads(session['policy_json'],{}).get('memory_context_revision',0)!=manifest.get('memory_context_revision',0):
+            return ['写作会话的记忆上下文代次']
     if manifest.get('project_memory'):
         from ..project_memory import validate_context
         from fastapi import HTTPException

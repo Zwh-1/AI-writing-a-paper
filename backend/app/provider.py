@@ -437,7 +437,7 @@ def pool_generate(system,user,images=None,on_retry=None):
     endpoints are exhausted.
     """
     from . import deepseek_pool
-    cfg=deepseek_pool.config()
+    cfg=deepseek_pool.execution_config()
     snapshot=_REQUEST.get() or {}
     endpoints=[] if cfg['strategy'].get('mode')=='manual' or snapshot.get('config',{}).get('provider_endpoint_id') or snapshot.get('route') not in (None,'deepseek') else deepseek_pool.endpoints()
     if not endpoints:
@@ -458,45 +458,46 @@ def pool_generate(system,user,images=None,on_retry=None):
             continue
         tried.append(ep)
     if not tried:raise ProviderError('端点断路器均处于冷却期，请稍后重试')
-    for ep in tried:
-        used_endpoint_ids.append(ep.get('id'))
-        # 故障切换到新端点时自动适配该 API 的计价结构，避免因缺失报价而阻断。
-        from . import deepseek_profiles
-        ep = deepseek_profiles._autobind_pricing(ep)
-        for attempt in range(same_retry+1):
-            last_attempt=attempt
-            try:
-                with _model_attempt(ep.get('id')):
-                    result,endpoint,key=_pool_generate_once(system,user,images,ep)
-                deepseek_pool.mark_success(ep.get('id'))
-                if strategy.get('mode')=='round_robin':
-                    deepseek_pool.rotate()
-                result['pool_used']='pool'
-                result['pool_endpoint']=endpoint.get('name') or endpoint.get('id')
-                result['pool_attempt']=attempt+1
-                return result
-            except ProviderError as e:
-                last_error=e
-                kind=deepseek_pool.classify_error(e)
-                deepseek_pool.mark_failure(ep.get('id'),kind or 'unknown')
-                if e.unknown:
-                    # Unknown outcome may have been charged: never replay.
-                    raise
-                if e.response_result is not None:
-                    # Partial output exists: preserve it, do not retry.
-                    raise
-                if not attempts_remaining():raise
-                failover_allowed=kind in strategy.get('failover_on',[])
-                if not failover_allowed:
-                    raise
-                from .retry_policy import wait_before_retry
-                wait_before_retry(e,attempt,ep=ep,on_retry=on_retry)
-                if attempt<same_retry:
-                    if not deepseek_pool._healthy(ep):break
-                    continue
-        # Exhausted this endpoint; rotate before trying the next.
-        if strategy.get('mode')=='round_robin':
-            deepseek_pool.rotate()
+    with deepseek_pool.schedule(tried) as scheduled:
+        for ep in scheduled:
+            used_endpoint_ids.append(ep.get('id'))
+            # 故障切换到新端点时自动适配该 API 的计价结构，避免因缺失报价而阻断。
+            from . import deepseek_profiles
+            ep = deepseek_profiles._autobind_pricing(ep)
+            for attempt in range(same_retry+1):
+                last_attempt=attempt
+                try:
+                    with _model_attempt(ep.get('id')):
+                        result,endpoint,key=_pool_generate_once(system,user,images,ep)
+                    deepseek_pool.mark_success(ep.get('id'))
+                    if strategy.get('mode')=='round_robin':
+                        deepseek_pool.rotate()
+                    result['pool_used']='pool'
+                    result['pool_endpoint']=endpoint.get('name') or endpoint.get('id')
+                    result['pool_attempt']=attempt+1
+                    return result
+                except ProviderError as e:
+                    last_error=e
+                    kind=deepseek_pool.classify_error(e)
+                    deepseek_pool.mark_failure(ep.get('id'),kind or 'unknown')
+                    if e.unknown:
+                        # Unknown outcome may have been charged: never replay.
+                        raise
+                    if e.response_result is not None:
+                        # Partial output exists: preserve it, do not retry.
+                        raise
+                    if not attempts_remaining():raise
+                    failover_allowed=kind in strategy.get('failover_on',[])
+                    if not failover_allowed:
+                        raise
+                    from .retry_policy import wait_before_retry
+                    wait_before_retry(e,attempt,ep=ep,on_retry=on_retry)
+                    if attempt<same_retry:
+                        if not deepseek_pool._healthy(ep):break
+                        continue
+            # Exhausted this endpoint; rotate before trying the next.
+            if strategy.get('mode')=='round_robin':
+                deepseek_pool.rotate()
     if last_error is not None:
         last_error.pool_endpoints_used=used_endpoint_ids
         raise last_error

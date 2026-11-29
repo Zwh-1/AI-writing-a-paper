@@ -136,6 +136,10 @@ def send_message(pid,cid,body):
     if research_mode is not None and research_mode not in ('standard','deep','auto'):raise HTTPException(422,'研究深度无效')
     conversation=store.get(pid,cid,'conversation');text=body.get('text','')
     if not isinstance(text,str) or not 1<=len(text.strip())<=30000:raise HTTPException(422,'消息须为1至30000字')
+    from .source_payload import legacy_token_upper_bound
+    config=provider.config()
+    if legacy_token_upper_bound(BASE_SYSTEM,text)+int(config.get('max_output_tokens',8192))+4096>int(config.get('context_limit',100000)):
+        raise HTTPException(422,{'code':'CHAT_MESSAGE_CONTEXT_EXCEEDED','message':'本条原话超过接口可用容量，请拆分消息或作为资料附件提供；尚未创建收费任务'})
     active=db.one("SELECT id FROM tasks WHERE project_id=? AND kind='studio' AND json_extract(payload,'$.action')='chat' AND json_extract(payload,'$.conversation_id')=? AND status IN ('queued','running','outcome_unknown')",(pid,cid))
     if active:raise HTTPException(409,'当前对话仍有请求未结束，请先查看任务结果')
     selected=body.get('file_ids',conversation['data'].get('file_ids',[]))
@@ -163,6 +167,8 @@ def send_message(pid,cid,body):
         if db.one("SELECT id FROM tasks WHERE project_id=? AND kind='studio' AND json_extract(payload,'$.action')='chat' AND json_extract(payload,'$.conversation_id')=? AND status IN ('queued','running','outcome_unknown')",(pid,cid)):raise HTTPException(409,'当前对话仍有请求未结束')
         store.save(pid,'conversation',{**conversation['data'],'agent_id':agent,'file_ids':selected,'product_refs':product_refs},cid,conversation['owner_id'],conversation['revision'])
         message=store.save(pid,'message',{'role':'user','text':text.strip(),'agent_id':agent,'file_ids':selected,'source_refs':product_refs},owner=cid)
+        from .memory_store import capture_message
+        capture_message(pid,message,section_id=body.get('section_id'))
         chosen=agent_snapshot(pid,agent)
         note_ids=body.get('note_ids',[])
         for identity in note_ids:store.notes.get(pid,identity)

@@ -2,15 +2,7 @@
 import re
 from . import rule_engine
 
-SECTION_LABELS = {
-    'abstract': ('中文摘要', '摘要'), 'abstract_en': ('英文摘要', 'Abstract'),
-    'introduction': ('绪论', '引言', '研究背景', '研究意义'),
-    'literature_review': ('文献综述', '研究现状'),
-    'methodology': ('研究方法', '相关技术介绍', '技术介绍', '理论基础'),
-    'system_design': ('系统设计', '需求分析', '架构设计', '功能模块设计'),
-    'implementation': ('系统实现', '功能实现'), 'testing': ('系统测试', '测试结果', '测试分析'),
-    'conclusion': ('总结与展望', '结论'), 'reference': ('参考文献', '书目'),
-}
+from .rule_registry import LABELS as SECTION_LABELS
 
 PROMPT = re.compile(r'AI\s*提示词|提示词模板|我是.{0,30}学生.{0,60}请|下面的语句.{0,30}(?:润色|AIGC)', re.I | re.S)
 COURSEWORK = re.compile(r'课堂(?:任务|练习)|上一节课|这节课和上节课|提交到超星|提交压缩包|学号\s*\+\s*姓名')

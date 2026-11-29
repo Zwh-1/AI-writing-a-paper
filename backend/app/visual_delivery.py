@@ -7,6 +7,7 @@ from xml.sax.saxutils import escape
 from fastapi import HTTPException
 
 ACTIVE=ContextVar('visual_vector_canvas',default=None)
+RASTER_SPEC=ContextVar('visual_raster_specification',default=None)
 DEFAULT={'width_mm':150.0,'minimum_text_pt':7.0,'target_dpi':300,'unit':'','x_label':'','y_label':'','legend':''}
 
 

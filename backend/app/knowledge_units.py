@@ -36,6 +36,30 @@ def digest(value):
     return hashlib.sha256(db.dumps(value).encode('utf-8')).hexdigest()
 
 
+def input_digest(value):
+    """Keep legacy fingerprint bytes while accelerating large string trees.
+
+    Floats, unusual keys and unsupported integer ranges retain stdlib JSON
+    semantics. Never change a historical input_hash to gain speed.
+    """
+    try:
+        import orjson
+        pending=[value]
+        while pending:
+            item=pending.pop();kind=type(item)
+            if kind is dict:
+                if any(type(key) is not str for key in item):return digest(value)
+                pending.extend(item.values())
+            elif kind in (list,tuple):pending.extend(item)
+            elif kind is int:
+                if not -(2**63)<=item<2**64:return digest(value)
+            elif kind not in (str,bool,type(None)):return digest(value)
+        encoded=orjson.dumps(value)
+    except (ImportError,TypeError):
+        return digest(value)
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def observation_scope(locator):
     """A complete read of an excerpt must never mean complete image coverage."""
     observed=locator.get('observation_locator',{})
@@ -78,15 +102,19 @@ def input_stamp(original):
     cache=_INPUT_CACHE.get();key=(original['id'],original['sha256'])
     if cache is not None and key in cache:return cache[key]
     from .document_observations import VERSION
-    sources=db.rows("SELECT id,text,method,locator FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id", (original['id'],))
+    # Locator metadata can contain complete layout observations (hundreds of MB
+    # across a project). Ordinary literature fingerprints never used it.
+    sources=db.rows("SELECT id,text,method FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id", (original['id'],))
     mapping=db.setting('document_observation_supersessions',{})
     source_ids={s['id'] for s in sources}
     related={key:value for key,value in mapping.items() if key in source_ids}
     base=[original['sha256'],db.rows('SELECT id,text,notes FROM pages WHERE file_id=? ORDER BY page_number',(original['id'],)),
           [{key:s[key] for key in ('id','text','method')} for s in sources]]
-    # Rule contexts and any document with observation replacements depend on
-    # coverage metadata too. Unrelated literature readings keep their versions.
-    value=digest(base) if original['role']!='rules' and not related else digest([VERSION,base,[(s['id'],s['locator']) for s in sources],related,
+    if original['role']!='rules' and not related:
+        value=input_digest(base)
+    else:
+        locators=db.rows("SELECT id,locator FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id",(original['id'],))
+        value=input_digest([VERSION,base,[(s['id'],s['locator']) for s in locators],related,
                    db.rows('SELECT id,images FROM pages WHERE file_id=? ORDER BY page_number',(original['id'],))])
     if cache is not None:cache[key]=value
     return value
@@ -152,7 +180,6 @@ def invalidate_file(pid,fid,note):
     propagate(pid,'file',fid,note)
 
 
-@db.atomic
 def build(pid, fid, strategy='paragraphs', engine=structure.ENGINE, activate=True, allow_material=False):
     original = file_record(pid, fid,allow_material)
     with security.safe_object(original['sha256']).open('rb') as content:
@@ -166,32 +193,40 @@ def build(pid, fid, strategy='paragraphs', engine=structure.ENGINE, activate=Tru
     old = db.one('SELECT * FROM knowledge_parses WHERE file_id=? AND input_hash=? AND engine=? AND strategy=?', (fid, stamp, engine, strategy))
     if old:
         if activate:
-            activate_parse(pid, old['id'])
+            with cache_inputs(fresh=True):activate_parse(pid,old['id'])
         return parse_detail(pid, old['id'])
     pages = structure.extract(original, engine)
-    parse_id = db.uid()
-    db.execute('INSERT INTO knowledge_parses(id,project_id,file_id,file_hash,input_hash,engine,strategy,created_at) VALUES(?,?,?,?,?,?,?,?)',
-               (parse_id, pid, fid, original['sha256'], stamp, engine, strategy, db.now()))
-    from .parsers import tokens
-    ordinal = 0
-    for page in pages:
-        for candidate in structure.candidates(page, strategy):
-            uid = db.uid(); ordinal += 1
-            db.execute('INSERT INTO knowledge_units(id,parse_id,ordinal,kind,text,content_hash,locator,heading_path,origin,issues) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                       (uid, parse_id, ordinal, candidate['kind'], candidate['text'], digest(candidate['text']), db.dumps(candidate['locator']), db.dumps(candidate['heading_path']), candidate['origin'], db.dumps(candidate['issues'])))
-            db.execute('INSERT INTO knowledge_unit_fts VALUES(?,?)', (uid, tokens(candidate['text'])))
-            index_chunks(uid, candidate['text'])
-    if activate:
-        activate_parse(pid, parse_id)
-    db.audit(pid, 'knowledge_parse_created', {'parse_id': parse_id, 'file_id': fid, 'units': ordinal, 'engine': engine, 'strategy': strategy})
-    return parse_detail(pid, parse_id)
+    with db.transaction():
+        latest=file_record(pid,fid,allow_material)
+        with cache_inputs(fresh=True):
+            if latest['sha256']!=original['sha256'] or input_stamp(latest)!=stamp:raise HTTPException(409,'提取期间原文或观察已变化，未提交旧结果')
+        concurrent=db.one('SELECT id FROM knowledge_parses WHERE file_id=? AND input_hash=? AND engine=? AND strategy=?',(fid,stamp,engine,strategy))
+        if concurrent:
+            if activate:activate_parse(pid,concurrent['id'])
+            return parse_detail(pid,concurrent['id'])
+        parse_id = db.uid()
+        db.execute('INSERT INTO knowledge_parses(id,project_id,file_id,file_hash,input_hash,engine,strategy,created_at) VALUES(?,?,?,?,?,?,?,?)',
+                   (parse_id, pid, fid, original['sha256'], stamp, engine, strategy, db.now()))
+        from .parsers import tokens
+        ordinal = 0
+        for page in pages:
+            for candidate in structure.candidates(page, strategy):
+                uid = db.uid(); ordinal += 1
+                db.execute('INSERT INTO knowledge_units(id,parse_id,ordinal,kind,text,content_hash,locator,heading_path,origin,issues) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                           (uid, parse_id, ordinal, candidate['kind'], candidate['text'], digest(candidate['text']), db.dumps(candidate['locator']), db.dumps(candidate['heading_path']), candidate['origin'], db.dumps(candidate['issues'])))
+                db.execute('INSERT INTO knowledge_unit_fts VALUES(?,?)', (uid, tokens(candidate['text'])))
+                index_chunks(uid, candidate['text'])
+        if activate:
+            activate_parse(pid, parse_id)
+        db.audit(pid, 'knowledge_parse_created', {'parse_id': parse_id, 'file_id': fid, 'units': ordinal, 'engine': engine, 'strategy': strategy})
+        return parse_detail(pid, parse_id)
 
 
 def parse_detail(pid, identity):
     parse = db.one('SELECT * FROM knowledge_parses WHERE id=? AND project_id=?', (identity, pid))
     if not parse:
         raise HTTPException(404, '解析版本不存在')
-    return {**parse, 'current_input': parse_current(parse), 'units': db.rows('SELECT id,ordinal,kind,content_hash,locator,origin,review_state,issues,length(text) AS characters FROM knowledge_units WHERE parse_id=? ORDER BY ordinal', (identity,))}
+    return {**parse, 'current_input': parse_current(parse),'engine_compatible':not str(parse['engine']).startswith('native-') or parse['engine']==structure.ENGINE,'latest_native_engine':structure.ENGINE,'parser_manifest':structure.native_contract(), 'units': db.rows('SELECT id,ordinal,kind,content_hash,locator,origin,review_state,issues,length(text) AS characters FROM knowledge_units WHERE parse_id=? ORDER BY ordinal', (identity,))}
 
 
 @db.atomic
@@ -536,3 +571,16 @@ def selection_api(pid: str, sid: str):
     if security.require_section(sid)['project_id'] != pid:
         raise HTTPException(404, '章节不属于本项目')
     return {'unit_ids': [r['unit_id'] for r in db.rows('SELECT unit_id FROM knowledge_selections WHERE section_id=?', (sid,))]}
+
+
+@router.post('/units/{uid}/assess-claim')
+@db.atomic
+def assess_claim_api(pid:str,uid:str,body:dict):
+    from .literature_evidence import assess
+    item=get(pid,uid)
+    claim=body.get('claim','');quote=body.get('quote','')
+    if not isinstance(claim,str) or not claim.strip() or len(claim)>6000 or not isinstance(quote,str) or quote not in item['text'] or not quote.strip():raise HTTPException(422,'论断或原文引句无效')
+    if body.get('expected_hash')!=item['content_hash'] or not item['current']:raise HTTPException(409,'原文版本已变化')
+    result=assess(claim,quote,item['text'],external=item['role'] in ('research','example'),section_role=item['locator'].get('section_role'))
+    identity=db.uid();db.execute('INSERT INTO knowledge_claim_checks VALUES(?,?,?,?,?,?,?,?,?,?,?)',(identity,pid,uid,item['content_hash'],claim,quote,db.dumps(result),result['support'],result['method'],'system',db.now()))
+    return {'id':identity,**result,'applies_only_to_claim':claim}

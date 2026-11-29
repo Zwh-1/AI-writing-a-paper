@@ -16,8 +16,10 @@ def prepare(pid,query,sid,limit=8,max_chars=60000,findings=None,max_bytes=None):
     for hit in findings['items']:
         if hit['file_id'] not in seen:
             seen.add(hit['file_id']);document_candidates.append({'file_id':hit['file_id'],'title':hit.get('reference_title') or hit['name'],'selection_basis':'retrieval_candidate_not_factual_support'})
-    records=[];gaps=[];passages=[];reading_contexts=[];stale_files=set();covered_files=set()
+    records=[];gaps=[];passages=[];reading_contexts=[];stale_files=set();covered_files=set();question_ranges=[]
     chapter_readings=db.rows("SELECT id,file_id FROM document_readings WHERE project_id=? AND section_id=? AND intent='research' ORDER BY (question=?) DESC,updated_at DESC",(pid,sid,query))
+    from .writing_isolation import enabled as independent_writing
+    if independent_writing(project_id=pid):chapter_readings=[]
     remaining=max_chars
     byte_remaining=max_bytes
     for row in chapter_readings:
@@ -58,7 +60,7 @@ def prepare(pid,query,sid,limit=8,max_chars=60000,findings=None,max_bytes=None):
         automatic=not chosen
         for item in document_candidates:
             if item['file_id'] not in chosen and item['file_id'] not in covered_files|stale_files:chosen.append(item['file_id'])
-        for fid in chosen:
+        for position,fid in enumerate(chosen):
             original=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
             from .material_policy import source_context
             if not original or not security.file_allows_remote(fid,pid) or not source_context(original,'research')['allowed_for_intent']:continue
@@ -83,11 +85,30 @@ def prepare(pid,query,sid,limit=8,max_chars=60000,findings=None,max_bytes=None):
             # The directory already gives exact character counts. Avoid reading
             # and decorating every unit of a document that cannot fit intact.
             total=sum(r['characters'] for r in directory['units'] if r['review_state']!='excluded')
-            if total>remaining+reclaimed:
-                gaps.append({'file_id':fid,'reason':f'整篇候选文献为{total}字，超过本次读取预算；未将检索片段冒充全文，请在文献阅读中选择章节并核对方法、条件、结果及局限'})
-                continue
-            if byte_remaining is not None and total>byte_remaining+reclaimed_bytes:
-                gaps.append({'file_id':fid,'reason':'完整候选文献超过本次字节预算，继续查找其他完整文献；未裁剪片段'})
+            if total>remaining+reclaimed or byte_remaining is not None and total>byte_remaining+reclaimed_bytes:
+                from .question_materials import read as read_question
+                question_budget=min(remaining,max(200,remaining//max(1,len(chosen)-position)))
+                question_bytes=None if byte_remaining is None else byte_remaining//max(1,len(chosen)-position)
+                rows,trace=read_question(pid,directory,query,findings['items'],question_budget,question_bytes)
+                question_ranges.append({'file_id':fid,**trace})
+                if not rows:
+                    gaps.append({'file_id':fid,'kind':'material_reading_required',
+                        'reason':f'整篇候选文献为{total}字，完整相关范围仍超出预算；未将检索片段冒充全文',
+                        'query':query,'reading_attempt':trace})
+                    continue
+                existing_ids={p['unit_id'] for p in existing}
+                for row in rows:
+                    if row['id'] in existing_ids:continue
+                    remaining-=len(row['text'])
+                    if byte_remaining is not None:byte_remaining-=len(row['text'].encode('utf-8'))
+                    passages.append({'id':row['id'],'unit_id':row['id'],'unit_hash':row['content_hash'],'parse_id':row['parse_id'],
+                        'file_id':fid,'file_hash':row['file_hash'],'locator':row['locator'],'text':row['text'],'char_start':0,'char_end':len(row['text']),
+                        'complete':True,'scope':'question_bound_reading_range','requested_scope_complete':True,'context_complete':True,
+                        'semantic_context_status':'unassessed','material_use':row['material_use'],'content_roles':row['content_roles'],
+                        'disputes':row['disputes'],'issues':row['issues']})
+                gaps.append({'file_id':fid,'kind':'semantic_assessment_required',
+                    'reason':'已按本次问题读取完整相关原文单元；未读范围保留，方法、条件和局限是否支持论断仍须核验',
+                    'reading_scope':trace})
                 continue
             rows=[units.get(pid,r['unit_id'],remote=True) for r in directory['units'] if r['review_state']!='excluded']
             total=sum(len(r['text']) for r in rows)
@@ -125,4 +146,4 @@ def prepare(pid,query,sid,limit=8,max_chars=60000,findings=None,max_bytes=None):
         contexts.append({**p,'status':'read','passages':[{'id':p['unit_id'],'text':p['text'],'locator':p['locator'],'char_start':p['char_start'],'char_end':p['char_end']}],
                          'semantic_context_complete':None,'reading_scope_note':'已读取文本不等于该论断已获得支持；适用条件、方法和局限必须单独核对'})
     return {'sources':sources,'knowledge_units':contexts,'gaps':gaps,'selected_unit_ids':selected,
-            'document_candidates':document_candidates,'document_readings':reading_contexts,'reading_policy':'document_first_no_fragment_fallback'}
+            'document_candidates':document_candidates,'document_readings':reading_contexts,'question_reading_ranges':question_ranges,'reading_policy':'document_first_no_fragment_fallback'}

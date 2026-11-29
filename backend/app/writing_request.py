@@ -120,7 +120,7 @@ def compact_model_context(context):
              'writing_examples','project_evidence','research_products',
              'existing_blocks','candidate_revision_context','paper_revision',
              'manuscript_state','available_visuals','rule_applications',
-             'chapter_materials','project_grounding','evidence_bundle'}
+             'chapter_materials','project_grounding','evidence_bundle','section_evidence_policy','section_evidence_assessment'}
     # Repeated applicability objects are secondary views of the literal rules.
     # Keep every field and exception in a shared literal value, with exact rule
     # indices identifying the aliases. This changes no canonical/local records.
@@ -615,6 +615,48 @@ def pack(context, knowledge, system, cfg):
         raise HTTPException(422, {'code': 'WRITING_CONTEXT_BUDGET_EXCEEDED',
                                   'message': message, 'context_budget': report})
     return report
+
+
+def fit_prepared_navigation(context,manifest,system,reserve=0):
+    """Archive completed-stage directories before refusing a later wire frame.
+
+    Original evidence text, rules, conditions, gaps and citation identities are
+    never removed. The completed understanding and argument plan remain model
+    input; their navigation copies have server-owned immutable receipts.
+    """
+    from .writing_flow import _stage_budget
+    from .writing_agent.common import blob
+    def fits():
+        budget=_stage_budget(system,context,manifest)
+        return budget['input_upper_bound']+budget['reserved_output']+reserve<=budget['context_limit']
+    if fits():return True
+    if not context.get('project_understanding'):return False
+    receipt=manifest.setdefault('prepared_navigation_receipts',{})
+    dossier=context.get('project_grounding')
+    if dossier:
+        receipt.setdefault('project_grounding',blob(dossier))
+        # The investigation question catalogue has already been answered. The
+        # observations retain unknown/partial states and every limitation.
+        keep=('schema','snapshot_id','readings','required_evidence_ids','gaps','coverage','source_binding_kind')
+        projected={key:deepcopy(dossier[key]) for key in keep if key in dossier}
+        projected.update(questions=[],understanding_already_prepared=True,
+            investigation_catalogue_receipt=receipt['project_grounding'])
+        projected['hash']=hashlib.sha256(db.dumps(projected).encode()).hexdigest()
+        context['project_grounding']=projected;manifest['project_grounding_hash']=projected['hash']
+    if fits():return True
+    assessment=context.get('section_evidence_assessment')
+    if assessment:
+        receipt.setdefault('section_evidence_assessment',blob(assessment))
+        context['section_evidence_assessment']={key:deepcopy(assessment[key]) for key in
+            ('schema','status','requirements','gaps','blocker','semantic_support') if key in assessment}
+    if fits():return True
+    bundle=context.get('evidence_bundle')
+    if bundle:
+        receipt.setdefault('evidence_bundle_directory',blob(bundle))
+        context['evidence_bundle']={key:deepcopy(bundle[key]) for key in ('schema','bundle_id','coverage','gaps','complete') if key in bundle}
+        context['evidence_bundle']['directory_archived_originals_in_context']=True
+    receipt['original_evidence_and_rules_retained']=True
+    return fits()
 
 
 def retain_manifest_budget(manifest, request_budget, stage_budget=None, **metadata):

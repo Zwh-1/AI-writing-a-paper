@@ -1,11 +1,15 @@
 """Lossless review JSON decoding and explicit receipts for undeclared coverage."""
 import json,re
-from pydantic import Field,StrictBool
+from copy import deepcopy
+from typing import Literal
+from pydantic import Field,StrictBool,ValidationError,field_validator
+from pydantic.json_schema import SkipJsonSchema
 from .. import provider
 from .models import Strict,Verification,Finding
 
 REVIEW_STAGES={'paper_chunk','paper_chunk_coverage','paper_cross_passages','paper_cross_coverage','paper_navigation'}
-KEYS={'findings','coverage_complete','summary','requests','receipts'}
+AUXILIARY_NOTE_FIELDS=('findings_note','coverage_complete_note','note')
+KEYS={'findings','coverage_complete','summary','requests','receipts',*AUXILIARY_NOTE_FIELDS}
 
 
 def _unique_object(pairs):
@@ -65,9 +69,21 @@ class BlockReceipt(Strict):
 class PaperFinding(Finding):
     suggested_revision:str|None=Field(default=None,max_length=4000)
 
+    @field_validator('node_id','sentence_id',mode='before')
+    @classmethod
+    def optional_location(cls,value):
+        # Null carries the same unlocated meaning as the existing omitted
+        # field default. Never infer an identity or alter required receipts.
+        return '' if value is None else value
+
 
 class PaperVerification(Verification):
     findings:list[PaperFinding]=Field(default_factory=list,max_length=150)
+    # Preserve optional returned commentary locally without changing the frozen
+    # requested contract or invalidating successful exact review cache keys.
+    note:SkipJsonSchema[str|None]=Field(default=None,max_length=20000)
+    findings_note:SkipJsonSchema[str|None]=Field(default=None,max_length=20000)
+    coverage_complete_note:SkipJsonSchema[str|None]=Field(default=None,max_length=20000)
 
 
 class CoverageResponse(PaperVerification):
@@ -120,3 +136,55 @@ def coverage_batches(task, initial_run_id, passages, cfg):
     for size in sizes:
         result.append(passages[offset:offset+size]);offset+=size
     return result
+
+
+class SeverityCorrection(Strict):
+    finding_index:int=Field(ge=0,strict=True)
+    severity:Literal['blocker','warning','info']
+    reason:str=Field(min_length=1,max_length=1000)
+
+
+class SeverityCorrections(Strict):
+    severities:list[SeverityCorrection]=Field(min_length=1,max_length=150)
+
+
+SEVERITY_REPAIR_NOTE='仅修复已返回审查中不合法的severity枚举。依据给定发现的原文判断严重程度，只能选blocker、warning或info；不要重新审查、删改发现、改变覆盖声明或声称已人工通过。只返回JSON对象：{"severities":[{"finding_index":给定索引,"severity":"warning","reason":"分类理由"}]}。每个给定索引必须且只能返回一次，不添加其他索引。'
+
+
+def verification_with_severity_repair(value, repair, *, response_model=PaperVerification):
+    """Ask for an explicit model classification only for invalid severity fields."""
+    try:
+        return response_model.model_validate(value).model_dump(exclude_none=True), None
+    except ValidationError as error:
+        errors=error.errors()
+        if (not errors or any(row['type']!='literal_error' or len(row['loc'])!=3
+                or row['loc'][0]!='findings' or type(row['loc'][1]) is not int
+                or row['loc'][2]!='severity' for row in errors)):
+            raise
+        indexes=sorted({row['loc'][1] for row in errors})
+    request={'invalid_findings':[{'finding_index':index,'finding':deepcopy(value['findings'][index])}
+                                  for index in indexes],
+             'policy':'保留全部发现及原覆盖声明；仅为这些非法枚举给出显式模型分类，不补写事实或人工批准。'}
+    returned, run_id=repair(request)
+    corrections=SeverityCorrections.model_validate(returned).model_dump()['severities']
+    observed=[row['finding_index'] for row in corrections]
+    if len(observed)!=len(set(observed)) or set(observed)!=set(indexes):
+        raise ValueError('严重程度修复须逐一且仅一次对应全部非法字段')
+    revised=deepcopy(value)
+    for row in corrections:revised['findings'][row['finding_index']]['severity']=row['severity']
+    parsed=response_model.model_validate(revised).model_dump(exclude_none=True)
+    receipt={'method':'bounded_model_severity_enum_repair','run_id':run_id,
+        'original_values':{str(index):deepcopy(value['findings'][index]['severity']) for index in indexes},
+        'corrections':corrections,'findings_text_unchanged':True,'coverage_unchanged':True,
+        'human_approval':False}
+    return parsed,receipt
+
+
+def coverage_with_severity_repair(value, expected, repair):
+    """Retain exact read receipts and permit only explicit severity classification."""
+    probe=deepcopy(value)
+    if isinstance(probe,dict):probe['findings']=[]
+    # Fail before any paid classification if identities or coverage are invalid.
+    validate_receipts(probe,expected)
+    parsed,receipt=verification_with_severity_repair(value,repair,response_model=CoverageResponse)
+    return validate_receipts(parsed,expected),receipt

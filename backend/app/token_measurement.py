@@ -44,7 +44,8 @@ def check(prepared,cfg):
     if len(canonical(prepared.body).encode())>32*1024*1024:raise ValueError('实际请求超过32MiB物理大小上限')
     limit=int(cfg.get('context_limit',100000))
     if value.input_budget_value+value.reserved_output>limit:
-        raise ValueError(f'实际端点请求容量不足；输入估算{value.input_budget_value}、输出预留{value.reserved_output}、接口上限{limit}，'
+        from .context_runtime import ContextCapacityError
+        raise ContextCapacityError(f'实际端点请求容量不足；输入估算{value.input_budget_value}、输出预留{value.reserved_output}、接口上限{limit}，'
                          '包含消息、工具、响应Schema和输出预留，未发送请求')
     return value
 

@@ -16,12 +16,19 @@ from app import knowledge_units, rule_pipeline, rules, writing_retrieval, model_
 from app import resource_refs, asset_service, research_records
 
 
-def pdf_bytes():
+def pdf_bytes(pages=1,text="Native source text"):
     output = io.BytesIO()
     document = canvas.Canvas(output)
-    document.drawString(30, 700, 'Native source text')
+    for _ in range(pages):
+        document.drawString(30,700,text);document.showPage()
     document.save()
     return output.getvalue()
+
+
+def physical_original(pid,text='Native incomplete paragraph',role='research',pages=2):
+    original,_=parsers.register_file(pid,'physical-'+db.uid()+'.pdf',pdf_bytes(pages,text),role)
+    parsers.parse_file(original['id'],native_only=True)
+    return db.one('SELECT * FROM files WHERE id=?',(original['id'],))
 
 
 def result(pid, original, texts):
@@ -66,7 +73,7 @@ def test_upload_advanced_parser_reaches_service_and_waits_for_adoption(client, m
 def test_adopted_layout_drives_summary_and_writing_evidence(client, monkeypatch):
     pid = project(client)
     sid = section(client, pid)
-    original = file(client, pid, 'Native incomplete paragraph')
+    original = physical_original(pid,'Native incomplete paragraph')
     old_summary = material_summary.source(original['id'])[2]
     record = result(pid, original, ['Zirconium sample measured twelve observations.', 'The method only covers a laboratory setting.'])
     adopted = parsing.adopt(pid, record['id'], record['revision'])
@@ -86,7 +93,7 @@ def test_adopted_layout_drives_summary_and_writing_evidence(client, monkeypatch)
 
 def test_adopted_rules_supersede_native_and_historical_sources_without_deletion(client):
     pid = project(client)
-    original = file(client, pid, '参考文献必须不少于十篇。', role='rules')
+    original = physical_original(pid,'Native reference requirement',role='rules')
     native = db.rows('SELECT * FROM sources WHERE file_id=?', (original['id'],))
     first = result(pid, original, ['参考文献必须不少于二十篇。', '摘要必须明确说明研究方法。'])
     parsed = parsing.adopt(pid, first['id'], first['revision'])
@@ -101,9 +108,9 @@ def test_adopted_rules_supersede_native_and_historical_sources_without_deletion(
     assert parsing.adopt(pid, first['id'], first['revision'])['unchanged']
     assert len(db.rows("SELECT * FROM sources WHERE method='advanced_layout'")) == 2
     assert knowledge_units.parse_current(db.one('SELECT * FROM knowledge_parses WHERE id=?', (parsed['parse_id'],)))
-    second = result(pid, original, ['参考文献必须不少于三十篇。'])
+    second = result(pid, original, ['参考文献必须不少于三十篇。','本页仅提供补充说明。'])
     parsing.adopt(pid, second['id'], second['revision'])
-    assert [s['text'] for s in rule_pipeline.source_scope(pid)] == ['参考文献必须不少于三十篇。']
+    assert [s['text'] for s in rule_pipeline.source_scope(pid)] == ['参考文献必须不少于三十篇。','本页仅提供补充说明。']
     assert all(db.one('SELECT id FROM sources WHERE id=?', (s['id'],)) for s in native + scoped)
     assert not parsing.result_preview(pid, first['id'])['adopted']
     assert parsing.result_preview(pid, second['id'])['adopted']
@@ -125,7 +132,7 @@ def test_old_adopted_rule_layout_can_be_migrated_and_native_changes_invalidate_i
 
 def test_parse_preview_enforces_scope_pagination_and_revision(client):
     pid = project(client)
-    original = file(client, pid)
+    original = physical_original(pid)
     record = result(pid, original, ['Page one', 'Page two'])
     prefix = f'/api/v2/projects/{pid}/parsing/results/{record["id"]}'
     preview = client.get(prefix, params={'offset': 1, 'limit': 1})

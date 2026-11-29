@@ -12,7 +12,7 @@ export function useResource(pid:string,p:string|null,epoch=0){
   const [data,setData]=useState<any>(null),[error,setError]=useState('');
   const serial=useRef(0);
   const reload=useCallback(async()=>{if(!pid||!p)return;const n=++serial.current;try{const d=await get(pid,p);if(n===serial.current){setData(d);setError('');}}catch(e){if(n===serial.current)setError((e as Error).message);}},[pid,p]);
-  useEffect(()=>{serial.current++;setData(null);},[pid,p]);
+  useEffect(()=>{serial.current++;setData(null);setError('');return()=>{serial.current++;};},[pid,p]);
   useEffect(()=>{void reload();},[reload,epoch]);
   return {data,error,reload};
 }

@@ -55,7 +55,11 @@ def test_citations_link_to_exact_bookmarked_reference_and_keep_readable_text(cli
     assert not simple.xpath('//w:instrText|//w:fldChar|//w:pPr/w:numPr',namespaces=NS)
     assert navigation_report(folder/'论文_检测提交版.docx')['citation_links']==3
     text=(folder/'论文_检测提交版.txt').read_text('utf-8')
-    assert all(token in text for token in ('第一段：申请进入系统。','第二段：授权在返回前复核。','甲作者','乙作者'))
+    assert all(token in text for token in ('第二段：授权在返回前复核。','甲作者','乙作者'))
+    first=next(line for line in text.splitlines() if line.startswith('第一段：申请进入系统'))
+    assert first.endswith('。') and first.count('。')==1
+    if style=='numeric':assert first=='第一段：申请进入系统[1][2][1]。'
+    assert report['citations_after_punctuation']==0
     metadata=json.loads((folder/'检查报告.json').read_text('utf-8'))
     assert metadata['submission_copy']['platform_detection_result']=='not_run'
     with ZipFile(folder/'论文交付包.zip') as archive:

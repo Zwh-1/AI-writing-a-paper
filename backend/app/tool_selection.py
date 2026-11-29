@@ -1,17 +1,24 @@
 """Deterministic selection within an already frozen and authorized catalog."""
 from .ai_contracts import digest,canonical
+from .task_runtime.tool_contracts import name as contract_name, canonical_contract
 from fastapi import HTTPException
 
 
-def name(tool):return (tool.get('function') or tool).get('name')
+def name(tool):return contract_name(tool)
 
 
 def select(task,purpose,frozen_catalog,question,required_tools=(),budget=24000):
     from .parsers import tokens
     words=set(tokens(question).split());required=set(required_tools)
-    available={name(t):t for t in frozen_catalog}
+    wire=list(frozen_catalog)
+    contracts=[]
+    for tool in wire:
+        contract=canonical_contract(tool)
+        contract['_wire']=tool
+        contracts.append(contract)
+    available={name(t):t for t in contracts}
     if required-set(available):raise HTTPException(409,{'code':'REQUIRED_TOOL_UNAVAILABLE','message':'必需工具不在当前授权目录内'})
-    ranked=sorted(frozen_catalog,key=lambda t:(name(t) not in required,
+    ranked=sorted(contracts,key=lambda t:(name(t) not in required,
         -len(words&set(tokens(canonical(t)).split())),name(t)))
     selected=[];deferred=[];used=0;reasons={}
     for tool in ranked:
@@ -23,15 +30,16 @@ def select(task,purpose,frozen_catalog,question,required_tools=(),budget=24000):
         if identity not in required and not relevant:
             deferred.append({'name':identity,'reason':'unrelated'});continue
         selected.append(tool);used+=size;reasons[identity]='required' if identity in required else 'question_relevance'
-    receipt={'version':'task_catalog_v1','catalog_hash':digest(frozen_catalog),'schema_hash':digest(selected),'purpose':purpose,
+    wire_selected=[t['_wire'] for t in selected]
+    receipt={'version':'task_catalog_v1','catalog_hash':digest(contracts),'schema_hash':digest(wire_selected),'purpose':purpose,
         'selected_aliases':[name(t) for t in selected],'required':sorted(required),'reasons':reasons,'bytes':used,'deferred':deferred}
     if task:
         from .task_transitions import active_owner
         owner=active_owner()
         if owner and owner['id']==task['id']:
             from .context_receipts import save
-            receipt['receipt_ref']=save(task,purpose,'tool_catalog',{'selection':receipt,'selected':selected,'catalog_hash':digest(frozen_catalog)},scope_key=digest([purpose,question,frozen_catalog]))
-    return selected,receipt
+            receipt['receipt_ref']=save(task,purpose,'tool_catalog',{'selection':receipt,'selected':wire_selected,'catalog_hash':digest(contracts)},scope_key=digest([purpose,question,contracts]))
+    return wire_selected,receipt
 
 
 def discover(catalog,query,limit=8):

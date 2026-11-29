@@ -139,7 +139,7 @@ def load(snapshot,identity,resource=None):
     entry=next((x for x in snapshot['catalogue'] if x['id']==identity),None)
     if not entry:raise HTTPException(404,'技能不在本任务冻结目录内')
     from .project_skill_bundles import validate_access,resource_index
-    validate_access(entry)
+    validate_access(entry,resource)
     if resource:
         name=PurePosixPath(resource)
         if name.is_absolute() or '..' in name.parts or '\\' in resource:raise HTTPException(403,'技能资源路径越界')
@@ -207,6 +207,13 @@ def enrich(task,system,user,manifest):
                       'standards':row.get('standards',[]),'project_standards':row.get('project_standards'),
                       'contracts':row.get('contracts',[]),'validators':row.get('validators',{})})
     if parts:system+='\n\n'+'\n\n'.join(parts)
+    guidance=None
+    if any(r['id']=='project-thesis-rules' for r in selected):
+        from .rule_guidance import prepare as prepare_rule_guidance
+        addition,guidance=prepare_rule_guidance(task,snap,manifest,max(0,setting['max_input_bytes']-used))
+        if addition:
+            system+=addition;used+=len(addition.encode())
+    manifest={**manifest,**({'rule_guidance':guidance} if guidance else {})}
     return system,{**manifest,'skills_usage':usage,'skills_input_bytes':used,'skills_stage':stage,
                    'skills_selection_hash':selection_hash,'skills_system_hash':_hash(system.encode())}
 
@@ -268,8 +275,8 @@ def export_project_skills(pid):
     from starlette.background import BackgroundTask
     security.require_project(pid)
     from . import project_skill_bundles, rule_skill_summaries
-    if not rule_skill_summaries.status(pid)['summary_current']:
-        raise HTTPException(409,'当前规则包没有可用的AI写作指南，请先生成或更新指南')
+    # A literal source guide is always available; paid AI summaries are optional.
+    security.require_project(pid)
     temporary=Path(tempfile.mkdtemp(prefix='project-thesis-skills-'))
     root=temporary/'skills';archive=temporary/'project-thesis-skills.zip'
     try:

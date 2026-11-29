@@ -1,3 +1,4 @@
+import RuleUseTrace from "./RuleUseTrace";
 import { BookOpen, CheckCircle2, FileSearch, GitBranch, ShieldCheck } from "lucide-react";
 import ProductLink from "../products/ProductLink";
 import type { Row } from "../workspace/types";
@@ -11,7 +12,7 @@ const purposes: Record<string, string> = {
   code_observation: "源码观察", test_definition: "测试定义", test_run: "运行记录", deployment: "部署记录",
   data_result: "研究结果记录", author_statement: "作者说明", guidance_observation: "写作指导",
   material_observation: "资料原文", fact: "已登记研究事实", analysis: "统计分析", note: "研究笔记",
-  asset: "研究资产", summary: "资料总结", execution: "执行产物", rule: "论文规则",
+  asset: "研究资产", summary: "资料总结", execution: "执行产物", rule: "写作规范",
 };
 const roles: Record<string, string> = { claim_and_analysis: "提出主张并分析", evidence_and_interpretation: "说明证据与结果", limitations: "解释局限", definition: "界定范围", method_and_rationale: "说明方法与理由" };
 const relations: Record<string, string> = { supports: "支持前段", requires: "以前段为前提", derives: "推导结论", contrasts: "对比前段", limits: "限定前段", explains: "继续解释" };
@@ -36,6 +37,7 @@ function usedEntry(row: Row, bundle: Row) {
   const ref = row.source_ref;
   if (!use || !ref) return false;
   return array(use.resource_refs).some((r) => r.type === ref.type && r.id === ref.id) ||
+    (row.evidence_id && (use.evidence_ids ?? []).includes(row.evidence_id)) ||
     (ref.type === "source" && (use.source_ids ?? []).includes(ref.id)) ||
     (ref.type === "unit" && (use.knowledge_unit_ids ?? []).includes(ref.id)) ||
     (ref.type === "evidence" && (use.evidence_ids ?? []).includes(ref.id)) ||
@@ -52,7 +54,7 @@ function SourceEntry({ pid, sectionId, row, used, group }: { pid: string; sectio
     <p className="writing-source-location">{purpose}{location ? ` · ${location}` : ""}</p>
     {!!row.conditions?.length && <p className="writing-source-conditions">适用条件：{row.conditions.map((value: unknown) => typeof value === "string" ? value : JSON.stringify(value)).join("；")}</p>}
     <div className="writing-source-actions">
-      {ref?.type && ref?.id && <ProductLink pid={pid} sectionId={sectionId} kind={ref.type} identity={ref.id} label="打开来源" />}
+      {ref?.type && ref?.id && <ProductLink pid={pid} sectionId={sectionId} kind={ref.type === "code_range" && row.evidence_id ? "evidence" : ref.type} identity={ref.type === "code_range" && row.evidence_id ? row.evidence_id : ref.id} label="打开来源" />}
       {row.text && <details className="writing-source-text"><summary>查看本次读取的原文</summary><blockquote>{row.text}</blockquote></details>}
     </div>
   </article>;
@@ -88,6 +90,14 @@ export default function EvidenceTrace({ pid, sectionId, bundle, quality, argumen
   return <details className={`writing-evidence-trace${compact ? " compact" : ""}`} aria-label="写作素材与核验轨迹">
     <summary><span><FileSearch size={16} />素材与写作核验</span><span className="writing-trace-caption">{bundle ? `已读 ${read} 项 · ${usageRecorded ? `已用 ${used} 项` : "使用情况尚未登记"}` : statusLabel(quality?.status)}{gaps.length ? ` · 待补 ${gaps.length} 项` : ""}</span></summary>
     <div className="writing-trace-body">
+      <RuleUseTrace quality={quality} />
+      {quality?.section_evidence_policy && <section className="writing-trace-quality" aria-label="章节证据策略">
+        <strong>本章证据要求</strong>
+        <p>{quality.section_evidence_policy.code_required ? "具体实现主张需要当前项目源码依据。" : "按具体主张选择依据，本章没有统一的代码数量门槛。"}</p>
+        {array(quality.section_evidence_assessment?.requirements).map(requirement => <p key={requirement.id}>{requirement.description}：{requirement.evidence_ids?.length ? "原文已提供，仍需核查支持性" : "需要补充或读取"}</p>)}
+        {array(quality.section_evidence_assessment?.gaps).map((gap,index) => <p key={index}>{gap.reason}</p>)}
+        {quality.project_understanding?.fact_card_cache_hits > 0 && <p>复用了 {quality.project_understanding.fact_card_cache_hits} 项已重新核查来源的项目理解；本稿审查仍独立进行。</p>}
+      </section>}
       {bundle && <>
         <dl className="writing-trace-stats" aria-label="素材检索与使用统计">
           <div><dt>检索命中</dt><dd>{hits ?? "—"}<small>项候选</small></dd></div>

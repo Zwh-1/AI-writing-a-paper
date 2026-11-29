@@ -62,7 +62,7 @@ export default function InvestigationPanel({ pid, act, onChanged, onTaskOpen }: 
   }
   const session = investigation.session;
   return <details className="investigation-panel" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary><strong>共享调查</strong><span>{session?.data.topic || "主题、资料、会话与任务历史"}</span><small>{session ? `${session.data.file_ids.length} 份资料 · ${session.tasks?.length || 0} 个任务` : "首次生成或发送时自动建立会话"}</small></summary>
+    <summary><strong>当前研究主题</strong><span>{session?.data.topic || "主题、资料、会话与任务历史"}</span><small>{session ? `${session.data.file_ids.length} 份资料 · ${session.tasks?.length || 0} 个任务` : "首次生成或发送时自动建立会话"}</small></summary>
     <section className="investigation-panel-body" aria-label="共享调查与任务历史">
       {(error || investigation.error) && <p role="alert">{error || investigation.error}</p>}
       <div className="investigation-panel-controls">
@@ -77,7 +77,7 @@ export default function InvestigationPanel({ pid, act, onChanged, onTaskOpen }: 
       </select></label>
       <details className="investigation-panel-materials"><summary>优先资料（已选 {fileIds.length}/20）</summary>
         {files.map(file => <label key={file.id}><input type="checkbox" checked={fileIds.includes(file.id)} disabled={file.egress === "local_only" || file.status !== "ready" || (!fileIds.includes(file.id) && fileIds.length >= 20)} onChange={event => setFileIds(ids => event.target.checked ? [...ids, file.id] : ids.filter(id => id !== file.id))}/>{file.name}{file.egress === "local_only" ? " · 仅本地" : file.status !== "ready" ? " · 尚未就绪" : ""}</label>)}
-        {!files.length && <p>可在资料中心导入项目资料。</p>}
+        {!files.length && <p>可在资料库导入项目资料。</p>}
       </details>
       <div className="investigation-panel-actions"><button className="btn" disabled={busy || investigation.loading || Boolean(investigation.error) || !topic.trim()} onClick={() => void save()}>{busy ? "保存中…" : "保存共享内容"}</button>
         <span>保存不调用模型。原有生成和发送按钮会使用已保存的主题与资料。</span>

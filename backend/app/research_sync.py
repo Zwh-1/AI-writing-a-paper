@@ -86,6 +86,9 @@ def apply(pid, packet):
         remote_hash=fingerprint(row)
         if local and fingerprint(local)==remote_hash:continue
         safe=local is None or row['kind']!='message' and packet.get('base',{}).get(identity)==fingerprint(local)
+        if local and row['kind']=='note':
+            local_data=db.loads(local['data'],{});remote_data=db.loads(row['data'],{})
+            if local_data.get('memory_kind') and local_data!=remote_data:safe=False
         if not safe:
             conflict_id=db.uid()
             db.execute('INSERT INTO research_sync_conflicts VALUES(?,?,?,?,?,?,?,?,?)',(conflict_id,pid,identity,db.dumps(local),db.dumps(row),fingerprint(local),'open',None,db.now()))
@@ -104,6 +107,12 @@ def apply(pid, packet):
 
 
 def _put(pid,row,local):
+    from .memory_store import protect as protect_memory,changed as memory_changed
+    data=db.loads(row['data'],{})
+    if not local and row['kind']=='note' and data.get('memory_kind'):
+        data={**data,'memory_state':'candidate','confirmation':'imported_unconfirmed','actor':'imported'}
+    data=protect_memory(row['kind'],data,local,importing=True)
+    row={**row,'data':db.dumps(data)}
     if local:
         db.execute('INSERT OR IGNORE INTO studio_versions VALUES(?,?,?,?,?)',(db.uid(),local['id'],local['revision'],local['data'],db.now()))
         revision=max(local['revision']+1,row['revision'])
@@ -115,6 +124,7 @@ def _put(pid,row,local):
     db.execute('INSERT OR IGNORE INTO research_sync_history VALUES(?,?,?,?,?,?)',(db.uid(),pid,row['id'],refs.digest(branch),db.dumps(branch),db.now()))
     from .knowledge_lineage import changed
     changed(pid,row['kind'],row['id'],'研究记录已同步，派生内容需复查')
+    memory_changed(records.get(pid,row['id'],include_deleted=True),'synced',actor='imported')
 
 
 def conflicts(pid):

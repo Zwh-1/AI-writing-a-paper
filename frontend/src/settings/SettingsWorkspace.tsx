@@ -1,4 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useWorkspaceLocation } from "../workspace/WorkspaceContext";
+import { useApp } from "../core/WorkbenchContext";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Search, type LucideIcon } from "lucide-react";
 import "./settingsWorkspace.css";
 
@@ -19,8 +21,20 @@ export default function SettingsWorkspace({
   sections: SettingsSection[];
   compact?: boolean;
 }) {
-  const [active, setActive] = useState(sections[0].id);
-  const [visited, setVisited] = useState([sections[0].id]);
+  const { pid } = useApp();
+  const workspace = useWorkspaceLocation(
+    pid || "global",
+    compact ? "models" : "settings",
+  );
+  const requested =
+    workspace.location.view === "runtime"
+      ? "documents"
+      : workspace.location.view;
+  const initial = sections.some((section) => section.id === requested)
+    ? requested!
+    : sections[0].id;
+  const [active, setActive] = useState(initial);
+  const [visited, setVisited] = useState([initial]);
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const current = sections.find((section) => section.id === active)!;
@@ -31,6 +45,7 @@ export default function SettingsWorkspace({
   );
   function select(id: string) {
     setActive(id);
+    workspace.update({ view: id });
     setVisited((previous) =>
       previous.includes(id) ? previous : [...previous, id],
     );
@@ -38,6 +53,14 @@ export default function SettingsWorkspace({
       heading.current?.focus({ preventScroll: true }),
     );
   }
+  useEffect(() => {
+    if (requested && sections.some((section) => section.id === requested)) {
+      setActive(requested);
+      setVisited((previous) =>
+        previous.includes(requested) ? previous : [...previous, requested],
+      );
+    }
+  }, [requested]);
   return (
     <div
       className={`preferences-workspace${compact ? " preferences-models" : ""}`}

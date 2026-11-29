@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from . import db, provider, security,provider_identity
+from . import expense_ledger_read
 
 router = APIRouter()
 DEFAULT_POLICY = {'require_pricing_basis': True, 'block_on_unresolved': True}
@@ -53,6 +54,10 @@ def append(pid, kind, content, rid=None, document=None):
 
 
 def source_for(cfg, credential_hash):
+    return expense_ledger_read.source(cfg, credential_hash, _source_for)
+
+
+def _source_for(cfg, credential_hash):
     """Accept a scoped stored tariff or the existing reproducible account formula.
 
     Also accepts an endpoint-embedded pricing basis produced by the adaptive
@@ -278,12 +283,11 @@ def estimate_basis(run, meta, usage, *, configuration=None, projection=None):
     if not proof and evidence.get('method')=='verified_account_reference_upper_estimate' and evidence.get('basis'):
         # A timestamp is only a pointer. Recover the original full scoped
         # observation and the explicit run membership from the audit trail.
-        for record in db.rows("SELECT id,detail FROM audit WHERE project_id=? AND action='autopilot_scoped_reference_pricing' AND json_extract(detail,'$.evidence.captured_at')=?",(run['project_id'],evidence['basis'])):
-            saved=db.loads(record['detail'],{})
-            matched=any(item.get('id')==run['id'] and item.get('estimate')==run['cost'] for item in saved.get('updated_completed_run_estimates',[]))
+        for audit_id, saved, members in expense_ledger_read.pricing_audits(run['project_id'], evidence['basis']):
+            matched=run['cost'] in members.get(run['id'], [])
             if matched:
                 source=source_for({**cfg,**rates,'currency':evidence.get('currency'),'pricing_evidence':saved.get('evidence',{})},identity['credential_hash'])
-                if source:proof={**source,'audit_record_id':record['id']};break
+                if source:proof={**source,'audit_record_id':audit_id};break
     return {'formula': '(input_tokens × input_price + output_tokens × output_price) / 1000000', **rates,
             'recomputed': expected, 'source': proof,
             'estimate_only': True} if proof else None
@@ -314,8 +318,6 @@ def unsupported_cost_runs(pid):
     and everything else is settled from the row's own evidence markers.
     """
     cached = _UNSUPPORTED_CACHE
-    if cached['project'] == pid and time.monotonic() - cached['at'] < UNSUPPORTED_CACHE_SECONDS:
-        return list(cached['value'])
     # Stampede guard: concurrent callers that all miss the window would each run
     # the scan and serialise on the database write transaction anyway.
     with _UNSUPPORTED_LOCK:
@@ -351,6 +353,7 @@ def _unsupported_scan(pid):
 
 @db.read_session()
 @security.redaction_session()
+@expense_ledger_read.proof_scope()
 def ledger(pid):
     security.require_project(pid)
     records = db.rows('SELECT * FROM expense_evidence WHERE project_id=? ORDER BY rowid', (pid,))
@@ -359,8 +362,8 @@ def ledger(pid):
     groups = {r['id']: r for r in db.rows('SELECT * FROM generation_billing_groups WHERE project_id=?', (pid,))}
     members = {r['run_id']: r['group_id'] for r in db.rows('SELECT m.* FROM generation_billing_group_runs m JOIN generation_billing_groups b ON b.id=m.group_id WHERE b.project_id=?', (pid,))}
     items = []
-    for run in db.rows('SELECT g.*,t.kind AS task_kind FROM generation_budget_usage g LEFT JOIN tasks t ON t.id=g.task_id WHERE g.project_id=? ORDER BY g.created_at DESC,g.id', (pid,)):
-        meta, usage = db.loads(run['manifest'], {}), db.loads(run['usage'], {})
+    for run in expense_ledger_read.runs(pid):
+        meta, usage = run['manifest'], db.loads(run['usage'], {})
         run = {**run, 'manifest': meta}
         cfg = provider_identity.config_for(run, copy=False)
         identity=provider_identity.effective(run)
@@ -641,20 +644,50 @@ def close_unverifiable_api(pid: str, body: dict):
 
 @router.get('/projects/{pid}/expenses')
 def expense_ledger(pid: str, limit: int | None = Query(None, ge=1, le=200),
-                   offset: int = Query(0, ge=0), filter: str = 'all'):
+                   offset: int = Query(0, ge=0), filter: str = 'all',
+                   view: str = 'runs', summary_id: str | None = None):
     if filter not in ('all', 'gaps', *LABELS):
         raise HTTPException(422, '费用记录筛选无效')
+    if view not in ('runs', 'grouped', 'closures', 'evidence', 'bills'):
+        raise HTTPException(422, '费用显示方式无效')
+    if view != 'runs' and limit is None:
+        limit = 20
+    if view in ('evidence', 'bills'):
+        security.require_project(pid)
+        size = limit or 20
+        if view == 'evidence':
+            count = db.one('SELECT COUNT(*) AS n FROM expense_evidence WHERE project_id=?', (pid,))['n']
+            records = db.rows('SELECT id,kind,run_id,document_sha256,created_at FROM expense_evidence WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (pid, size, offset))
+        else:
+            count = db.one('SELECT COUNT(*) AS n FROM generation_billing_groups WHERE project_id=?', (pid,))['n']
+            records = db.rows('SELECT b.id,b.model,b.currency,b.amount,b.evidence,b.updated_at,(SELECT COUNT(*) FROM generation_billing_group_runs m WHERE m.group_id=b.id) AS requests FROM generation_billing_groups b WHERE b.project_id=? ORDER BY b.updated_at DESC,b.id DESC LIMIT ? OFFSET ?', (pid, size, offset))
+            records = [{**r, 'evidence': db.loads(r['evidence'], {})} for r in records]
+        return {'records': records, 'filtered_count': count, 'limit': size, 'offset': offset}
     data = ledger(pid)
     # Keep complete records for exports and existing integrations. The UI only
     # transfers one page; totals and closure candidates still cover the project.
     if limit is not None:
         runs = data['runs']
         matching = [r for r in runs if filter == 'all' or (bool(r['gaps']) if filter == 'gaps' else r['kind'] == filter)]
-        closable = [r for r in runs if r['kind'] == 'reservation']
+        if summary_id:
+            matching = [r for r in matching if expense_ledger_read.summary_id(r) == summary_id]
+        closable = [r for r in runs if r['kind'] == 'reservation' and r['status'] in CLOSABLE]
         data.update(total_count=len(runs), filtered_count=len(matching), offset=offset, limit=limit,
                     closable_count=len(closable),
                     closable_runs=[{k: r[k] for k in ('id', 'model', 'created_at', 'status', 'task_kind', 'reserved')}
                                    for r in closable[:200]], runs=matching[offset:offset + limit])
+        if view == 'grouped':
+            summaries = expense_ledger_read.grouped(matching)
+            data.update(summaries=summaries[offset:offset + limit], summary_count=len(summaries), runs=[])
+            # Evidence and bill groups remain retrievable without filling the
+            # default response with every historical account observation.
+            data.update(group_count=len(data['groups']), evidence_count=len(data['evidence_records']))
+            data['groups'] = []
+            data['evidence_records'] = []
+            data['closable_runs'] = []
+        elif view == 'closures':
+            data.update(closable_runs=[{k: r[k] for k in ('id', 'model', 'created_at', 'status', 'task_kind', 'reserved')}
+                                      for r in closable[offset:offset + limit]], runs=[])
     return data
 
 

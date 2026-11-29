@@ -113,6 +113,28 @@ def test_large_ocr_and_many_advisories_complete_all_stages_in_a_small_context(en
     assert contexts and all(db.loads(row['budget_json'])['input_estimate']+db.loads(row['budget_json'])['reserved_generated_total']<=db.loads(row['budget_json'])['context_limit'] for row in contexts)
 
 
+def test_directory_receipt_omission_is_limited_to_prepared_sessions(env):
+    original={'rules':[{'id':'required','statement':'完整保留来源和限制条件。'}],
+        'evidence':[{'id':'original','kind':'literature','conditions':['小样本限定'],
+                     'payload':{'text':'只适用于该样本，不能推断并发结果。'*20}}],
+        'project_inputs':{'rule_package_id':'p'*32,'rule_ids':['required'],'evidence_ids':['original']}}
+    manifest={'stage':'draft','evidence_versions':{'original':'v1'},'rule_modalities':{'required':'mandatory'}}
+    without_directory={key:value for key,value in original.items() if key!='project_inputs'}
+    cfg={'context_limit':32000,'max_output_tokens':128}
+    cfg['context_limit']=estimate(without_directory,manifest,'核对',cfg)+cfg['max_output_tokens']
+    legacy=deepcopy(original);legacy_manifest=deepcopy(manifest)
+    fit(legacy,legacy_manifest,'核对',cfg)
+    assert legacy['project_inputs']=={'rule_package_id':'p'*32}
+    assert estimate(legacy,legacy_manifest,'核对',cfg)+128>cfg['context_limit']
+    prepared=deepcopy(original);prepared_manifest=deepcopy(manifest)
+    fit(prepared,prepared_manifest,'核对',{**cfg,'prepared_material_context':True})
+    assert 'project_inputs' not in prepared
+    assert prepared['evidence']==original['evidence'] and prepared['rules']==original['rules']
+    assert estimate(prepared,prepared_manifest,'核对',cfg)+128<=cfg['context_limit']
+    from app.writing_agent.common import unblob
+    assert unblob(prepared_manifest['navigation_receipts']['project_inputs'])==original['project_inputs']
+
+
 def test_unknown_prices_enable_exact_billing_intervals_without_changing_project_limit(env):
     db.set_setting('provider',{**provider.config(),'input_price':None,'output_price':None})
     selected=profiles.current_default(env['pid'])

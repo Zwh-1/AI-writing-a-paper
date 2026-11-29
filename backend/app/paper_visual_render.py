@@ -45,7 +45,11 @@ class Canvas:
         return super().__new__(cls)
     def __init__(self, width, height):
         # Both sides are at least 1080 px; extra supersampling keeps fine lines crisp.
-        self.scale = max(2, 1080 / min(width, height))
+        from .visual_delivery import RASTER_SPEC,specification
+        delivery=specification(RASTER_SPEC.get())
+        pixels=math.ceil(delivery['width_mm']*delivery['target_dpi']/25.4)
+        self.output_dpi=delivery['target_dpi']
+        self.scale = max(2, 1080 / min(width, height), pixels / width)
         dimensions = (math.ceil(width * self.scale), math.ceil(height * self.scale))
         if dimensions[0] * dimensions[1] > 40_000_000:
             raise ValueError('图过大，请拆分为多张图')
@@ -112,7 +116,7 @@ class Canvas:
 
     def result(self):
         output = io.BytesIO()
-        self.image.save(output, format='PNG', dpi=(300, 300))
+        self.image.save(output, format='PNG', dpi=(self.output_dpi, self.output_dpi))
         return output.getvalue(), self.image.size
 
 

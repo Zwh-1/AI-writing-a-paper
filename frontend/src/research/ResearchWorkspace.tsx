@@ -1,34 +1,69 @@
+import { useWorkspaceLocation } from "../workspace/WorkspaceContext";
+import SectionTabs from "../ui/SectionTabs";
+import ResourceState from "../ui/ResourceState";
+import RepositoryEvidence from "../RepositoryEvidence";
 import ChartTools from "./ChartTools";
 import ResearchMap from "./ResearchMap";
 import { PageTitle } from "../ui/PageTitle";
 import { useLoad } from "../core/useResource";
-import { Button, Badge, Empty, Modal, Field, JsonDetail } from "../ui/WorkbenchControls";
+import {
+  Button,
+  Badge,
+  Empty,
+  Modal,
+  Field,
+  JsonDetail,
+} from "../ui/WorkbenchControls";
 import { useApp } from "../core/WorkbenchContext";
 import { Row, parse, date, stateLabel, formValues } from "../core/presentation";
 import AssetWorkspace from "../assets/AssetWorkspace";
-import { useState } from "react";
-import { BookOpen, PenLine, FlaskConical, Plus, Upload, FileText } from "lucide-react";
+import { useState, useEffect } from "react";
+import {
+  BookOpen,
+  PenLine,
+  FlaskConical,
+  Plus,
+  Upload,
+  FileText,
+} from "lucide-react";
 import { apiUrl, api, send } from "../client";
 
 export default function Research() {
   const { pid, tick, act, setPage, refresh } = useApp();
-  const { data: facts } = useLoad("/projects/" + pid + "/facts", tick),
+  const {
+      data: facts,
+      loading: factsLoading,
+      error: factsError,
+      reload: reloadFacts,
+    } = useLoad("/projects/" + pid + "/facts", tick),
     { data: artifacts } = useLoad("/projects/" + pid + "/artifacts", tick),
     { data: files } = useLoad("/projects/" + pid + "/files", tick),
     { data: writingLink } = useLoad("/projects/" + pid + "/writing-link", tick);
   const [editing, setEditing] = useState<Row | null>(null),
     [upload, setUpload] = useState(false),
     [analysis, setAnalysis] = useState(false);
+  const workspace = useWorkspaceLocation(pid, "research");
+  const [view, setView] = useState(workspace.location.view || "facts");
+  useEffect(() => {
+    if (workspace.location.view) setView(workspace.location.view);
+  }, [workspace.location]);
+  const [factStatus, setFactStatus] = useState("all");
+  const visibleFacts = (facts || []).filter(
+    (fact: Row) => factStatus === "all" || fact.status === factStatus,
+  );
   return (
     <>
       <PageTitle
-        title="研究与成果"
+        title="研究记录"
         workspace="research"
         description="计划、实现与测量分别记录，每个结论都能回到对应材料。"
         actions={
           <>
             <ChartTools />
-            <Button onClick={() => setPage("agent-writing")}><BookOpen size={15} />进入有据写作</Button>
+            <Button onClick={() => setPage("agent-writing")}>
+              <BookOpen size={15} />
+              进入证据写作
+            </Button>
             <Button onClick={() => setAnalysis(true)}>
               <FlaskConical size={15} />
               描述性统计
@@ -44,78 +79,222 @@ export default function Research() {
           </>
         }
       />
-      <ResearchMap />
-      <AssetWorkspace key={pid} pid={pid}/>
-      <section className="panel research-chain">
-        <div className="section-heading"><h2>写作链路状态</h2><span>研究事实 → 章节任务 → 正文复核</span></div>
-        <div className="research-chain-grid">
-          <button onClick={() => setEditing({})}><FlaskConical size={18} /><strong>{facts?.length ?? 0} 项研究事实</strong><small>登记后可绑定到章节任务</small></button>
-          <button onClick={() => setPage("agent-writing")}><BookOpen size={18} /><strong>{writingLink?.sections?.filter((s: Row) => s.contract_id).length ?? 0} 个章节任务</strong><small>发布目标、事实和证据</small></button>
-          <button onClick={() => setPage("editor")}><PenLine size={18} /><strong>{writingLink?.sections?.filter((s: Row) => s.revision_id).length ?? 0} 个正文版本</strong><small>回到编辑器核对关联</small></button>
-        </div>
+      <SectionTabs
+        id="research"
+        label="研究记录工作区"
+        value={view}
+        onChange={(next) => {
+          setView(next);
+          workspace.update({ view: next });
+        }}
+        tabs={[
+          { id: "facts", label: "研究事实" },
+          { id: "analysis", label: "数据与分析" },
+          { id: "artifacts", label: "研究产物" },
+          { id: "code", label: "代码证据" },
+        ]}
+      />
+      <section
+        id="research-panel-analysis"
+        role="tabpanel"
+        aria-labelledby="research-tab-analysis"
+        hidden={view !== "analysis"}
+      >
+        <ResearchMap />
+        <section className="panel">
+          <div className="section-heading">
+            <h2>从真实数据建立结果</h2>
+            <Button onClick={() => setAnalysis(true)}>执行描述性统计</Button>
+          </div>
+          <p className="scope-note">
+            选择CSV/XLSX，保留输入版本和实际计算结果。其他统计与系统取证在研究工具中执行。
+          </p>
+          <div className="actions">
+            <ChartTools />
+            <Button onClick={() => setPage("advanced")}>打开研究工具</Button>
+          </div>
+        </section>
       </section>
-      <div className="panel">
-        <div className="section-heading">
-          <h2>研究事实与成果</h2>
-          <span>事实变化后，相关章节提示复查</span>
-        </div>
-        {facts?.length ? (
-          facts.map((f: Row) => (
-            <div className="fact-row" key={f.id}>
-              <div className="fact-icon">
-                <FlaskConical size={19} />
-              </div>
-              <div className="grow">
-                <h3>{f.label}</h3>
-                <p>{f.statement}</p>
-                <div className="inline">
-                  <Badge value={f.status} />
-                  <Badge value={f.verification} />
-                  <small>
-                    修订 {f.revision} · {date(f.updated_at)}
-                  </small>
-                </div>
-                {!!writingLink?.facts?.find((item: Row) => item.id === f.id)?.used_by?.length && <small>已用于：{writingLink.facts.find((item: Row) => item.id === f.id).used_by.map((item: Row) => item.title).join("、")}</small>}
-              </div>
-              <div className="actions"><Button onClick={() => setEditing(f)}>编辑依据</Button><Button onClick={() => { const first = writingLink?.facts?.find((item: Row) => item.id === f.id)?.used_by?.[0]; if (first) { localStorage.setItem("paper_section", first.id); setPage("editor"); } else setPage("agent-writing"); }}>进入写作</Button></div>
-            </div>
-          ))
-        ) : (
-          <Empty
-            title="记录你的实际工作"
-            detail="登记已实现的模块、实验与测试记录，也可以先记录计划工作。"
+      <section
+        id="research-panel-code"
+        role="tabpanel"
+        aria-labelledby="research-tab-code"
+        hidden={view !== "code"}
+      >
+        {view === "code" && (
+          <RepositoryEvidence
+            pid={pid}
+            epoch={tick}
+            onChange={refresh}
+            onError={(message) =>
+              window.dispatchEvent(
+                new CustomEvent("paper-navigation-blocked", {
+                  detail: { message },
+                }),
+              )
+            }
           />
         )}
-      </div>
-      <section className="panel mt">
-        <div className="section-heading">
-          <h2>研究产物</h2>
-          <span>图表、截图、数据和代码说明</span>
-        </div>
-        <div className="artifact-grid">
-          {artifacts?.map((a: Row) => (
-            <div className="artifact-card" key={a.id}>
-              {a.kind === "figure" ? (
-                <img alt={a.name} src={apiUrl("/images/" + a.sha256)} />
-              ) : (
-                <div className="artifact-placeholder">
-                  <FileText size={28} />
-                </div>
-              )}
-              <h4>{a.name}</h4>
-              <small>
-                {a.kind} · {date(a.created_at)}
-              </small>
-              {a.kind === "analysis" && (
-                <details>
-                  <summary>查看实际计算结果</summary>
-                  <JsonDetail value={parse(a.metadata)} />
-                </details>
-              )}
-            </div>
+      </section>
+      <section
+        id="research-panel-facts"
+        role="tabpanel"
+        aria-labelledby="research-tab-facts"
+        hidden={view !== "facts"}
+      >
+        <div
+          className="research-mode-tools"
+          role="group"
+          aria-label="按工作状态筛选研究事实"
+        >
+          {[
+            ["all", "全部事实"],
+            ["planned", "计划"],
+            ["implemented", "已实现"],
+            ["measured", "已测量"],
+          ].map(([id, label]) => (
+            <button
+              className="btn"
+              key={id}
+              aria-pressed={factStatus === id}
+              onClick={() => setFactStatus(id)}
+            >
+              {label}
+            </button>
           ))}
         </div>
-        {!artifacts?.length && <p className="muted">尚未上传研究产物。</p>}
+        <ResourceState
+          loading={factsLoading && !facts}
+          error={factsError}
+          onRetry={reloadFacts}
+          label="正在读取研究事实…"
+        />
+        <section className="panel research-chain">
+          <div className="section-heading">
+            <h2>写作链路状态</h2>
+            <span>研究事实 → 章节任务 → 正文复核</span>
+          </div>
+          <div className="research-chain-grid">
+            <button onClick={() => setEditing({})}>
+              <FlaskConical size={18} />
+              <strong>{facts?.length ?? 0} 项研究事实</strong>
+              <small>登记后可绑定到章节任务</small>
+            </button>
+            <button onClick={() => setPage("agent-writing")}>
+              <BookOpen size={18} />
+              <strong>
+                {writingLink?.sections?.filter((s: Row) => s.contract_id)
+                  .length ?? 0}{" "}
+                个章节任务
+              </strong>
+              <small>发布目标、事实和证据</small>
+            </button>
+            <button onClick={() => setPage("editor")}>
+              <PenLine size={18} />
+              <strong>
+                {writingLink?.sections?.filter((s: Row) => s.revision_id)
+                  .length ?? 0}{" "}
+                个正文版本
+              </strong>
+              <small>回到编辑器核对关联</small>
+            </button>
+          </div>
+        </section>
+        <div className="panel">
+          <div className="section-heading">
+            <h2>研究事实与成果</h2>
+            <span>事实变化后，相关章节提示复查</span>
+          </div>
+          {visibleFacts.length ? (
+            visibleFacts.map((f: Row) => (
+              <div className="fact-row" key={f.id}>
+                <div className="fact-icon">
+                  <FlaskConical size={19} />
+                </div>
+                <div className="grow">
+                  <h3>{f.label}</h3>
+                  <p>{f.statement}</p>
+                  <div className="inline">
+                    <Badge value={f.status} />
+                    <Badge value={f.verification} />
+                    <small>
+                      修订 {f.revision} · {date(f.updated_at)}
+                    </small>
+                  </div>
+                  {!!writingLink?.facts?.find((item: Row) => item.id === f.id)
+                    ?.used_by?.length && (
+                    <small>
+                      已用于：
+                      {writingLink.facts
+                        .find((item: Row) => item.id === f.id)
+                        .used_by.map((item: Row) => item.title)
+                        .join("、")}
+                    </small>
+                  )}
+                </div>
+                <div className="actions">
+                  <Button onClick={() => setEditing(f)}>编辑依据</Button>
+                  <Button
+                    onClick={() => {
+                      const first = writingLink?.facts?.find(
+                        (item: Row) => item.id === f.id,
+                      )?.used_by?.[0];
+                      if (first) {
+                        localStorage.setItem("paper_section", first.id);
+                        setPage("editor");
+                      } else setPage("agent-writing");
+                    }}
+                  >
+                    进入写作
+                  </Button>
+                </div>
+              </div>
+            ))
+          ) : (
+            <Empty
+              title="记录你的实际工作"
+              detail="登记已实现的模块、实验与测试记录，也可以先记录计划工作。"
+            />
+          )}
+        </div>
+      </section>
+      <section
+        id="research-panel-artifacts"
+        role="tabpanel"
+        aria-labelledby="research-tab-artifacts"
+        hidden={view !== "artifacts"}
+      >
+        <AssetWorkspace key={pid} pid={pid} />
+        <section className="panel mt">
+          <div className="section-heading">
+            <h2>研究产物</h2>
+            <span>图表、截图、数据和代码说明</span>
+          </div>
+          <div className="artifact-grid">
+            {artifacts?.map((a: Row) => (
+              <div className="artifact-card" key={a.id}>
+                {a.kind === "figure" ? (
+                  <img alt={a.name} src={apiUrl("/images/" + a.sha256)} />
+                ) : (
+                  <div className="artifact-placeholder">
+                    <FileText size={28} />
+                  </div>
+                )}
+                <h4>{a.name}</h4>
+                <small>
+                  {a.kind} · {date(a.created_at)}
+                </small>
+                {a.kind === "analysis" && (
+                  <details>
+                    <summary>查看实际计算结果</summary>
+                    <JsonDetail value={parse(a.metadata)} />
+                  </details>
+                )}
+              </div>
+            ))}
+          </div>
+          {!artifacts?.length && <p className="muted">尚未上传研究产物。</p>}
+        </section>
       </section>
       {editing && (
         <Modal
@@ -242,7 +421,7 @@ export default function Research() {
                 <option value="analysis">已有分析结果</option>
               </select>
             </Field>
-            <Field label="模型使用范围">
+            <Field label="允许模型读取的范围">
               <select name="egress">
                 <option value="selected_content">允许按任务使用选定内容</option>
                 <option value="local_only">仅限本地，不发送模型</option>

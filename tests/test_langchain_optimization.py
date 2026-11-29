@@ -180,7 +180,14 @@ def test_memory_relevance_required_and_conflict_budget(client):
     save_memory(pid,{'kind':'author_decision','subject':'性能','text':'未解决冲突'+('长'*5000)})
     db.set_setting('memory_policy:'+pid,{'enabled':True,'max_input_bytes':1000,'recent_messages':16,'history_input_bytes':16000})
     newer=optimized_task(pid)
-    with pytest.raises(HTTPException,match='REQUIRED_MEMORY_BUDGET_EXCEEDED'):task_context(pid,'数据库事务',task=newer)
+    # An unresolved required conflict is reported as a conflict, not as a
+    # budget overflow: raising the budget would not make the choice for anyone.
+    with pytest.raises(HTTPException,match='REQUIRED_MEMORY_CONFLICT'):task_context(pid,'数据库事务',task=newer)
+    # A single oversized required decision still has to name the budget limit.
+    solo=project(client,'预算论文')
+    save_memory(solo,{'kind':'author_decision','subject':'篇幅','text':'单独超出预算'+('长'*5000),'priority':'required'})
+    db.set_setting('memory_policy:'+solo,{'enabled':True,'max_input_bytes':1000,'recent_messages':16,'history_input_bytes':16000})
+    with pytest.raises(HTTPException,match='REQUIRED_MEMORY_BUDGET_EXCEEDED'):task_context(solo,'数据库事务',task=optimized_task(solo))
 
 
 def test_history_over_500_stable_paging_and_revision_guard(client):
@@ -220,7 +227,7 @@ def test_actions_shared_count_error_feedback_and_no_permission_swallow():
     assert engine.admit(checkpoint,call,2);assert not engine.admit(checkpoint,call,2)
     with pytest.raises(HTTPException):engine.admit(checkpoint,{**call,'arguments':{'start':1}},2)
     result=engine.recoverable(checkpoint,call,HTTPException(422,{'code':'INVALID_TOOL_ARGUMENTS'}));assert result['outcome']=='recoverable_error'
-    with pytest.raises(HTTPException):engine.recoverable(checkpoint,{**call,'id':'two'},HTTPException(422,{'code':'INVALID_TOOL_ARGUMENTS'}))
+    assert engine.recoverable(checkpoint,{**call,'id':'two'},HTTPException(422,{'code':'INVALID_TOOL_ARGUMENTS'}))['outcome']=='recoverable_error'
     with pytest.raises(HTTPException):engine.recoverable({},call,HTTPException(403,{'code':'SOURCE_ACCESS_REVOKED'}))
     for i in range(6):engine.response(checkpoint,str(i));engine.response(checkpoint,str(i))
     with pytest.raises(HTTPException):engine.response(checkpoint,'seventh')

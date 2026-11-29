@@ -157,7 +157,7 @@ export default function ProductWorkspace({
         setNotice("已保存到思维随记，保留所选产物的来源。");
       }
       if (target === "asset") {
-        setNotice("已保存到共享资产库，可在研究与成果、学术对话中使用。");
+        setNotice("已保存到共享资产库，可在研究记录、学术对话中使用。");
       }
       if (target === "figure")
         navigateWorkspace(pid, { page: "editor", sectionId });
@@ -166,13 +166,13 @@ export default function ProductWorkspace({
       if (target === "plan")
         setNotice("已补充章节目标并关联写作材料，可在提纲与计划中查看。");
       if (target === "review")
-        setNotice("已加入修改与检查的待办，保留来源随记。");
+        setNotice("已加入审阅与检查的待办，保留来源随记。");
     });
   return (
-    <section className="product-workspace" aria-label="产物与互通">
+    <section className="product-workspace" aria-label="成果库">
       <header className="studio-heading workspace-heading">
         <div>
-          <h1>产物与互通</h1>
+          <h1>成果库</h1>
           <p>把各功能生成的内容用于阅读、讨论与写作，保留来源和版本。</p>
         </div>
         <button
@@ -318,7 +318,8 @@ export default function ProductWorkspace({
                   disabled={busy || !item.source_ref}
                   onClick={() => setRelated(item)}
                 >
-                  查看流向
+
+                  查看使用记录
                 </button>
                 {item.open_location && (
                   <button
@@ -326,7 +327,8 @@ export default function ProductWorkspace({
                     disabled={busy}
                     onClick={() => navigateWorkspace(pid, item.open_location!)}
                   >
-                    打开原功能
+
+                    查看来源内容
                   </button>
                 )}
               </article>
@@ -439,7 +441,8 @@ export default function ProductWorkspace({
                 })
               }
             >
-              交给学术对话
+
+              用于学术对话
             </button>
             <button
               className="btn primary"

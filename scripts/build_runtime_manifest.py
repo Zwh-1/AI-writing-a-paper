@@ -47,7 +47,15 @@ def write_manifest(root, output=None, *, frontend=False, require_clean=False, re
         path.parent.mkdir(parents=True,exist_ok=True)
         temporary=path.with_name(path.name+'.tmp')
         temporary.write_text(raw,encoding='utf-8')
-        os.replace(temporary,path)
+        try:
+            os.replace(temporary,path)
+        except PermissionError as failure:
+            # Some Windows hosts allow writes but deny replacing an open file.
+            # An ordinary write must still respect the existing access policy.
+            if os.name != "nt" or getattr(failure, "winerror", None) not in (5, 32):
+                raise
+            path.write_text(raw, encoding="utf-8")
+            temporary.unlink(missing_ok=True)
     return value
 
 

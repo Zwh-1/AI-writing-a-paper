@@ -24,7 +24,7 @@ _RESULT = re.compile(r'(?:测试|实验|实测|测量|验证|运行|性能).{0,2
 _NEGATIVE = re.compile(r'尚未|未执行|未测|待验证|待测试|计划|拟|预计|不能证明|不代表|不等于|无法证明|未能证明')
 _PROOF_TERM = re.compile(r'选择|生成|校验|验证|路由|模块|电路|参数|密钥|请求|格式|算法|过程|服务|机制|协议|系统')
 _EXECUTION_CONTEXT = re.compile(r'测试|实验|实测|测量|结果|记录|性能|运行')
-_DECLINES_RESULT = re.compile(r'不(?:给出|报告|说明|表明)|(?:不能|无法|不应)(?:报告|区分|认定|宣称|说明|表明)')
+_DECLINES_RESULT = re.compile(r'不(?:给出|报告|说明|表明|作为)|(?:不能|无法|不应)(?:报告|区分|认定|宣称|说明|表明)')
 _SPECIFICATION = re.compile(r'要求|规定|定义|声明|应为|须为')
 _DIMENSION_SUFFIX = re.compile(r'\d*(?:\.\d+)?\s*(?:位|个|字节|bits?\b)')
 _RESULT_SUBJECT = re.compile(r'测试|实验|实测|测量|验证|运行|性能')
@@ -569,7 +569,8 @@ def compile_paragraph(pid, paragraph, context, manifest=None, *, node_id=None):
             detail.update(support='not_checked',method='deterministic_mapping',
                           source_records=[{k:v for k,v in r.items() if k not in {'text','evidence'}} for r in matching.values()])
             cite={'type':'citation','attrs':{'citationId':refid,'nodeId':cid,'claimMapping':detail}}
-            insertions.append((mapping['end_cp'],cite))
+            from .citation_placement import citation_offset
+            insertions.append((citation_offset(text, mapping['start_cp'], mapping['end_cp']),cite))
             by_type=lambda typ:list(dict.fromkeys(r['id'] for r in matching.values() if r['type']==typ))
             source_ids=by_type('source')
             for r in matching.values():
@@ -657,7 +658,8 @@ def _asserts_measurement(text):
                          or re.fullmatch(r'验证(?:过|后|通过|成功)?的(?:零知识|密码学)?证明',phrase)
                          # Separate members of a technical-content list are
                          # not a claim that an execution proved a result.
-                         or re.fullmatch(r'验证、基于(?:零知识|密码学)证明',phrase))
+                         or re.fullmatch(r'验证、基于(?:零知识|密码学)证明',phrase)
+                         or re.fullmatch(r'验证凭证、(?:零知识|密码学)证明',phrase))
                     and not _EXECUTION_CONTEXT.search(phrase)):
                 continue
             return True

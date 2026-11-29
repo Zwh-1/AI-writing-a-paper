@@ -30,8 +30,10 @@ def section(identity,pid):
 
 def state(pid):
     security.require_project(pid)
-    db.execute('INSERT OR IGNORE INTO writing_project_state(project_id) VALUES(?)',(pid,))
     r=db.one('SELECT * FROM writing_project_state WHERE project_id=?',(pid,))
+    if not r:
+        db.execute('INSERT OR IGNORE INTO writing_project_state(project_id) VALUES(?)',(pid,))
+        r=db.one('SELECT * FROM writing_project_state WHERE project_id=?',(pid,))
     return {**r,'contracts':db.loads(r['contract_heads_json'],{}),'policy':db.loads(r['policy_json'],{})}
 
 def update_state(pid,expected,**fields):

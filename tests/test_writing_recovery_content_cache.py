@@ -169,3 +169,22 @@ def test_new_requests_save_content_key_that_survives_endpoint_change(client,monk
     db.set_setting('provider',{**cfg,'base_url':'https://new.example/v1','max_attempts':5})
     second=writing_flow._cached_call(task,'verify exact inputs',context,manifest,stage='semantic_review',index=8)
     assert second['cache_hit'] and second['run_id']==first['run_id'] and len(calls)==1
+
+
+def test_review_length_recovery_requires_priced_acknowledged_prior_length_and_smaller_scope(monkeypatch):
+    from app import review_length_recovery as recovery,db
+    task={'id':'task','project_id':'p','attempt':4,'payload':db.dumps({'acknowledged_run_ids':['known-length']})}
+    monkeypatch.setattr(db,'rows',lambda *a,**k:[{'id':'known-length','status':'completed_invalid','cost':.1,
+        'manifest':db.dumps({'stage':'paper_chunk','section_id':'chapter','task_attempt':3,'output_blob':'a'*64})}])
+    monkeypatch.setattr(db,'one',lambda *a,**k:{'payload':task['payload']})
+    monkeypatch.setattr(recovery.security,'safe_object',lambda sha:type('Blob',(),{'read_text':lambda self,**k:db.dumps({'finish':'length'})})())
+    run={'id':'known-length'};valid={'stage':'paper_chunk','section_id':'chapter','review_length_recovery_policy':recovery.POLICY,
+        'review_length_recovery_run_ids':['known-length'],'review_recovery_passage_count':4,'review_recovery_original_count':10}
+    assert recovery.confirmed(task,'chapter')==[{'run_id':'known-length','scope_id':None}]
+    assert recovery.permits(task,run,valid)
+    assert not recovery.permits(task,run,{**valid,'review_recovery_passage_count':6})
+    for total in (-1,0,1):
+        assert not recovery.permits(task,run,{**valid,'review_recovery_passage_count':1,'review_recovery_original_count':total})
+    assert not recovery.permits(task,run,{**valid,'review_length_recovery_run_ids':[]})
+    task['payload']=db.dumps({'acknowledged_run_ids':[]})
+    assert not recovery.permits(task,run,valid)

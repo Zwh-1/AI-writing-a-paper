@@ -1,0 +1,809 @@
+{
+  "schema": "project.retrieval.benchmark.v1",
+  "authored_at": "2026-11-21",
+  "source_snapshot_id": "8846a95776d243d4bbaafa4ee7b3e351",
+  "scope": "80 questions across 20 source-inspected mechanisms; file recall, not execution or semantic verification",
+  "annotation_method": "Expected files chosen from frozen source inventory and source inspection, independent of retriever output",
+  "questions": [
+    {
+      "id": "sbt_locked_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "灵魂绑定代币的锁定查询如何实现",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "locked"
+    },
+    {
+      "id": "sbt_locked_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "SBTBase locked",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "locked"
+    },
+    {
+      "id": "sbt_locked_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "灵魂绑定代币的锁定查询如何实现 SBTBase locked",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "locked"
+    },
+    {
+      "id": "sbt_locked_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 SBTBase locked",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "locked"
+    },
+    {
+      "id": "sbt_transfer_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "不可转让约束在哪里禁止代币转移",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_update"
+    },
+    {
+      "id": "sbt_transfer_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "SBTBase _update",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_update"
+    },
+    {
+      "id": "sbt_transfer_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "不可转让约束在哪里禁止代币转移 SBTBase _update",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_update"
+    },
+    {
+      "id": "sbt_transfer_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 SBTBase _update",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_update"
+    },
+    {
+      "id": "sbt_mint_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "代币铸造时如何发出锁定事件",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_mintSBT"
+    },
+    {
+      "id": "sbt_mint_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "SBTBase _mintSBT",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_mintSBT"
+    },
+    {
+      "id": "sbt_mint_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "代币铸造时如何发出锁定事件 SBTBase _mintSBT",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_mintSBT"
+    },
+    {
+      "id": "sbt_mint_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 SBTBase _mintSBT",
+      "expected_paths": [
+        "contracts/contracts/core/credential/SBTBase.sol"
+      ],
+      "source_marker": "_mintSBT"
+    },
+    {
+      "id": "auth_grant_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "授权操作如何记录授权内容和有效期",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "grant"
+    },
+    {
+      "id": "auth_grant_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "Authorization grant",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "grant"
+    },
+    {
+      "id": "auth_grant_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "授权操作如何记录授权内容和有效期 Authorization grant",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "grant"
+    },
+    {
+      "id": "auth_grant_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 Authorization grant",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "grant"
+    },
+    {
+      "id": "auth_revoke_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "撤销授权如何修改授权记录",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "revoke"
+    },
+    {
+      "id": "auth_revoke_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "Authorization revoke",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "revoke"
+    },
+    {
+      "id": "auth_revoke_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "撤销授权如何修改授权记录 Authorization revoke",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "revoke"
+    },
+    {
+      "id": "auth_revoke_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 Authorization revoke",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "revoke"
+    },
+    {
+      "id": "auth_verify_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "授权验证如何判断有效期和使用者",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "verify"
+    },
+    {
+      "id": "auth_verify_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "Authorization verify",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "verify"
+    },
+    {
+      "id": "auth_verify_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "授权验证如何判断有效期和使用者 Authorization verify",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "verify"
+    },
+    {
+      "id": "auth_verify_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 Authorization verify",
+      "expected_paths": [
+        "contracts/contracts/core/identity/Authorization.sol"
+      ],
+      "source_marker": "verify"
+    },
+    {
+      "id": "material_mint_key_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "材料铸造的授权键如何计算",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialMintKey"
+    },
+    {
+      "id": "material_mint_key_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "materialMintKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialMintKey"
+    },
+    {
+      "id": "material_mint_key_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "材料铸造的授权键如何计算 materialMintKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialMintKey"
+    },
+    {
+      "id": "material_mint_key_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 materialMintKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialMintKey"
+    },
+    {
+      "id": "material_mint_auth_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "如何记录材料铸造的事先授权",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialMint"
+    },
+    {
+      "id": "material_mint_auth_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "authorizeMaterialMint",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialMint"
+    },
+    {
+      "id": "material_mint_auth_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "如何记录材料铸造的事先授权 authorizeMaterialMint",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialMint"
+    },
+    {
+      "id": "material_mint_auth_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 authorizeMaterialMint",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialMint"
+    },
+    {
+      "id": "material_upgrade_key_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "材料升级的授权键如何计算",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialUpgradeKey"
+    },
+    {
+      "id": "material_upgrade_key_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "materialUpgradeKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialUpgradeKey"
+    },
+    {
+      "id": "material_upgrade_key_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "材料升级的授权键如何计算 materialUpgradeKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialUpgradeKey"
+    },
+    {
+      "id": "material_upgrade_key_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 materialUpgradeKey",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "materialUpgradeKey"
+    },
+    {
+      "id": "material_upgrade_auth_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "如何事先授权材料升级操作",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialUpgrade"
+    },
+    {
+      "id": "material_upgrade_auth_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "authorizeMaterialUpgrade",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialUpgrade"
+    },
+    {
+      "id": "material_upgrade_auth_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "如何事先授权材料升级操作 authorizeMaterialUpgrade",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialUpgrade"
+    },
+    {
+      "id": "material_upgrade_auth_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 authorizeMaterialUpgrade",
+      "expected_paths": [
+        "contracts/contracts/core/credential/EvolutionSBT.sol"
+      ],
+      "source_marker": "authorizeMaterialUpgrade"
+    },
+    {
+      "id": "nonce_persist_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "登录的一次性随机数如何持久化",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "createPersistentNonceStore"
+    },
+    {
+      "id": "nonce_persist_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "createPersistentNonceStore",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "createPersistentNonceStore"
+    },
+    {
+      "id": "nonce_persist_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "登录的一次性随机数如何持久化 createPersistentNonceStore",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "createPersistentNonceStore"
+    },
+    {
+      "id": "nonce_persist_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 createPersistentNonceStore",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "createPersistentNonceStore"
+    },
+    {
+      "id": "nonce_consume_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "如何原子消费随机数避免重复使用",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "consume"
+    },
+    {
+      "id": "nonce_consume_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "NonceStore consume",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "consume"
+    },
+    {
+      "id": "nonce_consume_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "如何原子消费随机数避免重复使用 NonceStore consume",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "consume"
+    },
+    {
+      "id": "nonce_consume_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 NonceStore consume",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "consume"
+    },
+    {
+      "id": "nonce_cleanup_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "过期的登录随机数如何清理",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "cleanup"
+    },
+    {
+      "id": "nonce_cleanup_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "NonceStore cleanup",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "cleanup"
+    },
+    {
+      "id": "nonce_cleanup_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "过期的登录随机数如何清理 NonceStore cleanup",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "cleanup"
+    },
+    {
+      "id": "nonce_cleanup_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 NonceStore cleanup",
+      "expected_paths": [
+        "backend/src/security/auth/sessions/nonce-store.ts"
+      ],
+      "source_marker": "cleanup"
+    },
+    {
+      "id": "required_role_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "请求用户的角色如何满足允许角色要求",
+      "expected_paths": [
+        "backend/src/security/authorization/access/requiredRoleAccess.ts"
+      ],
+      "source_marker": "resolveRequiredRole"
+    },
+    {
+      "id": "required_role_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "resolveRequiredRole",
+      "expected_paths": [
+        "backend/src/security/authorization/access/requiredRoleAccess.ts"
+      ],
+      "source_marker": "resolveRequiredRole"
+    },
+    {
+      "id": "required_role_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "请求用户的角色如何满足允许角色要求 resolveRequiredRole",
+      "expected_paths": [
+        "backend/src/security/authorization/access/requiredRoleAccess.ts"
+      ],
+      "source_marker": "resolveRequiredRole"
+    },
+    {
+      "id": "required_role_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 resolveRequiredRole",
+      "expected_paths": [
+        "backend/src/security/authorization/access/requiredRoleAccess.ts"
+      ],
+      "source_marker": "resolveRequiredRole"
+    },
+    {
+      "id": "application_unique_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "如何保证同一学生同一模板只有一条活跃申请",
+      "expected_paths": [
+        "backend/src/infrastructure/db/migrations/credentialApplicationUniqueness.ts"
+      ],
+      "source_marker": "ensureCredentialApplicationUniqueness"
+    },
+    {
+      "id": "application_unique_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "ensureCredentialApplicationUniqueness",
+      "expected_paths": [
+        "backend/src/infrastructure/db/migrations/credentialApplicationUniqueness.ts"
+      ],
+      "source_marker": "ensureCredentialApplicationUniqueness"
+    },
+    {
+      "id": "application_unique_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "如何保证同一学生同一模板只有一条活跃申请 ensureCredentialApplicationUniqueness",
+      "expected_paths": [
+        "backend/src/infrastructure/db/migrations/credentialApplicationUniqueness.ts"
+      ],
+      "source_marker": "ensureCredentialApplicationUniqueness"
+    },
+    {
+      "id": "application_unique_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 ensureCredentialApplicationUniqueness",
+      "expected_paths": [
+        "backend/src/infrastructure/db/migrations/credentialApplicationUniqueness.ts"
+      ],
+      "source_marker": "ensureCredentialApplicationUniqueness"
+    },
+    {
+      "id": "material_reviewer_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "已有材料审核记录怎样校验审核者身份",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertPersistedMaterialReview"
+    },
+    {
+      "id": "material_reviewer_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "assertPersistedMaterialReview",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertPersistedMaterialReview"
+    },
+    {
+      "id": "material_reviewer_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "已有材料审核记录怎样校验审核者身份 assertPersistedMaterialReview",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertPersistedMaterialReview"
+    },
+    {
+      "id": "material_reviewer_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 assertPersistedMaterialReview",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertPersistedMaterialReview"
+    },
+    {
+      "id": "material_receipt_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "自动材料核验回执怎样校验材料哈希",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertAutomaticMaterialReceipt"
+    },
+    {
+      "id": "material_receipt_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "assertAutomaticMaterialReceipt",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertAutomaticMaterialReceipt"
+    },
+    {
+      "id": "material_receipt_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "自动材料核验回执怎样校验材料哈希 assertAutomaticMaterialReceipt",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertAutomaticMaterialReceipt"
+    },
+    {
+      "id": "material_receipt_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 assertAutomaticMaterialReceipt",
+      "expected_paths": [
+        "backend/src/domain/minting/credential/application/materialReviewAuthority.ts"
+      ],
+      "source_marker": "assertAutomaticMaterialReceipt"
+    },
+    {
+      "id": "environment_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "启动入口如何加载环境变量配置",
+      "expected_paths": [
+        "backend/src/entry/app/bootstrap/environment/loadEnv.ts"
+      ],
+      "source_marker": "loadEnv"
+    },
+    {
+      "id": "environment_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "loadEnv environment",
+      "expected_paths": [
+        "backend/src/entry/app/bootstrap/environment/loadEnv.ts"
+      ],
+      "source_marker": "loadEnv"
+    },
+    {
+      "id": "environment_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "启动入口如何加载环境变量配置 loadEnv environment",
+      "expected_paths": [
+        "backend/src/entry/app/bootstrap/environment/loadEnv.ts"
+      ],
+      "source_marker": "loadEnv"
+    },
+    {
+      "id": "environment_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 loadEnv environment",
+      "expected_paths": [
+        "backend/src/entry/app/bootstrap/environment/loadEnv.ts"
+      ],
+      "source_marker": "loadEnv"
+    },
+    {
+      "id": "transactions_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "数据库事务怎样提交与回滚",
+      "expected_paths": [
+        "backend/src/infrastructure/db/database/transactions.ts"
+      ],
+      "source_marker": "transaction"
+    },
+    {
+      "id": "transactions_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "database transactions",
+      "expected_paths": [
+        "backend/src/infrastructure/db/database/transactions.ts"
+      ],
+      "source_marker": "transaction"
+    },
+    {
+      "id": "transactions_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "数据库事务怎样提交与回滚 database transactions",
+      "expected_paths": [
+        "backend/src/infrastructure/db/database/transactions.ts"
+      ],
+      "source_marker": "transaction"
+    },
+    {
+      "id": "transactions_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 database transactions",
+      "expected_paths": [
+        "backend/src/infrastructure/db/database/transactions.ts"
+      ],
+      "source_marker": "transaction"
+    },
+    {
+      "id": "issuer_approval_zh",
+      "split": "tuning",
+      "kind": "chinese_business",
+      "query": "发行方申请怎样执行审批和确认",
+      "expected_paths": [
+        "backend/src/domain/issuer/application/issuerApply/approval.ts"
+      ],
+      "source_marker": "approval"
+    },
+    {
+      "id": "issuer_approval_symbol",
+      "split": "tuning",
+      "kind": "symbol",
+      "query": "issuerApply approval",
+      "expected_paths": [
+        "backend/src/domain/issuer/application/issuerApply/approval.ts"
+      ],
+      "source_marker": "approval"
+    },
+    {
+      "id": "issuer_approval_mixed",
+      "split": "validation",
+      "kind": "mixed",
+      "query": "发行方申请怎样执行审批和确认 issuerApply approval",
+      "expected_paths": [
+        "backend/src/domain/issuer/application/issuerApply/approval.ts"
+      ],
+      "source_marker": "approval"
+    },
+    {
+      "id": "issuer_approval_tail",
+      "split": "validation",
+      "kind": "long_query",
+      "query": "heading0 heading1 heading2 heading3 heading4 heading5 heading6 heading7 heading8 heading9 heading10 heading11 heading12 heading13 heading14 heading15 heading16 heading17 heading18 heading19 issuerApply approval",
+      "expected_paths": [
+        "backend/src/domain/issuer/application/issuerApply/approval.ts"
+      ],
+      "source_marker": "approval"
+    }
+  ]
+}

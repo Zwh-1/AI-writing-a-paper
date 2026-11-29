@@ -47,6 +47,9 @@ def rebase_research(pid):
                 rebased.append(source)
             data=db.loads(row['data'],{})
             if 'source_refs' in data:data['source_refs']=rebased
+            if data.get('memory_kind'):
+                binding_ids={ref.get('id') for ref in data.get('binding_source_refs',[])}
+                data['binding_source_refs']=[ref for ref in rebased if ref.get('id') in binding_ids]
             for citation in data.get('citations',[]):
                 if citation.get('source_ref'):
                     ref=citation['source_ref']
@@ -54,6 +57,9 @@ def rebase_research(pid):
                     except Exception:stale=True
             if row['kind']=='proposal':stale=True
             db.execute('UPDATE studio_records SET data=? WHERE id=?',(db.dumps(data),identity))
+            if data.get('memory_kind'):
+                from .memory_store import changed as memory_changed
+                memory_changed({**row,'data':data},'fork_rebased',actor='migration')
             old=db.one('SELECT state FROM research_record_states WHERE record_id=?',(identity,))
             if stale:db.execute("UPDATE research_record_states SET state='stale',note='分叉后需重新生成或核对来源' WHERE record_id=?",(identity,))
             # A fork does not turn unknown/stale imports into reviewed or current evidence.

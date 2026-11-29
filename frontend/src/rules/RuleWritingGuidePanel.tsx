@@ -69,14 +69,14 @@ export default function RuleWritingGuidePanel({ pid }: { pid: string }) {
                   ? "章节指南等待处理"
                   : task?.status === "failed"
                     ? "上次生成未完成"
-                    : "尚未生成当前版本指南"}
+                    : data?.literal_guide_available ? "原文规则指南已就绪" : "尚未发布当前版本规则"}
           </strong>
           <p>
             {current
               ? `已归纳 ${data?.summary?.rule_count ?? 0} 条规则；模型 ${data?.summary?.model ?? ""}。`
               : running
                 ? `${task?.phase ?? "正在排队"} · ${task?.progress ?? 0}%`
-                : "仅处理已发布的有效规则；候选、示例和评分记录不会加入指南。"}
+                : "原文指南无需模型调用即可使用和导出；AI归纳是可选增强，保留原规则范围、强弱及来源。"}
           </p>
         </div>
         <button
@@ -87,15 +87,15 @@ export default function RuleWritingGuidePanel({ pid }: { pid: string }) {
           <Sparkles size={15} />
           {busy || running ? "处理中" : current ? "更新指南" : "生成指南"}
         </button>
-        {current && (
-          <a className="btn" href={apiUrl(`${path}/export`)} download>
+        {(current || data?.literal_guide_available) && (
+          <a className="btn" href={apiUrl(`/projects/${pid}/skills/export`)} download>
             <Download size={15} />
             下载 skill 包
           </a>
         )}
       </div>
       <small className="muted">
-        使用当前模型接口并按实际请求计费。规则更新后需要重新生成；导出时仍保留完整规则与来源。
+        点击AI归纳按钮会使用当前模型并按实际请求计费；基础原文指南不计模型费用。导出保留规则版本和来源。
       </small>
       {runInfo && (
         <p className="muted">

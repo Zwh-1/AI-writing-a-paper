@@ -209,7 +209,11 @@ def execute(task):
     else:
         result = generation.plan(task)
         if payload['kind'] == 'three_line_table' and not payload.get('allow_data_changes'):
-            _check_numbers(payload.get('original_table_spec'), result['spec'])
+            original=payload.get('original_table_spec')
+            if original and result.get('table_note_policy'):
+                from .table_note_policy import normalize
+                original,_=normalize(original,result['table_note_policy'])
+            _check_numbers(original, result['spec'])
         # Keep the model result even when a concurrent source edit makes it stale.
         stale = False
         try:
@@ -221,7 +225,7 @@ def execute(task):
             'parent_asset_version_id': payload.get('reference_asset_version_id'),
             'figure_purpose': payload['figure_purpose'], 'related_section_ids': payload['related_section_ids'],
             'request_id': 'visual_'+task['id'], 'visual_scope': payload['visual_scope'],
-            'generation_quality': {'grounding': result['grounding'], 'missing_materials': result['missing_materials'], 'source_changed': stale}})
+            'generation_quality': {'grounding': result['grounding'], 'missing_materials': result['missing_materials'], 'source_changed': stale, 'table_note_policy':result.get('table_note_policy')}})
     result.update(schema_version='visual.result.v1', visual_scope=payload['visual_scope'])
     return result
 

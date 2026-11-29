@@ -2,7 +2,7 @@
 from importlib import import_module
 
 DOMAIN_ROUTERS = (
-    "paper_frontmatter",
+    "rule_management", "rule_source_management", "school_rule_library", "paper_plan_api", "paper_frontmatter",
     "visual_actions",
     "project_brief",
     "core_research",
@@ -11,7 +11,7 @@ DOMAIN_ROUTERS = (
     "mcp_integration.api",
     "academic_standards",
     "skill_runtime",
-    "project_memory",
+    "project_memory", "memory_learning_api",
     "statistical_charts",
     "context_maintenance",
     "ai_runtime.api",
@@ -20,6 +20,7 @@ DOMAIN_ROUTERS = (
     "reference_library", "reference_knowledge", "knowledge_units", "knowledge_imports",
     "knowledge_evaluation", "knowledge_api", "document_reading", "rule_rebuild",
     "literature_refresh", "paper_visuals", "image_generation", "figure_standards",
+    "capability_api",
 )
 SUPPLEMENT_ROUTERS = ("completion", "extras", "advanced")
 

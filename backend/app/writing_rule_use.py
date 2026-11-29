@@ -3,26 +3,7 @@ from copy import deepcopy
 from . import rule_engine
 
 
-PARTS = {
-    'methodology': ('相关技术', '关键技术', '技术基础', '研究方法', '理论基础'),
-    'literature_review': ('研究现状', '文献综述', '相关研究'),
-    'requirements': ('需求分析',),
-    'system_design': ('系统设计', '总体设计', '架构设计'),
-    'implementation': ('系统实现', '详细实现'),
-    'testing': ('系统测试', '结果分析', '测试分析'),
-    'conclusion': ('总结与展望',),
-}
-
-
-def section_parts(section):
-    """Only the declared kind and literal title parts; never infer from prose."""
-    result=[{'kind':rule_engine.section_kind(section['kind']), 'target':'本章适用内容'}]
-    title=section.get('title','')
-    for kind,labels in PARTS.items():
-        label=next((label for label in labels if label in title),None)
-        if label and kind not in {item['kind'] for item in result}:
-            result.append({'kind':kind,'target':'本章“'+label+'”部分'})
-    return result
+from .rule_registry import LABELS as PARTS,parts as section_parts
 
 
 def application(rule, matched_parts=(), include_statement=False):
@@ -31,6 +12,18 @@ def application(rule, matched_parts=(), include_statement=False):
     if include_statement:value['statement']=rule['statement']
     value['conditions']=deepcopy(rule.get('conditions') or {})
     value['applies_to']=deepcopy(rule.get('applies_to') or list(matched_parts))
+    sem=rule.get('semantics') or {}
+    value['target']=rule.get('bound_target') or sem.get('target','section')
+    if rule.get('scope_anchor'):value['scope_anchor']=deepcopy(rule['scope_anchor'])
+    value['operations']=deepcopy(sem.get('operations') or __import__('app.rule_semantics',fromlist=['decoded']).decoded(rule.get('operations'),[]))
+    value['semantics']={key:deepcopy(sem[key]) for key in ('schema','kind','document_kind','stages','target','aggregation','polish_action','example_boundary','hash') if key in sem}
+    value['obligations']=[{key:deepcopy(o[key]) for key in ('id','statement','source_span','target') if key in o} for o in rule.get('obligations',sem.get('obligations',[]))]
+    if sem.get('context'):value['source_context']=deepcopy(sem['context'])
+    if sem.get('context_bindings'):value['bound_contexts']=deepcopy(sem['context_bindings'])
+    if sem.get('document_profile'):value['document_profile_ref']={k:sem['document_profile'][k] for k in ('hash','file_id','document_kind','identity_status') if k in sem['document_profile']}
+    for key in ('context_dependencies','source_anomalies','quantity_qualifiers'):
+        if sem.get(key):value[key]=deepcopy(sem[key])
+    value['source_context_hash']=rule.get('source_context_hash')
     return value
 
 
@@ -55,7 +48,28 @@ def parse_reviews(value, applications, paragraphs):
         if status in {'satisfied','violation'} and (not indices or not isinstance(quote,str) or not quote.strip()
                 or not any(quote in paragraphs[i].get('text','') for i in indices)):
             status='unknown'
-        record={**row,'status':status,'method':'model_assisted_rule_application','human_review':'pending'}
+        target=expected[row['rule_id']].get('target','section')
+        if status=='not_applicable':
+            basis=row.get('applicability_evidence')
+            if not isinstance(basis,dict) or basis.get('target')!=target or basis.get('observation_scope')!='complete_candidate' or len(str(basis.get('reason','')).strip())<8:
+                status='unknown'
+            if target in ('section','body'):status='unknown'
+        if status in ('satisfied','violation'):
+            matching=[paragraphs[i].get('text','').strip() for i in indices if quote in paragraphs[i].get('text','')]
+            if status=='satisfied':
+                if not matching or len(quote.strip())<min(12,min(len(p) for p in matching)) or len(reason.strip())<8:status='unknown'
+            else:
+                minimum=min(2,min(len(p) for p in matching)) if matching else 2
+                values=__import__('app.rule_semantics',fromlist=['decoded']).decoded(expected[row['rule_id']].get('value'),[])
+                if expected[row['rule_id']].get('checker')=='forbidden_terms' and quote in values:minimum=1
+                if not matching or len(quote.strip())<minimum or len(reason.strip())<4 or not any(c.isalnum() for c in quote):status='unknown'
+        obligations=expected[row['rule_id']].get('obligations',[])
+        if status=='satisfied' and len(obligations)>1:
+            details=row.get('obligation_reviews',[])
+            required={o['id'] for o in obligations}
+            if not isinstance(details,list) or {d.get('obligation_id') for d in details if isinstance(d,dict)}!=required:status='unknown'
+            elif any(d.get('status')!='satisfied' or not isinstance(d.get('quote'),str) or not any(d['quote'] in p.get('text','') for p in paragraphs) for d in details):status='unknown'
+        record={**row,'status':status,'method':'model_assisted_rule_application','human_review':'pending','validation_contract':'rules.review.evidence.v2'}
         reviews.append(record)
         if status=='violation':
             index=next(i for i in indices if quote in paragraphs[i].get('text',''))

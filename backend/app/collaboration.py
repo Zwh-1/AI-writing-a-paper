@@ -5,6 +5,7 @@ from fastapi import FastAPI,HTTPException,Request,WebSocket,WebSocketDisconnect
 from fastapi.responses import JSONResponse,FileResponse
 from . import db,security,documents,synchronization as sync
 from .config import ROOT
+from .http_io import run as run_io
 _LOCK=threading.RLock();_FAILURES={}
 def password_hash(password,salt=None):
     if not isinstance(password,str) or not 12<=len(password)<=1024:raise ValueError('协作密码须为12至1024字符')
@@ -67,7 +68,7 @@ async def boundaries(request,call_next):
     origin=request.headers.get('origin');allowed_origins=os.environ.get('PAPER_COLLAB_ORIGINS','http://testserver,https://testserver,http://127.0.0.1:8774').split(',')
     if origin and origin not in allowed_origins:return JSONResponse({'detail':'Origin未登记'},403)
     if request.url.path.startswith('/collab/v1/') and request.url.path not in ('/collab/v1/login','/health'):
-        try:user=principal(request)
+        try:user=await run_io(principal,request,lane='control')
         except HTTPException as error:return JSONResponse({'detail':error.detail},error.status_code)
         if request.method not in ('GET','HEAD','OPTIONS') and not secrets.compare_digest(request.headers.get('x-csrf-token',''),user['csrf']):return JSONResponse({'detail':'CSRF校验失败'},403)
     response=await call_next(request);response.headers['X-Content-Type-Options']='nosniff';response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";response.headers['Cache-Control']='no-store';return response
@@ -155,7 +156,7 @@ def events(pid,request:Request,after:int=0):membership(pid,principal(request));r
 async def live(websocket:WebSocket,pid:str):
     try:
         if websocket.url.hostname not in os.environ.get('PAPER_COLLAB_HOSTS','localhost,127.0.0.1,testserver').split(','):raise HTTPException(403,'Host未登记')
-        user=principal(websocket);membership(pid,user);origin=websocket.headers.get('origin');allowed=os.environ.get('PAPER_COLLAB_ORIGINS','http://testserver,https://testserver,http://127.0.0.1:8774').split(',')
+        await run_io(_socket_authorize,websocket,pid,lane='control');origin=websocket.headers.get('origin');allowed=os.environ.get('PAPER_COLLAB_ORIGINS','http://testserver,https://testserver,http://127.0.0.1:8774').split(',')
         if origin and origin not in allowed:raise HTTPException(403,'Origin未登记')
     except HTTPException:await websocket.close(code=1008);return
     await websocket.accept();connection_id=db.uid();raw_cursor=websocket.query_params.get('after','0')
@@ -163,17 +164,34 @@ async def live(websocket:WebSocket,pid:str):
     cursor=int(raw_cursor);heartbeat=0
     try:
         while True:
-            user=principal(websocket);membership(pid,user);rows=db.rows('SELECT * FROM collaboration_events WHERE project_id=? AND seq>? ORDER BY seq LIMIT 200',(pid,cursor))
-            for row in rows:await websocket.send_json(row);cursor=row['seq']
             heartbeat+=1
-            if heartbeat==1 or heartbeat%25==0:
-                db.execute('INSERT OR REPLACE INTO collaboration_presence VALUES(?,?,?,?)',(connection_id,pid,user['id'],time.time()))
-                users=db.rows('SELECT DISTINCT u.username FROM collaboration_presence p JOIN collaboration_users u ON u.id=p.user_id WHERE p.project_id=? AND p.updated_at>?',(pid,time.time()-15))
-                await websocket.send_json({'kind':'heartbeat','cursor':cursor,'users':[u['username'] for u in users]})
+            rows,users=await run_io(_socket_poll,websocket,pid,cursor,connection_id,heartbeat==1 or heartbeat%25==0,lane='status')
+            for row in rows:await websocket.send_json(row);cursor=row['seq']
+            if users is not None:
+                await websocket.send_json({'kind':'heartbeat','cursor':cursor,'users':users})
             try:await asyncio.wait_for(websocket.receive_text(),timeout=.2)
             except asyncio.TimeoutError:pass
     except (WebSocketDisconnect,RuntimeError,HTTPException):pass
-    finally:db.execute('DELETE FROM collaboration_presence WHERE connection_id=?',(connection_id,))
+    finally:
+        await run_io(db.execute,'DELETE FROM collaboration_presence WHERE connection_id=?',(connection_id,),lane='control')
+
+
+def _socket_authorize(websocket,pid):
+    with db.read_session():
+        user=principal(websocket);membership(pid,user)
+        return user
+
+
+def _socket_poll(websocket,pid,cursor,connection_id,heartbeat):
+    with db.read_session():
+        user=_socket_authorize(websocket,pid)
+        rows=db.rows('SELECT * FROM collaboration_events WHERE project_id=? AND seq>? ORDER BY seq LIMIT 200',(pid,cursor))
+        users=None
+        if heartbeat:
+            db.execute('INSERT OR REPLACE INTO collaboration_presence VALUES(?,?,?,?)',(connection_id,pid,user['id'],time.time()))
+            users=[row['username'] for row in db.rows('SELECT DISTINCT u.username FROM collaboration_presence p JOIN collaboration_users u ON u.id=p.user_id WHERE p.project_id=? AND p.updated_at>?',(pid,time.time()-15))]
+        return rows,users
+
 
 
 @app.get('/health')

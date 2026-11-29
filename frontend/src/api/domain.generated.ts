@@ -7,6 +7,7 @@ export type FilePatch = {
 };
 
 export type PagePatch = {
+  expected_text_hash?: string | null;
   review_state?: "unreviewed" | "reviewed" | "not_applicable";
   review_note?: string;
   transcript?: string;

@@ -1,3 +1,4 @@
+from rule_api_client import put as rule_api_put
 import io,json,pytest
 from test_workbench import client,project,manual_package,section,save,file
 from app import db,rules,documents,tasks,provider,security,reviews,exports,rule_engine
@@ -13,8 +14,8 @@ def test_rules_reject_invalid_checker_parameters(client):
  p=project(client);r=client.post(f'/api/v1/projects/{p}/rules',json={'statement':'范围','checker':'word_range','value':{'min':500,'max':300}});assert r.status_code==422
 
 def test_condition_is_validated_and_snapshot_loaded(client):
- p=project(client);manual_package(client,p);rid=db.one('SELECT id FROM rules')['id'];r=client.put(f'/api/v1/rules/{rid}/execution',json={'checker':'manual','conditions':{'field':'paper_type','op':'eq','value':'review'},'operations':['revise']});assert r.status_code==200,r.text;pack=rules.publish(p);pkg=db.one('SELECT * FROM rule_packages WHERE id=?',(pack['id'],));assert not rules.applicable(pkg,{'id':'s','kind':'body'},'revise')
- assert client.put(f'/api/v1/rules/{rid}/execution',json={'conditions':{'field':'__import__','op':'eq','value':'x'}}).status_code==422
+ p=project(client);manual_package(client,p);rid=db.one('SELECT id FROM rules')['id'];r=rule_api_put(client,f'/api/v1/rules/{rid}/execution',json={'checker':'manual','conditions':{'field':'paper_type','op':'eq','value':'review'},'operations':['revise']});assert r.status_code==200,r.text;pack=rules.publish(p);pkg=db.one('SELECT * FROM rule_packages WHERE id=?',(pack['id'],));assert not rules.applicable(pkg,{'id':'s','kind':'body'},'revise')
+ assert rule_api_put(client,f'/api/v1/rules/{rid}/execution',json={'conditions':{'field':'__import__','op':'eq','value':'x'}}).status_code==422
 
 def test_outline_dependency_cycle_cannot_be_saved(client):
  p=project(client);a=section(client,p);b=section(client,p);tree=client.get(f'/api/v1/projects/{p}/outline/tree').json();tree['nodes'][0]['dependencies']=[b];tree['nodes'][1]['dependencies']=[a];r=client.put(f'/api/v1/projects/{p}/outline/tree',json={'nodes':tree['nodes'],'version':tree['version']});assert r.status_code==422

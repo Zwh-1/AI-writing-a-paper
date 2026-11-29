@@ -376,7 +376,13 @@ def test_pinned_image_edit_sends_original_bytes_and_clears_old_vector_reference(
     calls, _ = configured
     pid, sid, rev, body = target(client)
     original = render(client, pid, body)
-    current = post(client, pid, 'apply', adoption(original, rev))['revision']
+    # A raster reference with legacy vector metadata must use its pinned PNG.
+    # Structured sources now supply a blueprint to generations, not an edit image.
+    metadata = copy.deepcopy(original['asset']['metadata'])
+    metadata.update(render_engine='gpt-image-2', visual_representation='raster')
+    db.execute('UPDATE artifacts SET metadata=? WHERE id=?', (db.dumps(metadata), original['asset']['id']))
+    original['asset'] = visual_generation.describe(pid, original['asset']['id'])
+    current = post(client, pid, 'apply', {**adoption(original, rev), 'review_note': '依据正文逐项核对配额校验和创建打印订单关系。'})['revision']
     figure = db.loads(current['document'])['content'][3]
     original_bytes = security.safe_object(original['asset']['sha256']).read_bytes()
     changed_bytes = base64.b64decode(response_image()['data'][0]['b64_json'])

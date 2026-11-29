@@ -190,7 +190,8 @@ export default function ReferenceLibrary({
             <div className="research-directory-footer">
               <button className="btn" onClick={() => onEdit({})}>
                 <Plus size={15} />
-                登记文献
+
+                添加文献
               </button>
               <button className="btn" onClick={() => onImport("archive")}>
                 <Upload size={15} />

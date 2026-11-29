@@ -40,7 +40,9 @@ def prepare(task, request, kind):
             'paragraph_refs只能选择当前candidate_paragraphs的text_ref，代替重复quote。'
             '每个task_points恰好一次返回point_id、status、paragraph_refs、reason，放在point_reviews。'
             '须阅读完整必要正文再判断任务是否兑现，定位不代表通过。'
-            '保留coverage_complete、findings、summary；未完成检查返回false。')
+            'not_applicable还须applicability_evidence，含target、observation_scope=complete_candidate及至少8字条件依据。'
+            '含多个obligations的规则须逐项obligation_reviews，含obligation_id、status和paragraph_refs；未核对子项不能satisfied。'
+            'reason至少8字。每条建议也须返回状态，可明确unknown；coverage_complete只在完整通读和强制条款可核对时为true，建议不确定单列统计。保留findings和summary。')
     return result
 
 
@@ -75,6 +77,12 @@ def decode(text, request):
             quote = paragraphs[refs[0]][1]['text'] if refs else ''
             row['paragraph_indices'] = indices
             row['quote' if field == 'rule_reviews' else 'evidence_text'] = quote
+    for row in value.get('rule_reviews',[]):
+        for child in row.get('obligation_reviews',[]):
+            refs=child.pop('paragraph_refs',None)
+            if refs is None:continue
+            if not isinstance(refs,list) or any(ref not in paragraphs for ref in refs):raise ValueError('子义务引用了未提供的正文定位')
+            child['quote']=paragraphs[refs[0]][1]['text'] if refs else ''
     return db.dumps(value)
 
 

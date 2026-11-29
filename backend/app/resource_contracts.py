@@ -18,6 +18,7 @@ class FilePatch(WriteContract):
 
 
 class PagePatch(WriteContract):
+    expected_text_hash: str | None = Field(default=None,max_length=64)
     review_state: Literal['unreviewed','reviewed','not_applicable'] = 'unreviewed'
     review_note: Annotated[str, Field(max_length=20000)] = ''
     transcript: Annotated[str, Field(max_length=200000)] = ''

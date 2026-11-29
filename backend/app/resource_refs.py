@@ -46,6 +46,9 @@ def version_of(pid, kind, identity, remote=False, seen=None):
     if (kind, identity) in seen:
         raise HTTPException(409, '资源来源出现循环')
     seen.add((kind, identity))
+    if kind=='code_range':
+        from .project_retrieval import resolve_range
+        return resolve_range(pid,identity,remote=remote)['version']
     if kind == 'source':
         row = db.one('SELECT s.*,f.project_id,f.sha256,f.active,f.egress,p.review_state FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=? AND f.project_id=?', (identity,pid))
         if not row or not row['active'] or row['review_state']=='not_applicable':
@@ -119,6 +122,9 @@ def validate(pid, refs, remote=False, allow_stale=False):
 
 
 def require_owned(pid,kind,identity):
+    if kind=='code_range':
+        from .project_retrieval import resolve_range
+        return resolve_range(pid,identity)
     if kind in ('summary', 'fact', 'analysis') or kind in EXTRA_TABLES:
         from .product_sources import owned
         return owned(pid, kind, identity)
@@ -155,6 +161,11 @@ def source_files(pid, sources):
         if (kind,identity) in seen:continue
         seen.add((kind,identity))
         if kind=='file':files.add(identity)
+        elif kind=='code_range':
+            # Repository objects have their own binding permission, not a
+            # misleading original-document file ID.
+            from .project_retrieval import resolve_range
+            resolve_range(pid,identity)
         elif kind=='source':
             row=db.one('SELECT s.file_id FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(identity,pid))
             if row:files.add(row['file_id'])

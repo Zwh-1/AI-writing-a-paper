@@ -86,7 +86,7 @@ def recoverable(checkpoint,call,error):
     elif isinstance(error,HTTPException) and error.status_code==422:
         detail=error.detail;code=detail.get('code') if isinstance(detail,dict) else 'INVALID_RANGE'
     if code not in RECOVERABLE:raise error
-    signature=digest([call['name'],code])
+    signature=digest([call.get('id'),call['name'],digest(call.get('arguments',{})),code])
     if checkpoint['error_signatures'].get(signature,0)>=1:raise HTTPException(409,{'code':'TOOL_REPAIR_LIMIT','message':'相同工具错误仍未解决，已保留缺口'}) from error
     checkpoint['error_signatures'][signature]=1
     return ToolOutcomeV1(call_id=call['id'],name=call['name'],argument_hash=digest(call['arguments']),
@@ -123,7 +123,15 @@ def chat(task,payload,system,file_ids,images,source_refs,manifest_extra,call):
         required.append('read_conversation_history')
     host.append(definition('discover_tools','在冻结授权目录内按问题发现工具，不扩大权限',{'query':{'type':'string'}},['query']))
     required.append('discover_tools')
-    mcp=[t for t in catalog.tools_for_task(task,'chat') if set(t['binding']['policy']['required_agent_capabilities'])<=capabilities]
+    def allowed_mcp(item):
+        if not set(item['binding']['policy']['required_agent_capabilities'])<=capabilities:return False
+        entry=item.get('entry') or {}
+        token='tool:'+entry.get('name',item.get('alias',''))
+        is_write=token in item['binding']['policy'].get('write_operations',[]) or entry.get('host_write',False)
+        return not is_write or manifest_extra.get('allow_external_write') is True
+    # Research/chat plans never expose mutation tools before an explicit
+    # approval node. A write intent is a separate task boundary.
+    mcp=[t for t in catalog.tools_for_task(task,'chat') if allowed_mcp(t)]
     frozen_catalog=host+[t['schema']['function'] for t in mcp]
     question=next((x['text'] for x in reversed(payload.get('messages',[])) if x['role']=='user'),'')
     from .optimization import enabled
@@ -215,6 +223,15 @@ def chat(task,payload,system,file_ids,images,source_refs,manifest_extra,call):
                     if ref['source_ref'] not in checkpoint['refs']:checkpoint['refs'].append(ref['source_ref'])
                     checkpoint['reading_receipts'].append(data.get('reading_receipt_ref'))
             else:result=execute(task,identity,args,toolcall['id'],'chat')
+            # MCP/local adapters may return source references only inside the
+            # normalized result. Promote them to the shared checkpoint before
+            # the final reply is built.
+            returned_refs=[]
+            if isinstance(result,dict):
+                data=result.get('data') if isinstance(result.get('data'),dict) else result
+                returned_refs=data.get('source_refs',[]) if isinstance(data,dict) else []
+            for ref in returned_refs:
+                if ref not in checkpoint['refs']:checkpoint['refs'].append(ref)
         except (HTTPException,ValidationError) as error:result=recoverable(checkpoint,toolcall,error)
         checkpoint['results'].append({'call_id':toolcall['id'],'name':identity,**result})
         checkpoint.update(turn=checkpoint['turn']+1,pending=None);save()

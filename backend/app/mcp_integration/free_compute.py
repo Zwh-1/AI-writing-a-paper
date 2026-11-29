@@ -1,4 +1,5 @@
 """Free deterministic calculation, assets and optional installed toolchains."""
+from services.pdfium_runtime import PDFIUM_LOCK
 import ast
 import base64
 import hashlib
@@ -215,7 +216,7 @@ def execute(pid, identity, args, config):
         findings = []; files = [attachment(name, raw)]; engine = {'name': 'native', 'conversion_performed': False}
         if raw.startswith(b'%PDF'):
             import pypdfium2 as pdfium
-            with pdfium.PdfDocument(raw) as doc:
+            with PDFIUM_LOCK, pdfium.PdfDocument(raw) as doc:
                 for i, page in enumerate(doc):
                     if i >= 8: break
                     bitmap = page.render(scale=1); stream = io.BytesIO()

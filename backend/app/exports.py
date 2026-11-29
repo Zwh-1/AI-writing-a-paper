@@ -2,13 +2,14 @@ import io,re,hashlib,zipfile,shutil,subprocess,sqlite3
 from pathlib import Path
 from datetime import datetime,timezone
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.shared import Pt,Mm,Inches
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from . import db,documents,reviews
 from .config import DATA,DB_PATH
 from .security import safe_object,require_project
-from .docx_references import citation_link,bookmark_reference,paragraph_runs,navigation_report
+from .docx_references import citation_link,bookmark_reference,paragraph_runs,navigation_report,ensure_citation_links
 DEFAULT_FORMAT={'font':'宋体','latin_font':'Times New Roman','font_size':12,'line_spacing':1.5,'line_spacing_points':None,'alignment':'justify','first_line_chars':2,'margin_top':25,'margin_bottom':25,'margin_left':30,'margin_right':25,'heading_font':'黑体','reference_superscript':True}
 
 def cover_title_text(title,lines=None):
@@ -52,6 +53,12 @@ def renderer():
     from .office_renderer import capabilities
     return 'office-com' if capabilities()['registered_com'] and capabilities()['powershell'] else None
 def export_project(pid,options,tid=None,prepared=None):
+    from . import delivery_guard
+    # Draft exports keep evidence-gap markers for review; strict/final exports
+    # produce a submission-ready thesis with no draft meta-discourse.
+    submission_ready=bool(options.get('submission_ready',options.get('mode') in ('strict','final')))
+    def clean(text):
+        return delivery_guard.sanitize_text(text)[0] if submission_ready else text
     cover_supervisor=options.get('cover_supervisor')
     if cover_supervisor is not None and (not isinstance(cover_supervisor,str) or
             not 1<=len(cover_supervisor)<=120 or re.search(r'[\x00-\x1f\x7f]',cover_supervisor)):
@@ -70,16 +77,18 @@ def export_project(pid,options,tid=None,prepared=None):
     format_resolution=resolve_format(pid,package=frozen['package'],settings=frozen['settings'].get('format:'+pid) or {},project=p)
     fmt=format_resolution['config']
     if options.get('mode')=='strict' and format_resolution['conflicts']:raise ValueError('已发布排版规则存在冲突，请先处理后正式导出')
-    section_formats={s['id']:resolve_format(pid,package=frozen['package'],settings=frozen['settings'].get('format:'+pid) or {},section=s,project=p)['config'] for s in sections}
+    from .rule_registry import bind_ancestors
+    section_formats={s['id']:resolve_format(pid,package=frozen['package'],settings=frozen['settings'].get('format:'+pid) or {},section=bind_ancestors(s,sections=sections),project=p)['config'] for s in sections}
     component_styles={name:dict(values) for name,values in format_resolution.get('components',{}).items()}
-    for name,values in (fmt.get('component_styles') or {}).items():
-        component_styles[name]={**component_styles.get(name,{}),**values}
+    # Custom component settings have already been resolved against rule strength.
+    # Reapplying them here would silently override mandatory typography.
     bibliography_hyphenation=component_styles.get('references_body',{}).get('auto_hyphenation') is True
     snapshots=[];refs={};artifacts=frozen['artifacts'];numbering={};md=['# '+p['title'],''];package=frozen['package']
     for s in sections:
         rev=frozen['revisions'].get(s['id'])
         if rev:
-            doc=db.loads(rev['document'],{});snapshots.append({'section':s,'revision':rev,'document':doc})
+            from .citation_placement import normalize_document_citations
+            doc=normalize_document_citations(db.loads(rev['document'],{}));snapshots.append({'section':s,'revision':rev,'document':doc})
             for n in documents.nodes(doc):
                 if n['type']=='citation':
                     rid=n.get('attrs',{}).get('citationId')
@@ -90,7 +99,7 @@ def export_project(pid,options,tid=None,prepared=None):
                         if snapshot and options.get('reference_metadata','current')=='adopted': bib['metadata']=snapshot['reference_snapshot']
                         refs[rid]=bib;numbering[rid]=len(numbering)+1
     from .figure_standards import DEFAULT as FIGURE_DEFAULT,inventory,resolve_reference,evaluate as evaluate_figures
-    figure_policy={**FIGURE_DEFAULT,**(frozen['settings'].get('figure_policy:'+pid) or {})}
+    figure_policy={**FIGURE_DEFAULT,**(frozen['settings'].get('figure_policy:'+pid) or {}),**component_styles.get('figure_policy',{})}
     figure_policy['_format_hash']=hashlib.sha256(db.dumps({'format':frozen['settings'].get('format:'+pid) or {},'template':frozen['settings'].get('template:'+pid)}).encode()).hexdigest()
     figure_rows=inventory(pid,figure_policy,snapshots,artifacts,section_plan=sections)
     figure_lookup={(r['section_id'],r['node_id']):r for r in figure_rows}
@@ -98,6 +107,21 @@ def export_project(pid,options,tid=None,prepared=None):
     if options.get('mode')=='strict' and any(x['result'] in ('fail','unknown') for x in figure_report['items']):
         raise ValueError('正式导出前需完成图文说明、配图政策、真实来源和交叉引用核对；请查看论文图表规范检查')
     export_id=db.uid();folder=DATA/'exports'/export_id;folder.mkdir(parents=True)
+    # A bibliography that is registered but never cited used to pass silently:
+    # refs only contains books actually referenced by the text, so the exported
+    # reference list shrank to a handful of entries. Make that measurable and
+    # block strict delivery when coverage is too low.
+    from .literature_allocation import coverage_report
+    bibliography_rows=[{'id':rid} for rid in frozen['references']]
+    coverage=coverage_report(bibliography_rows,list(refs.keys()))
+    (folder/'文献覆盖报告.json').write_text(db.dumps(coverage),encoding='utf-8')
+    min_coverage=float(options.get('min_bibliography_coverage',0.8))
+    if (submission_ready and coverage['coverage_ratio']<min_coverage
+            and not options.get('allow_partial_bibliography')):
+        raise ValueError('正式导出前需覆盖项目书目：正文仅引用 %d/%d 篇，未引用 %d 篇。'
+                         '请重新生成相关章节，或显式设置 allow_partial_bibliography；'
+                         '未引用清单见 文献覆盖报告.json。'
+                         % (coverage['cited_unique'],coverage['bibliography_total'],coverage['uncovered_count']))
     if frozen.get('graph_wiki',{}).get('objects'):
         (folder/'图谱与Wiki知识使用追溯.json').write_text(db.dumps(frozen['graph_wiki']),encoding='utf-8')
     linked={row['unit_id'] for row in frozen.get('knowledge_links',[])}
@@ -225,7 +249,12 @@ def export_project(pid,options,tid=None,prepared=None):
     apply_component(doc.styles['TOC Heading'],'toc_title',style=True)
     if not template:apply_component(doc.styles['Title'],'title',style=True)
     if not preserve and generated_cover:
-        title_paragraph=doc.add_heading(cover_title_text(p['title'],options.get('cover_title_lines')),0)
+        from .format_sections import balanced_cover_title
+        cover_text=cover_title_text(p['title'],options.get('cover_title_lines'))
+        if options.get('cover_title_lines') is None:
+            cover_text=balanced_cover_title(cover_text,210-float(fmt['margin_left'])-float(fmt['margin_right']),
+                float(component_styles.get('title',{}).get('font_size',18)))
+        title_paragraph=doc.add_heading(cover_text,0)
         for old in list(title_paragraph._p.get_or_add_pPr().findall(qn('w:pBdr'))):title_paragraph._p.get_or_add_pPr().remove(old)
         brief=db.loads(p['brief'],{})
         if cover_supervisor is not None:brief['supervisor']=cover_supervisor
@@ -248,17 +277,20 @@ def export_project(pid,options,tid=None,prepared=None):
         from .format_sections import native_heading_numbering
         heading_number_id=native_heading_numbering(doc)
     chapter_style='Heading 1'
-    if document_policy.get('chapter_headers') and not preserve and not native_numbering:
+    if document_policy.get('chapter_headers') and not preserve:
         chapter_style='Paper Chapter Heading'
         if chapter_style not in doc.styles:
-            from docx.enum.style import WD_STYLE_TYPE
             style=doc.styles.add_style(chapter_style,WD_STYLE_TYPE.PARAGRAPH);style.base_style=doc.styles['Heading 1']
             outline=OxmlElement('w:outlineLvl');outline.set(qn('w:val'),'0');style.element.get_or_add_pPr().append(outline)
     separate_frontmatter=not preserve and bool(document_policy.get('frontmatter_numbering'))
+    if separate_frontmatter:
+        from docx.enum.section import WD_SECTION
+        from .format_sections import numbering as set_numbering,new_numbered_section
     if not preserve and generated_cover and not separate_generated_cover:
         if separate_frontmatter:
-            from docx.enum.section import WD_SECTION
-            from .format_sections import numbering as set_numbering,new_numbered_section
+            # A hidden cover page numbered zero avoids an inserted parity blank
+            # when the next section restarts at Roman I with odd/even headers.
+            set_numbering(doc.sections[-1],'decimal',0)
             front_section=new_numbered_section(doc)
             set_numbering(front_section,document_policy['frontmatter_numbering'])
         else:doc.add_page_break()
@@ -296,7 +328,10 @@ def export_project(pid,options,tid=None,prepared=None):
         from .paper_tables import add_caption
         from .documents import normalize_workflow_terms
         attrs=node.get('attrs',{});row=figure_lookup.get((active_sid,attrs.get('nodeId')))
-        if not row:return add_caption(doc,normalize_workflow_terms(attrs.get('caption') or default))
+        if not row:
+            paragraph=add_caption(doc,clean(normalize_workflow_terms(attrs.get('caption') or default)))
+            apply_component(paragraph,'caption');apply_component(paragraph,'table_caption' if node['type']=='table' else 'figure_caption')
+            return paragraph
         paragraph=add_caption(doc,'');name='Figure' if node['type']=='figure' else 'Table'
         bookmark_count+=1;start=OxmlElement('w:bookmarkStart');start.set(qn('w:id'),str(bookmark_count));start.set(qn('w:name'),row['bookmark']);paragraph._p.append(start)
         prefix=('图' if node['type']=='figure' else '表')+(' ' if figure_policy['caption_space'] else '')
@@ -309,14 +344,15 @@ def export_project(pid,options,tid=None,prepared=None):
         reset=' \\r 1' if key not in sequences and figure_policy['numbering']=='chapter' else ''
         field(paragraph,' SEQ '+name+reset+' \\* ARABIC ',row['index']);sequences.add(key)
         end=OxmlElement('w:bookmarkEnd');end.set(qn('w:id'),str(bookmark_count));paragraph._p.append(end)
-        paragraph.add_run(' '+normalize_workflow_terms(attrs.get('caption') or default or '【题名待补】'))
+        paragraph.add_run(' '+clean(normalize_workflow_terms(attrs.get('caption') or default or '')))
         apply_component(paragraph,'caption')
+        apply_component(paragraph,'table_caption' if node['type']=='table' else 'figure_caption')
         return paragraph
     def inline(par,n):
         typ=n.get('type');attrs=n.get('attrs',{})
         if typ=='text':
             from .documents import normalize_workflow_terms
-            run=par.add_run(normalize_workflow_terms(n.get('text','')));marks={m['type'] for m in n.get('marks',[])};run.bold='bold' in marks;run.italic='italic' in marks;run.font.strike='strike' in marks
+            run=par.add_run(clean(normalize_workflow_terms(n.get('text',''))));marks={m['type'] for m in n.get('marks',[])};run.bold='bold' in marks;run.italic='italic' in marks;run.font.strike='strike' in marks
             run.underline='underline' in marks
             if 'superscript' in marks:run.font.superscript=True
             if 'subscript' in marks:run.font.subscript=True
@@ -361,6 +397,8 @@ def export_project(pid,options,tid=None,prepared=None):
                     label='【Keywords】' if section_kind=='abstract_en' else '【关键词】'
                     first.text=label if component_styles[key].get('label_brackets') else match[0]
                     apply_component(paragraph,key,runs=[first])
+                    if section_kind=='abstract' and component_styles.get('abstract_keyword_terms'):
+                        apply_component(paragraph,'abstract_keyword_terms',runs=list(paragraph_runs(paragraph))[1:])
                     if section_kind=='abstract' and options.get('chinese_keyword_terms_per_line') is not None and len(paragraph.runs)==2:
                         remainder=paragraph.runs[1]
                         remainder.text=keyword_soft_wrap(remainder.text,options['chinese_keyword_terms_per_line'])
@@ -395,7 +433,7 @@ def export_project(pid,options,tid=None,prepared=None):
             from .paper_tables import table_column_weights
             table_count+=1
             figure_caption(node,'【表题待补】')
-            rows=node.get('content',[]);cols=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1);table=doc.add_table(rows=len(rows),cols=cols);table.style='Table Grid'
+            rows=node.get('content',[]);cols=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1);table=doc.add_table(rows=len(rows),cols=cols);table.style='Normal Table'
             from docx.enum.table import WD_TABLE_ALIGNMENT,WD_CELL_VERTICAL_ALIGNMENT
             table.alignment=WD_TABLE_ALIGNMENT.CENTER;table.autofit=False
             available_width_mm=210-float(fmt['margin_left'])-float(fmt['margin_right'])
@@ -404,6 +442,8 @@ def export_project(pid,options,tid=None,prepared=None):
             for col,col_width in zip(table.columns,widths_mm):col.width=Mm(col_width)
             for table_row in table.rows:
                 for cell,col_width in zip(table_row.cells,widths_mm):cell.width=Mm(col_width)
+            if table.rows and component_styles.get('table_continuation',{}).get('repeat_header'):
+                header=OxmlElement('w:tblHeader');header.set(qn('w:val'),'true');table.rows[0]._tr.get_or_add_trPr().append(header)
             occupied=set()
             for i,row in enumerate(rows):
                 j=0
@@ -425,7 +465,10 @@ def export_project(pid,options,tid=None,prepared=None):
                 if any(c['type']=='tableHeader' for c in row.get('content',[])):
                     header=OxmlElement('w:tblHeader');header.set(qn('w:val'),'true');table.rows[i]._tr.get_or_add_trPr().append(header)
             table_format=component_styles.get('table_body',{})
-            if attrs.get('tableStyle')=='three-line':
+            # Thesis tables use the three-line book style by default; a full
+            # grid is only kept when a node explicitly asks for it. The old
+            # default produced fully gridded tables in the delivered docx.
+            if attrs.get('tableStyle')!='grid':
                 style_three_line(table,table_format.get('outer_rule_points',1.5),table_format.get('header_rule_points',.75))
             for row_index,table_row in enumerate(table.rows):
                 for table_cell in table_row.cells:
@@ -438,7 +481,7 @@ def export_project(pid,options,tid=None,prepared=None):
             breaks=continuation_breaks(rows,widths_mm,attrs.get('pageBreakRows'),
                 page_height_mm=297,top_margin_mm=float(fmt['margin_top']),bottom_margin_mm=float(fmt['margin_bottom']),
                 font_size=float(attrs.get('fontSize') or table_format.get('font_size') or fmt['font_size']),line_spacing=float(fmt['line_spacing']),
-                three_line=attrs.get('tableStyle')=='three-line')
+                three_line=attrs.get('tableStyle')!='grid')
             if breaks:
                 entry=figure_lookup.get((active_sid,attrs.get('nodeId')))
                 table=split_word(doc,table,rows,breaks,
@@ -447,7 +490,10 @@ def export_project(pid,options,tid=None,prepared=None):
                 from .paper_tables import keep_note_with_table
                 keep_note_with_table(table)
                 from .documents import normalize_workflow_terms
-                note=doc.add_paragraph('注：'+normalize_workflow_terms(attrs['note']));unindent(note)
+                if 'Paper Table Note' not in doc.styles:
+                    note_style=doc.styles.add_style('Paper Table Note',WD_STYLE_TYPE.PARAGRAPH)
+                    note_style.base_style=doc.styles['Normal']
+                note=doc.add_paragraph('注：'+clean(normalize_workflow_terms(attrs['note'])),style='Paper Table Note');unindent(note)
         elif typ=='figure':
             aid=attrs.get('artifactId');artifact=artifacts.get(attrs.get('assetVersionId') or aid)
             if not artifact or not artifact['sha256']: raise ValueError('图片资源缺失')
@@ -456,7 +502,8 @@ def export_project(pid,options,tid=None,prepared=None):
                 with Image.open(safe_object(artifact['sha256'])) as image:iw,ih=image.size
                 metadata=db.loads(artifact.get('metadata'),{}) if isinstance(artifact.get('metadata'),str) else artifact.get('metadata',{}) or {}
                 desired=metadata.get('delivery_spec',{}).get('width_mm',145)
-                width=min(desired,210-float(fmt['margin_left'])-float(fmt['margin_right']),180*iw/ih)
+                image_height=297-float(fmt['margin_top'])-float(fmt['margin_bottom'])-20
+                width=min(desired,210-float(fmt['margin_left'])-float(fmt['margin_right']),image_height*iw/ih)
                 from .visual_delivery import quality as measure_figure
                 figure_delivery_results.append({'artifact_id':artifact['id'],'section_id':active_sid,
                     **measure_figure({**metadata,'width':iw},width)})
@@ -468,7 +515,11 @@ def export_project(pid,options,tid=None,prepared=None):
                     attach_svg(doc,shape,safe_object(svg_hash).read_bytes())
                 from .paper_tables import unindent
                 picture=doc.paragraphs[-1];picture.alignment=1;unindent(picture);picture.paragraph_format.keep_with_next=True
-                picture.paragraph_format.line_spacing=1
+                from docx.enum.text import WD_LINE_SPACING
+                # An inherited exact body line clips tall inline drawings in
+                # LibreOffice even after a Word save. Reserve the actual height.
+                picture.paragraph_format.line_spacing=Pt(float(shape.height)/12700+3)
+                picture.paragraph_format.line_spacing_rule=WD_LINE_SPACING.AT_LEAST
             except Exception as e: raise ValueError('图片格式不能导出，请使用PNG/JPEG') from e
             fig_count+=1
             from .paper_tables import add_caption
@@ -491,7 +542,6 @@ def export_project(pid,options,tid=None,prepared=None):
         heading_name='abstract_heading' if s['kind']=='abstract' else 'abstract_en_heading' if s['kind']=='abstract_en' else 'heading_'+str(min(level,3))
         if s['kind'] in ('abstract','abstract_en') and component_styles.get('toc',{}).get('exclude_abstract'):
             if 'Abstract Heading' not in doc.styles:
-                from docx.enum.style import WD_STYLE_TYPE
                 style=doc.styles.add_style('Abstract Heading',WD_STYLE_TYPE.PARAGRAPH);style.base_style=doc.styles['Heading 1'];style.paragraph_format.page_break_before=False
                 outline=OxmlElement('w:outlineLvl');outline.set(qn('w:val'),'9');style.element.get_or_add_pPr().append(outline)
             heading=doc.add_paragraph(display_title(s),style='Abstract Heading')
@@ -582,9 +632,10 @@ def export_project(pid,options,tid=None,prepared=None):
     output,frontmatter_report=prepend((folder/filename).read_bytes(),frontmatter_originals)
     if frontmatter_originals:(folder/filename).write_bytes(output)
     markdown='\n'.join(md)
+    if submission_ready:markdown=clean(markdown)
     for rid,num in numbering.items(): markdown=markdown.replace('[cite:'+rid+']','（'+year_labels[rid]+'）' if citation_style=='author_year' else f'[{num}]')
     (folder/'论文.md').write_text(markdown,encoding='utf-8')
-    report={'project_title':p['title'],'created_at':db.now(),'findings':findings,'visual_check':'not_run','template_preservation':preservation,'citation_style':citation_style,'footnotes':len(footnotes),'field_update':'请在目标Word软件更新目录、图表目录、交叉引用和页码','format_profile':fmt,'figure_checks':figure_report,'figure_numbering':figure_policy['numbering']}
+    report={'project_title':p['title'],'created_at':db.now(),'findings':findings,'visual_check':'not_run','template_preservation':preservation,'citation_style':citation_style,'footnotes':len(footnotes),'field_update':'请在目标Word软件更新目录、图表目录、交叉引用和页码','format_profile':fmt,'figure_checks':figure_report,'figure_numbering':figure_policy['numbering'],'bibliography_coverage':coverage}
     report['format_resolution']=format_resolution
     report['frontmatter']={'policy':frontmatter_policy,'generated_cover':generated_cover and not preserve,**frontmatter_report}
     if cover_supervisor is not None:
@@ -611,6 +662,8 @@ def export_project(pid,options,tid=None,prepared=None):
                     report['office_render']=render_path(folder/filename,folder/'论文.pdf','docx',updated_docx=updated)
                     os.replace(updated,folder/filename)
                 report['field_update']='目录、图表目录、交叉引用与页码已在本次Office渲染中更新，并保存到导出的Word副本'
+                from .docx_toc_pages import repair as verify_toc_pages
+                report['toc_page_checks']=verify_toc_pages(folder/filename,folder/'论文.pdf')
             else:
                 r=subprocess.run([tool,'--headless','--convert-to','pdf','--outdir',str(folder),str(folder/filename)],capture_output=True,timeout=120)
             pdf=(folder/'论文.pdf').exists();report['pdf_status']='generated' if pdf else 'conversion_failed'
@@ -623,18 +676,86 @@ def export_project(pid,options,tid=None,prepared=None):
             pdf=True;report['pdf_status']='generated_independent_layout';report['pdf_renderer']='ReportLab；PDF独立排版，不代表Word分页已验收'
         except Exception as exc: report['pdf_status']='renderer_unavailable';report['pdf_error']=str(exc)[:300]
     body_section_index=(preservation.get('body_section_index',0) if preservation else 0)+frontmatter_report['section_count']
-    report['docx_property_checks']=check_docx(folder/filename,fmt,body_section_index if preservation or frontmatter_originals else None)
+    report['docx_property_checks']=check_docx(folder/filename,{**fmt,'document_policy':document_policy},body_section_index if preservation or frontmatter_originals else None)
     from .academic_standards import check_docx as check_academic_docx
     report['academic_standard_checks']=check_academic_docx(folder/filename,frozen['settings']['academic_standards:'+pid])
     report['snapshot_consistency']='read_transaction'
     report['content_revision_ids']=[x['revision']['id'] for x in snapshots]
     expected_citations=sum(n['type']=='citation' for item in snapshots for n in documents.nodes(item['document']))
+    # WPS/Word may rewrite element hyperlinks as HYPERLINK fields, which need
+    # a manual field update and sometimes surface as literal field code. Normalise
+    # back to portable element hyperlinks before the final navigation check.
+    try:
+        pre=navigation_report(folder/filename)
+        if pre['field_links'] or pre['citation_links']==0:
+            report['citation_link_repair']=ensure_citation_links(folder/filename)
+    except Exception as exc:
+        report['citation_link_repair']={'error':str(exc)[:200]}
     report['reference_navigation']=navigation_report(folder/filename,expected_citations,len(refs))
+    # Report the delivered document's figure/table balance. A manuscript that
+    # was already written cannot gain diagrams at export time, so this is a
+    # visible audit rather than a hard failure; the pre-export node-level gate
+    # in figure_standards.evaluate() is what stops the next deficient draft.
+    try:
+        from .visual_balance import check_docx as visual_balance_check
+        report['visual_balance']=visual_balance_check(folder/filename,fmt)
+        (folder/'图表配比核查.json').write_text(db.dumps(report['visual_balance']),encoding='utf-8')
+    except Exception as exc:
+        report['visual_balance']={'error':str(exc)[:200]}
+    # Structural normalisation runs for every mode. It used to sit behind
+    # ``submission_ready``, so a draft preview shipped with auto-numbered
+    # headings (no literal "1.1"), dead citations and fully gridded tables —
+    # the exact defects reviewers reported. Only marker sanitisation stays
+    # submission-only, because a draft must still show its evidence gaps.
+    guard_target=folder/('论文_提交版.docx' if submission_ready else '论文_定稿预览.docx')
+    try:
+        guard_report=delivery_guard.finalize_docx(
+            folder/filename,guard_target,harden=True,resolve_pages=True,
+            sanitize=submission_ready,literal_numbering=not native_numbering,
+            east=fmt.get('heading_font','黑体'),latin=fmt.get('latin_font','Times New Roman'),
+            sizes=tuple(component_styles.get('heading_'+str(level),{}).get('font_size',size) for level,size in ((1,16),(2,14),(3,12))),
+            frontmatter_pages=frontmatter_report['section_count'],formatting_plan=format_resolution)
+        guard_report['generated']=True
+        guard_report['applied_to_primary']=not submission_ready
+        if not submission_ready:
+            # The file the reviewer downloads must carry the repaired structure,
+            # so the preview replaces the raw render rather than shadowing it.
+            (folder/filename).write_bytes(guard_target.read_bytes())
+    except Exception as exc:
+        guard_report={'generated':False,'error':str(exc)[:400]}
+        # Never clobber the renderer's own guidance: append instead.
+        report['field_update']=(str(report.get('field_update') or '')+' 定稿规范化失败：'+str(exc)[:200]).strip()
+    report['submission_ready_copy' if submission_ready else 'preview_normalization']=guard_report
+    final_path=folder/filename
+    report['docx_property_checks']=check_docx(final_path,{**fmt,'document_policy':document_policy,'component_styles':component_styles},body_section_index if preservation or frontmatter_originals else None)
+    report['docx_property_checks']['artifact_sha256']=hashlib.sha256(final_path.read_bytes()).hexdigest()
+    report['formatting_plan']={'version':format_resolution['version'],'package_id':package['id'] if package else None,'configuration_overrides':format_resolution.get('configuration_overrides',[])}
+    if pdf and report.get('pdf_status')=='generated' and guard_report.get('applied_to_primary'):
+        from .rule_export_validation import refresh_pdf
+        pdf=refresh_pdf(final_path,folder/'论文.pdf',tool,report)
+    report['artifact_hashes']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in [final_path,guard_target,folder/'论文.pdf'] if p.is_file()}
+    from .rule_compliance import output_capabilities
+    report['rule_output_capabilities']=output_capabilities('docx',format_resolution,package)
+    report['rule_compliance']=prepared.get('checks',{}).get('rules')
+    from .rule_rendered_checks import check as check_rendered_rules
+    report['rendered_rule_checks']=check_rendered_rules(folder/'论文.pdf' if pdf else None,final_path,package,sections,format_resolution)
+    if options.get('mode')=='strict' and (report['docx_property_checks']['fail'] or report['rendered_rule_checks']['strict_blockers']):
+        (folder/'规则交付失败.json').write_text(db.dumps(report),encoding='utf-8')
+        blocked={'mode':'strict','status':'blocked','snapshot_at':frozen['created_at'],'docx_property_checks':report['docx_property_checks'],'formatting_plan':report['formatting_plan'],'rendered_rule_checks':report['rendered_rule_checks']}
+        db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(export_id,pid,db.dumps(blocked),filename,'blocked',db.now()))
+        db.audit(pid,'rule_delivery_blocked',{'export_id':export_id,'report':'规则交付失败.json','artifact_hashes':report['artifact_hashes']})
+        raise ValueError('最终DOCX属性违反要求或强制页数缺少有效分页依据，已保留检查报告，不计为合格交付')
+    (folder/'交付守卫报告.json').write_text(db.dumps(guard_report),encoding='utf-8')
     if options.get('include_submission_copy',True):
         from .export_submission import write_submission
         report['submission_copy']=write_submission(folder,p,snapshots,refs,numbering,year_labels,artifacts,figure_rows,fmt,citation_style,format_bibliography)
     (folder/'检查报告.json').write_text(db.dumps(report),encoding='utf-8');(folder/'检查报告.md').write_text('# 论文检查报告\n\n视觉检查：未人工验收。\n\n'+'\n'.join(f"- [{f['result']}] {f['message']}" for f in findings['findings']),encoding='utf-8')
     manifest={'project':p,'rule_package':package,'sections':[{'id':x['section']['id'],'revision_id':x['revision']['id']} for x in snapshots],'references':refs,'format':fmt,'template_sha256':template,'created_at':db.now(),'mode':options.get('mode','draft'),'visual_check':'not_run','pdf':pdf,'research_facts':frozen['facts'],'file_versions':frozen['file_versions'],'docx_property_checks':report['docx_property_checks'],'snapshot_at':frozen['created_at']}
+    source_refs=[r.get('source_context_ref') for r in db.loads(package['rules'],[]) if r.get('source_context_ref')] if package else []
+    if source_refs:
+        (folder/'规则来源冻结快照.json').write_bytes(safe_object(source_refs[0]['blob']).read_bytes())
+    manifest['artifact_hashes']=report['artifact_hashes']
+    manifest['formatting_plan']=report['formatting_plan']
     manifest['academic_standards']=frozen['settings']['academic_standards:'+pid]
     manifest['frontmatter']=report['frontmatter']
     manifest['layout_overrides']=report['layout_overrides']

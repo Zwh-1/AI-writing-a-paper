@@ -52,7 +52,9 @@ def versions(pid, ignore_task=None):
             'selections':db.rows('SELECT k.section_id,k.unit_id FROM knowledge_selections k JOIN sections s ON s.id=k.section_id WHERE s.project_id=? ORDER BY k.section_id,k.unit_id',(pid,)),
             'repositories':db.rows('SELECT id,scope_revision,egress_policy FROM repository_bindings WHERE project_id=? ORDER BY id',(pid,)),
             'artifacts':assets,'format':db.setting('format:'+pid,{}),'template':db.setting('template:'+pid),
-            'figure_policy':db.setting('figure_policy:'+pid,{})}
+            'figure_policy':db.setting('figure_policy:'+pid,{}),
+            'retrieval_policy':db.setting('project_retrieval:'+pid,{}),
+            'retrieval_aliases':db.setting('project_retrieval_aliases:'+pid,{})}
 
 
 def validation_versions(pid, ignore_task=None):
@@ -127,9 +129,19 @@ def _repository_status(pid, progress=None):
         parent=Path(directory);dirs[:]=[d for d in dirs if d not in repository.EXCLUDED and not repository.reparse(parent/d)]
         walked+=len(files)
         if progress and walked%500<len(files):progress('正在扫描项目目录查找新增文件',walked)
+        # Filter unsupported assets before constructing relative Path objects;
+        # a large project can contain thousands of images/build artifacts.
+        # Derive the directory prefix once, while still walking every eligible
+        # directory and detecting all new source files on every validation.
+        prefix=None
         for name in files:
-            path=parent/name;relative=path.relative_to(root).as_posix();p=PurePosixPath(relative)
-            if relative in expected or name.startswith('.env') or p.suffix.lower() not in repository.EXTENSIONS and name not in ('Dockerfile','AGENTS.md'):continue
+            if name.startswith('.env') or (os.path.splitext(name)[1].lower() not in repository.EXTENSIONS
+                    and name not in ('Dockerfile','AGENTS.md')):continue
+            if prefix is None:
+                prefix=os.path.relpath(directory,str(root)).replace(os.sep,'/')
+                prefix='' if prefix=='.' else prefix+'/'
+            relative=prefix+name
+            if relative in expected:continue
             if patterns and not any(fnmatch.fnmatchcase(relative,pattern) for pattern in patterns):continue
             # Files omitted by the capture's secret/size/decoding guards are
             # already recorded as gaps, not newly added project evidence.
@@ -171,8 +183,10 @@ def prepare(pid,section,query,task_id=None):
     pinned=set(c.get('required_evidence_ids',[]))
     # Newly read recovery sources belong to this task, not a republished contract.
     recovery_ids=[]
+    operation='translate' if section['kind']=='abstract_en' else 'generate'
     if task_id:
         task=db.one('SELECT kind,payload FROM tasks WHERE id=? AND project_id=?',(task_id,pid))
+        if task:operation=db.loads(task['payload'],{}).get('operation',operation)
         if task and task['kind']=='write_paper':
             task_payload=db.loads(task['payload'],{})
             if 'recovery_evidence_ids_by_section' in task_payload:
@@ -197,6 +211,11 @@ def prepare(pid,section,query,task_id=None):
         pinned.intersection_update(ids)
     items=[];gaps=[]
     for identity in ids:
+        raw_evidence=db.one('SELECT origin_type,origin_id FROM evidence_items WHERE id=? AND project_id=?',(identity,pid))
+        if raw_evidence and raw_evidence['origin_type']=='code' and raw_evidence['origin_id']!=snapshot:
+            if identity in recovery_required:
+                raise HTTPException(409,'明确指定的任务恢复代码证据不属于当前快照：'+identity)
+            gaps.append('章节代码证据来自旧快照，已使用当前项目快照重新取证');continue
         item=evidence.get(pid,identity,remote=True)
         if item['origin_type']=='source':
             from .knowledge_service import source_is_excluded
@@ -219,13 +238,18 @@ def prepare(pid,section,query,task_id=None):
             item=evidence.get(pid,row['id'],remote=True)
             if item['version_current']:
                 items.append(item);known.add(item['id'])
+    from .section_evidence_policy import resolve as resolve_evidence_policy
+    chapter_policy=resolve_evidence_policy(section,c,operation=operation)
+    code_optional=(chapter_policy['intent']=='literature' and not chapter_policy['code_required']) or operation in {'translate','polish'}
     grounding=None
-    if snapshot and experiment_scope is None:
+    if snapshot and experiment_scope is None and not code_optional:
         snap=db.one('SELECT * FROM repository_snapshots WHERE id=? AND project_id=?',(snapshot,pid))
         binding=db.one('SELECT * FROM repository_bindings WHERE id=?',(snap['binding_id'],)) if snap else None
         if snap and binding and binding['egress_policy']=='selected_content':
             from .project_grounding import collect as collect_project
-            grounding,observed=collect_project(pid,snapshot,{**section,'goal':c.get('goal') or section.get('goal','')},query,items)
+            from .section_evidence_policy import resolve as evidence_policy
+            grounding,observed=collect_project(pid,snapshot,{**section,'goal':c.get('goal') or section.get('goal',''),
+                'evidence_policy':evidence_policy(section,c)},query,items)
             known={item['id'] for item in items}
             items.extend(item for item in observed if item['id'] not in known)
             pinned.update(grounding['required_evidence_ids'])
@@ -259,7 +283,7 @@ def prepare(pid,section,query,task_id=None):
                        'spec':meta.get('spec'),'explanation':meta.get('explanation',''),'purpose':meta.get('figure_purpose','unknown'),
                        'source_revision_ids':meta.get('source_revision_ids',[])})
     payload={'thesis_core':db.loads(core['content_json'],{}) if core else {},'section_contract':c,
-             'project_evidence':[{**evidence.for_model(i),'origin_type':i['origin_type'],'file_id':i['payload'].get('file_id'),
+             'project_evidence':[{**evidence.for_model(i),'origin_type':i['origin_type'],'origin_id':i['origin_id'],'file_id':i['payload'].get('file_id'),
                                   'source_id':i['origin_id'] if i['origin_type']=='source' else None} for i in items],
              'automatic_project_evidence_ids':[i['id'] for i in items if i['id'] not in pinned],
              'project_source_policy':'项目核心与章节合同是研究意图，代码观察、测试定义、实际运行和部署证据必须分开。仅使用给定完整观察范围，不能把静态代码当测试通过。',
@@ -286,6 +310,11 @@ def prepare(pid,section,query,task_id=None):
         required=set(payload['chapter_materials']['required_evidence_ids'])
         payload['automatic_project_evidence_ids']=[eid for eid in payload['automatic_project_evidence_ids'] if eid not in required]
     if recovery_ids:manifest['task_scoped_recovery_evidence_ids']=recovery_ids
+    from .section_evidence_policy import resolve,assess
+    policy=resolve(section,c,operation=operation)
+    payload['section_evidence_policy']=policy
+    payload['section_evidence_assessment']=assess(policy,items,snapshot_id=snapshot)
+    manifest['section_evidence_policy_hash']=digest(policy)
     return payload,manifest,items
 
 
@@ -313,7 +342,8 @@ def scoped_versions(snapshot,manifest):
         'artifacts':[row for row in snapshot.get('artifacts',[]) if row.get('id') in asset_ids],
         'repositories':snapshot.get('repositories',[]),
         'format':snapshot.get('format'),'template':snapshot.get('template'),
-        'figure_policy':snapshot.get('figure_policy')}
+        'figure_policy':snapshot.get('figure_policy'),'retrieval_policy':snapshot.get('retrieval_policy'),
+        'retrieval_aliases':snapshot.get('retrieval_aliases')}
 
 
 def validate(pid,manifest,task_id=None):

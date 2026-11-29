@@ -129,7 +129,7 @@ export default function ResearchBriefEditor({ project, onSave }: { project: any;
       <p>结合论文题目、开题报告、开发文档和毕业项目生成可编辑草稿。作者等信息仅从原文提取。</p>
       <details><summary>{loading ? '正在读取可用资料…' : `选择生成依据 · ${selected.length} 份资料${includeRepo && catalog?.snapshot ? ' + 毕业项目快照' : ''}`}</summary>
         {sourceError && <p role="alert">{sourceError}<button type="button" className="btn" onClick={() => void load()}>重新读取</button></p>}
-        {catalog && <div className="brief-source-list">{catalog.files.length === 0 && <p>暂无资料。可先在资料中心上传并解析开题报告、开发文档。</p>}
+        {catalog && <div className="brief-source-list">{catalog.files.length === 0 && <p>暂无资料。可先在资料库上传并解析开题报告、开发文档。</p>}
           {catalog.files.map(file => <label key={file.id}><input type="checkbox" disabled={!file.allowed || command.busy} checked={selected.includes(file.id)} onChange={event => setSelected(value => event.target.checked ? [...value, file.id] : value.filter(id => id !== file.id))} /><span>{file.name}{!file.allowed && <small>（{file.status !== 'ready' ? '尚未解析完成' : '仅限本地，不能用于远端 AI'}）</small>}</span></label>)}
           {catalog.snapshot ? <label><input type="checkbox" checked={includeRepo} disabled={command.busy} onChange={event => setIncludeRepo(event.target.checked)} /><span>毕业项目快照中的开发文档与代码片段<small>采集于 {new Date(catalog.snapshot.created_at).toLocaleString()}；可在“项目联动”更新快照。</small></span></label> : <p>{catalog.repository_bound ? '毕业项目尚无允许外发的可用快照，请在项目联动完成采集并检查外发设置。' : '尚未绑定毕业项目，可在项目联动绑定并采集，或上传开发文档。'}</p>}
         </div>}

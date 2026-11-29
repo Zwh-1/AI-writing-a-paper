@@ -2,6 +2,7 @@
 import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import get_ident
 from fastapi import HTTPException
 from . import db, security, knowledge_units as units, material_policy as policy
 
@@ -15,6 +16,22 @@ def digest(value):
 
 def fail(code, message, status=409):
     raise HTTPException(status, {'code':code,'message':message})
+
+_VALIDATION_BATCH = ContextVar('source_validation_batch',default=None)
+
+
+def in_validation_batch():
+    return _VALIDATION_BATCH.get() == get_ident()
+
+
+@contextmanager
+def validation_batch():
+    """Share source walks only within one synchronous preflight boundary."""
+    with validation_scope(fresh=True):
+        token=_VALIDATION_BATCH.set(get_ident())
+        try:yield
+        finally:_VALIDATION_BATCH.reset(token)
+
 
 @contextmanager
 def validation_scope(fresh=False):
@@ -258,6 +275,8 @@ def allow_remote_history(pid,refs):
     return True
 
 def changed(pid, kind, identity, note, *, related=()):
+    from .memory_store import invalidate as invalidate_memory
+    invalidate_memory(pid,kind,identity)
     # Safe during early migrations and old-version fixture creation.
     if not db.one("SELECT name FROM sqlite_master WHERE name='knowledge_events'"):return
     eid=db.uid();db.execute('INSERT INTO knowledge_events(id,project_id,kind,source_type,source_id,note,created_at) VALUES(?,?,?,?,?,?,?)',(eid,pid,'invalidate',kind,identity,note,db.now()))

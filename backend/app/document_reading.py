@@ -44,7 +44,7 @@ def outline(pid,fid,intent='research',ensure=False):
     if not profile['allowed_for_intent']:raise HTTPException(403,'该原件没有本次阅读所需用途')
     head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(fid,))
     # Old PPT extraction could separate an example label from its example; rebuild that format.
-    if ensure and (not head or not units.parse_current(head,original) or original['extension']=='.pptx' and head['engine']!=units.structure.ENGINE):
+    if ensure and (not head or not units.parse_current(head,original) or str(head['engine']).startswith('native-') and head['engine']!=units.structure.ENGINE):
         units.build(pid,fid,allow_material=True)
         head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(fid,))
     if not head:return {'file_id':fid,'name':original['name'],'needs_structure':True,'units':[],'material_use':profile}
@@ -75,6 +75,8 @@ def create(pid,body):
     return context(pid,identity)
 
 
+@db.read_session()
+@units.cache_reads()
 def record(pid,identity,remote=False):
     security.require_project(pid)
     row=db.one('SELECT * FROM document_readings WHERE id=? AND project_id=?',(identity,pid))
@@ -236,9 +238,9 @@ def coverage_api(pid:str,fid:str):
 
 
 @router.get('/coverage')
-def project_coverage_api(pid:str):
+def project_coverage_api(pid:str,intent:str='research'):
     from .document_coverage import project_report
-    return project_report(pid,include_assets=True)
+    return project_report(pid,include_assets=True,intent=intent)
 
 
 @router.get('/documents/{fid}/assets/{sha}/read')
@@ -289,3 +291,10 @@ def finding_api(pid: str,identity: str,body: dict):return add_finding(pid,identi
 
 @router.post('/sessions/{identity}/review')
 def review_api(pid: str,identity: str,body: dict):return review(pid,identity,body)
+
+
+@router.get('/documents/{fid}/assets/{sha}/image')
+def asset_image_api(pid:str,fid:str,sha:str,page:int):
+    from .document_coverage import render_asset
+    from fastapi.responses import Response
+    return Response(render_asset(pid,fid,sha,page),media_type='image/png',headers={'Cache-Control':'private, max-age=60'})

@@ -28,13 +28,17 @@ def priced_config(configuration, key):
     return cfg
 def policy(pid): return {'enabled': False, 'auto_publish': True, 'target_percent': 95, **db.setting('ai_autopilot_policy:'+pid, {})}
 def receipt_key(pid, kind, identity): return f'ai_autopilot:{pid}:{kind}:{identity}'
-def save_receipt(pid, kind, identity, value): db.set_setting(receipt_key(pid,kind,identity), {**value, 'version': VERSION, 'updated_at': db.now()})
+def save_receipt(pid, kind, identity, value): db.set_setting(receipt_key(pid,kind,identity), {**value, **({'signature_version':'rule.source_context.v2'} if kind=='rule' and value.get('fingerprint') else {}), 'version': VERSION, 'updated_at': db.now()})
 def receipt(pid, kind, identity): return db.setting(receipt_key(pid,kind,identity), {})
 
 
 def rule_source(rule):
     if rule['source_id']:
-        return db.one('SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,f.egress,f.active,f.role,p.text AS page_text,p.page_number FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=? AND f.project_id=?',(rule['source_id'],rule['project_id']))
+        source=db.one('SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,f.egress,f.active,f.role,p.text AS page_text,p.page_number,p.images,p.notes,p.review_state,sp.kind AS source_kind FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id LEFT JOIN file_source_profiles sp ON sp.file_id=f.id WHERE s.id=? AND f.project_id=?',(rule['source_id'],rule['project_id']))
+        if source:
+            from .rule_semantics import authority_override
+            source['_authority_override']=authority_override(db.setting('rule_source_authority:'+rule['project_id'],{}),source,rule)
+        return source
     return {'id':'manual:'+rule['id'], 'file_id':None, 'text':rule['statement'], 'page_text':rule['statement'], 'method':'manual', 'source_file':'用户新增要求', 'active':1, 'egress':'selected_content'}
 
 
@@ -43,9 +47,13 @@ def rule_fingerprint(rule, source):
     return rule_signature(rule,source,condition,rule_governance.source_policy(rule['project_id']))
 
 
-def rule_signature(rule,source,condition,source_policy):
+def legacy_rule_signature(rule,source,condition,source_policy):
     return digest([VERSION,{k:rule.get(k) for k in ('id','statement','modality','scope','checker','value','operations','source_id')},condition,source_payload.source_hash(source) if source else None,{k:(source or {}).get(k) for k in ('role','active','egress')},source_policy.get((source or {}).get('file_id'),'course')])
 
+
+def rule_signature(rule,source,condition,source_policy):
+    context={key:(source or {}).get(key) for key in ('page_text','locator','page_id','images','notes','review_state','source_kind','_authority_override')}
+    return digest(['rule.source_context.v2',legacy_rule_signature(rule,source,condition,source_policy),context])
 
 def material_fingerprint(fid):
     f,pages,content_hash=material_summary.source(fid)
@@ -104,7 +112,7 @@ def report(pid):
 
 
 @db.atomic
-def schedule(pid):
+def schedule(pid,parent_task=None):
     from . import tasks
     from .summary_billing import budget
     cfg=policy(pid)
@@ -115,7 +123,11 @@ def schedule(pid):
     available=budget(pid)['available']
     limit=min(float(cfg.get('budget_limit',0)),math.floor((available+1e-9)*100)/100)
     if limit<0.01:return None
-    return tasks.enqueue(pid,KIND,{'automatic':True,'budget_limit':limit,'auto_publish':cfg['auto_publish'],'provider_profile':'primary','requested_at':db.now()})
+    payload={'automatic':True,'budget_limit':limit,'auto_publish':cfg['auto_publish'],'provider_profile':'primary','requested_at':db.now()}
+    if parent_task:
+        from .task_runtime.task_graph import spawn
+        return spawn(parent_task,KIND,payload,relation='optional_follow_up',required=False)
+    return tasks.enqueue(pid,KIND,payload)
 
 
 @db.atomic
@@ -254,6 +266,7 @@ def unknown_request(pid, fingerprint):
     return db.one("SELECT g.id FROM generation_runs g,json_each(g.manifest,'$.autopilot_fingerprints') f WHERE g.project_id=? AND g.status IN ('pending','sent','outcome_unknown') AND f.value=? LIMIT 1",(pid,fingerprint))
 
 
+@db.atomic
 def apply_rule(pid, before, source, item, evidence_text, task_id, run_id, model,grounding=None):
     from .rule_verification import guards
     from .rule_text_integrity import inspect_rule
@@ -271,7 +284,7 @@ def apply_rule(pid, before, source, item, evidence_text, task_id, run_id, model,
     if purpose in ('requirement','recommendation') and db.loads(source.get('locator'),{}).get('transcription_scope')=='selected_complete_passages':
         purpose='conditional';reason='原图仅核对所列摘录，尚不能据此启用为无条件约束，保留条件参考：'+reason
     if purpose not in PURPOSES or len(reason)<4:raise ValueError('用途判定缺少有效类别或具体理由')
-    formal=rule_governance.source_policy(pid).get(source['file_id'])=='binding' or before['state']=='confirmed' and before['modality']=='mandatory'
+    formal=rule_governance.authority(pid,source,rule=before)=='binding' or before['state']=='confirmed' and before['modality']=='mandatory'
     norm=purpose in ('requirement','recommendation')
     if norm:
         from .rule_applicability import reference_use
@@ -296,7 +309,7 @@ def apply_rule(pid, before, source, item, evidence_text, task_id, run_id, model,
     if norm:
         inferred=rule_engine.infer(before['statement'],before['scope'])
         if item.get('applicability'):inferred['scope']=before['scope']
-        binding=rule_governance.source_policy(pid).get(source['file_id'])=='binding'
+        binding=rule_governance.authority(pid,source,rule=before)=='binding'
         modality='mandatory' if purpose=='requirement' and (binding or before['state']=='confirmed' and before['modality']=='mandatory') else 'recommended'
         updates={'state':'machine_verified','modality':modality,'scope':inferred['scope'],'checker':inferred['checker'],'rule_key':inferred['rule_key'],'value':db.dumps(inferred['value'])};outcome='machine_verified'
     elif purpose!='uncertain':
@@ -431,7 +444,7 @@ def process(task, payload):
         offset+=len(chunk)
         for attempt in range(2):
             if not chunk or blocked:break
-            items=[{'id':'R'+str(i),'_identity':r['id'],'_fingerprint':fp,'statement':r['statement'],'modality':r['modality'],'source_file':s['source_file'],'source_role':s.get('role','manual'),'authority':rule_governance.source_policy(pid).get(s['file_id'],'course'),'text':text,'context':page, 'file_ids':[s['file_id']] if s['file_id'] else [],'previous_validation_error':feedback.get(r['id'],'')} for i,(r,s,fp,text,page) in enumerate(chunk)]
+            items=[{'id':'R'+str(i),'_identity':r['id'],'_fingerprint':fp,'statement':r['statement'],'modality':r['modality'],'source_file':s['source_file'],'source_role':s.get('role','manual'),'authority':rule_governance.authority(pid,s,rule=r),'text':text,'context':page, 'file_ids':[s['file_id']] if s['file_id'] else [],'previous_validation_error':feedback.get(r['id'],'')} for i,(r,s,fp,text,page) in enumerate(chunk)]
             remaining=[]
             try:
                 value,run_id,model=request(task,job_id,'rules',items,attempt);choices=decisions(value,items)
@@ -561,7 +574,7 @@ def arbitrate_conflicts(task,job_id):
             if source['file_id'] and not security.file_allows_remote(source['file_id'],pid):continue
             members.append((rule,source))
         if len(members)!=len(group['rules']) or len(members)<2:continue
-        prepared=[{'id':'M'+str(i),'statement':r['statement'],'modality':r['modality'],'authority':source_policy.get(s['file_id'],'course'),'source_file':s['source_file'],'text':receipt(pid,'rule',r['id']).get('quote') or context(s,r['statement'])[0]} for i,(r,s) in enumerate(members)]
+        prepared=[{'id':'M'+str(i),'statement':r['statement'],'modality':r['modality'],'authority':rule_governance.authority(pid,s,source_policy,r),'source_file':s['source_file'],'text':receipt(pid,'rule',r['id']).get('quote') or context(s,r['statement'])[0]} for i,(r,s) in enumerate(members)]
         item={'id':'C0','members':prepared,'file_ids':sorted({s['file_id'] for _,s in members if s['file_id']})}
         try:
             value,run_id,model=request(task,job_id,'conflicts',[item]);decision=decisions(value,[item]).get('C0',{})

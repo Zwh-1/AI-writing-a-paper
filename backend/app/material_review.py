@@ -43,8 +43,9 @@ def _apply(connection, record):
     file_id = record['file']['id']
     targets = [p['id'] for p in record['pages'] if p['review_state'] == 'unreviewed']
     if targets:
+        from .document_observations import current_source_sql
         connection.execute(
-            "UPDATE sources SET verified=1 WHERE file_id=? AND page_id IN (SELECT id FROM pages WHERE file_id=? AND review_state='unreviewed')",
+            "UPDATE sources AS s SET verified=1 WHERE file_id=? AND page_id IN (SELECT id FROM pages WHERE file_id=? AND review_state='unreviewed') AND "+current_source_sql(),
             (file_id, file_id),
         )
         connection.execute(

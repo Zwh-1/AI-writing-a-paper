@@ -79,10 +79,10 @@ def adopt(pid, call, kind):
             if not isinstance(text, str) or not 1 <= len(text) <= 12000: fail('RULE_CANDIDATE_INVALID', '规则候选须有明确陈述')
             source_id = item.get('source_id') or next((source['id'] for source in sources if text in source['text']), None)
             if source_id: resource_refs.validate(pid, [resource_refs.make(pid, 'source', source_id)], remote=True)
-            from ..rule_engine import infer
+            from ..rule_engine import infer,DEFAULT_OPERATIONS
             inferred = infer(text, item.get('scope', 'global')); rid = db.uid()
-            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,state,checker,rule_key,value,decision_note,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (rid, pid, source_id, 'content', inferred['scope'], text, 'pending', 'pending', inferred['checker'], inferred['rule_key'], db.dumps(inferred['value']), 'MCP候选，仍需原出处复核及规则裁决', now))
+            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,state,checker,rule_key,value,decision_note,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (rid, pid, source_id, 'content', inferred['scope'], text, 'pending', 'candidate', inferred['checker'], inferred['rule_key'], db.dumps(inferred['value']), 'MCP候选，仍需原出处复核及规则裁决', now,db.dumps(DEFAULT_OPERATIONS)))
             objects.append({'type': 'rule_candidate', 'id': rid, 'project_id': pid, 'version': digest([rid, text]), 'published': False})
     elif kind == 'statistics_recipe':
         from .free_compute import execute

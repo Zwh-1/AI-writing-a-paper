@@ -116,7 +116,7 @@ EVIDENCE_RULES = {
     'implementation': '凡描述“已实现”的流程，必须能对应本段 evidence_ids 中的代码观察；静态代码不能写成运行结果。',
     'system_design': '架构与模块名必须来自项目文档或代码证据，取舍理由可以推理，但不能编造约束。',
     'requirements': '角色、场景与约束要能对应资料中的原文；没有来源的需求标为待确认。',
-    'literature': '每处文献结论都要回填 reference_ids，并给出与其对应的 knowledge_unit_ids 或 source_ids。',
+    'literature': '每处文献结论都要回填 reference_ids，并给出与其对应的 knowledge_unit_ids 或 source_ids；reference_plan.reference_ids 中的书目应逐篇覆盖，不得只反复引用少数几篇，正文统一顺序编码制、不写「（年份）」括号。',
     'introduction': '背景与现状的每个判断都要有来源；本文工作只写已完成或明确计划中的部分。',
 }
 
@@ -289,7 +289,7 @@ def figure_brief(kind, texts, instruction='', labels_hint=()):
         'rules': [
             '节点、实体、字段与表头只能取名自给定正文或本次要求；需要抽象归纳时用正文已有词组合',
             '图中不得出现实验结果、性能数字、通过率或部署状态',
-            '结构不确定时用【待补】并在 missing_materials 说明缺什么',
+            '结构不确定时缩小图表范围，并在 missing_materials 说明缺什么；不在图内或图题写占位标记',
         ],
         'hints': [str(label) for label in list(labels_hint)[:20]],
         'grounding_text': joined[:6000],

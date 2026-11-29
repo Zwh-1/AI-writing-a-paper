@@ -45,6 +45,8 @@ def _nested_transaction():
 
 @pytest.mark.parametrize('version', ['v1', 'v2'])
 def test_http_saturated_business_pool_preserves_status_and_cancel(client, monkeypatch, version):
+    # Exercise sixteen storage workers; identical-read coalescing has its own checks.
+    monkeypatch.setenv('PAPER_READ_CACHE','0')
     pid = project(client)
     task = tasks.enqueue(pid, 'parse', {})
     entered = 0

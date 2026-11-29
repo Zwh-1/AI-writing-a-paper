@@ -65,7 +65,7 @@ fs.mkdirSync(output, { recursive: true });
     const originalTask = task;
     const originalIntroduction = result.result.paper_sections.find(s => s.kind === 'introduction');
     const findings = dialog.getByLabel('全文审阅问题', { exact: true });
-    const implementationFinding = findings.locator('.paper-finding').filter({ hasText: '第二章 实现' }).first();
+    const implementationFinding = findings.locator('.paper-finding').filter({ hasText: '第二章 论述' }).first();
     const findingDetails = findings.locator('details').first();
     if (await findingDetails.getAttribute('open') === null)
       await findings.getByText('查看并选择需要修订的问题', { exact: true }).click();

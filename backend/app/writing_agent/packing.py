@@ -30,6 +30,8 @@ def frame(payload,manifest,system,cfg):
         catalog=investigation_catalog(native=cfg.get('tool_mode')=='native',include_knowledge=bool(manifest.get('knowledge_refs')),include_code=bool(manifest.get('target_snapshot_id')))
         native=cfg.get('tool_mode')=='native'
         return investigation_system(system,manifest.get('target_snapshot_id')),{'messages':[{'role':'user','content':db.dumps({'context':payload} if native else {'context':payload,'available_tools':catalog})}],'tools':catalog if native else []}
+    if payload.get('rule_applications')==payload.get('rules') and payload.get('rule_applications'):
+        payload={key:value for key,value in payload.items() if key!='rule_applications'}
     from .identifiers import encode
     from .provider_adapter import ALIAS_NOTE,JSON_REPAIR_NOTE
     encoded,aliases=encode(payload,manifest)
@@ -95,7 +97,20 @@ def fit(payload,manifest,system,cfg):
             active_source_ids={source_info[eid]['source_id'] for eid in selected if eid in source_info and source_info[eid].get('source_id')}
             active_unit_ids={source_info[eid]['knowledge_unit_id'] for eid in selected if eid in source_info and source_info[eid].get('knowledge_unit_id')}
             active_readings={source_info[eid]['reading_id'] for eid in selected if eid in source_info and source_info[eid].get('reading_id')}
-            payload['references']=[r for r in original_refs if active_source_ids.intersection(r.get('source_ids',[])) or active_unit_ids.intersection(r.get('knowledge_unit_ids',[])) or active_readings.intersection(r.get('document_reading_ids',[]))]
+            # Keep every registered reference reachable. Evidence selection is
+            # about which *source passages* fit the context budget, not about
+            # which books the model is allowed to cite. Dropping references
+            # here used to silently shrink the bibliography to a handful of
+            # IDs; instead we compact their metadata and mark whether this
+            # section's in-context evidence actually covers them.
+            compact=[]
+            for r in original_refs:
+                item={k:r[k] for k in ('id','file_id','evidence_level','in_reference_plan','source_ids','knowledge_unit_ids','document_reading_ids') if k in r}
+                meta=r.get('metadata') if isinstance(r.get('metadata'),dict) else {}
+                item['metadata']={k:meta[k] for k in ('title','authors','year','type','journal','publisher','language','doi','citation_raw') if k in meta}
+                item['in_context_evidence']=bool(active_source_ids.intersection(r.get('source_ids',[])) or active_unit_ids.intersection(r.get('knowledge_unit_ids',[])) or active_readings.intersection(r.get('document_reading_ids',[])))
+                compact.append(item)
+            payload['references']=compact
             payload['available_sources']=[{'evidence_id':e['id'],'title':source_info[e['id']]['title'],'locator':e['payload'].get('locator',{}),'text_bytes':len(db.dumps(e['payload']).encode('utf-8')),**{k:source_info[e['id']][k] for k in ('reading_id','knowledge_unit_id','file_id') if k in source_info[e['id']]}} for e in sources if e['id'] not in selected]
             payload['source_scope']='evidence 中是本次完整提供的原文观察，仍需按问题核对语义；available_sources 仅为未读取目录，不支持具体主张。可用get_evidence读取，文献过长则用read_document_range读取明确范围。'
             if 'project_inputs' in payload:
@@ -128,6 +143,38 @@ def fit(payload,manifest,system,cfg):
         manifest['rule_selection']={'policy':VERSION,'all_applicable_ids':[r['id'] for r in original_rules if isinstance(r,dict)],'mandatory_ids':[r['id'] for r in required if isinstance(r,dict)],'loaded_ids':loaded,'deferred_recommended_ids':[r['id'] for r in recommended if r['id'] not in set(loaded)],'applicable_text_hash':digest(original_rules)}
         manifest['loaded_rule_ids']=loaded
         manifest['required_rule_ids']=[r['id'] for r in required if isinstance(r,dict)]
+    if estimate(payload,manifest,system,cfg)>limit and payload.get('project_grounding'):
+        from .common import blob
+        dossier=payload['project_grounding']
+        receipt=blob(dossier);manifest.setdefault('navigation_receipts',{})['project_grounding']=receipt
+        payload['project_grounding']={key:dossier[key] for key in
+            ('schema','snapshot_id','source_binding_kind','readings','required_evidence_ids','coverage','gaps') if key in dossier}
+        payload['project_grounding'].update(questions=[],navigation_catalogue_receipt=receipt,
+            policy='实际原文位于evidence；完整调查问题目录保存在本地，不代表已逐项核查全部问题。')
+    if estimate(payload,manifest,system,cfg)>limit and payload.get('section_evidence_policy'):
+        from .common import blob
+        manifest.setdefault('navigation_receipts',{})['section_evidence_policy']=blob(payload['section_evidence_policy'])
+        payload['section_evidence_policy']={key:value for key,value in payload['section_evidence_policy'].items() if key in
+            ('schema','chapter_kind','intent','required_claims','code_required','missing_evidence_action')}
+        assessment=payload.get('section_evidence_assessment',{})
+        payload['section_evidence_assessment']={key:assessment[key] for key in
+            ('status','requirements','gaps','blocker','semantic_support') if key in assessment}
+    if estimate(payload,manifest,system,cfg)>limit:
+        from .common import blob
+        for field in ('section_evidence_assessment','section_evidence_policy'):
+            if field in payload:
+                manifest.setdefault('navigation_receipts',{})[field]=blob(payload.pop(field))
+    if estimate(payload,manifest,system,cfg)>limit and payload.get('project_inputs'):
+        from .common import blob
+        manifest.setdefault('navigation_receipts',{})['project_inputs']=blob(payload['project_inputs'])
+        # IDs already appear on the complete original evidence, references and
+        # rules. The directory is not a second source or an extra obligation.
+        if cfg.get('prepared_material_context'):
+            payload.pop('project_inputs')
+        else:
+            # Retain historical wire inputs for sessions created before the
+            # durable preparation protocol; paid request identities stay frozen.
+            payload['project_inputs']={key:value for key,value in payload['project_inputs'].items() if key=='rule_package_id'}
     if payload.get('rule_applications'):
         loaded={row['id'] for row in payload.get('rules',[]) if isinstance(row,dict)}
         payload['rule_applications']=[row for row in payload['rule_applications'] if row['id'] in loaded]

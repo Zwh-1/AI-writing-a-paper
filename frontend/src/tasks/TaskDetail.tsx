@@ -39,13 +39,22 @@ export default function TaskDetail({ task, onClose }: { task: Row; onClose: () =
       onClose();
     }
   };
+  if (t.kind === "material_summary_batch") {
+    return <Modal title="批量资料总结" wide onClose={onClose}><TaskAgentPanel task={t}/>
+      <div className="inline"><Badge value={t.status}/><strong>{t.phase || '多文献协同整理'}</strong></div>
+      {t.error && <div className="alert">{t.error}</div>}
+      <p>已完成 {result.completed_files || 0} / {result.files || t.payload?.file_ids?.length || 0} 份资料。已保存的整篇总结和分段结果会在恢复时复用。</p>
+      <ul>{(result.results || []).map((row:Row)=><li key={row.file_id}>{row.name || '资料'}：{row.cached ? '复用已有总结' : '总结已保存'}{row.model ? ' · '+row.model : ''}</li>)}</ul>
+      <p className="muted">总结仍需对照原文核对；每份资料可在资料库独立查看。远端状态未确认时，继续保留请求和费用记录。</p>
+    </Modal>;
+  }
   if (t.kind === "paper_image") {
     const asset = result.asset;
     return <Modal title="gpt-image-2 图片结果" wide onClose={onClose}>
       <TaskAgentPanel task={t} />
       <div className="inline"><Badge value={t.status} /><strong>{t.phase || "GPT 生图与修改"}</strong></div>
       {t.error && <div className="alert">{t.error}</div>}
-      {asset && <><img alt={asset.name} src={apiUrl("/images/" + asset.sha256)} style={{display:"block",maxWidth:"100%",maxHeight:540,objectFit:"contain",margin:"16px auto"}} /><p>{asset.name} · {parse(asset.metadata).width} × {parse(asset.metadata).height} px</p><p>图片保存在“论文图表”的本项目列表中，核对后可从写作工作台插入正文。</p><a className="btn" href={apiUrl(`/projects/${pid}/paper-visuals/${asset.id}/download?format=png`)} download>下载 PNG</a></>}
+      {asset && <><img alt={asset.name} src={apiUrl("/images/" + asset.sha256)} style={{display:"block",maxWidth:"100%",maxHeight:540,objectFit:"contain",margin:"16px auto"}} /><p>{asset.name} · {parse(asset.metadata).width} × {parse(asset.metadata).height} px</p><p>图片保存在“论文图表”的本项目列表中，核对后可从正文编辑插入正文。</p><a className="btn" href={apiUrl(`/projects/${pid}/paper-visuals/${asset.id}/download?format=png`)} download>下载 PNG</a></>}
       {["budget_blocked","failed","outcome_unknown","cancelled"].includes(t.status) && <div className="actions"><Button onClick={() => void act(() => send(`/tasks/${t.id}/retry`,{acknowledge_possible_duplicate_charge:true}),"已重新排队 gpt-image-2 图片任务")}>重新生图（可能再次计费）</Button><Button onClick={() => void act(async () => {const bill=await send(`/projects/${pid}/tasks/billing-reconcile`,{profile:"image-generation"});if(!bill.reconciled)throw new Error(bill.reason||"账单未能匹配，继续保留费用预留");return bill;},"独立生图接口账单已核对")}>核对生图接口账单</Button></div>}
       <details><summary>查看生图记录</summary><pre className="source-content">{JSON.stringify(result,null,2)}</pre></details>
     </Modal>;

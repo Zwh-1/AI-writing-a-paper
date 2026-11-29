@@ -285,7 +285,8 @@ def translate_candidate(task, section, source, instruction):
             'citation_proposals': [], 'missing_materials': data['missing_materials'], 'notes': data['notes']}
     if 'local_translation' in manifest:item['run_id']=None
     if recovered:item['reused_native_run_id']=recovered['run_id']
-    return item
+    from .paper_plan_runtime import ensure_candidate
+    return ensure_candidate(task,item,section)
 
 
 def _run_whole_paper_review(task, output, payload):
@@ -352,6 +353,8 @@ def _run_whole_paper_review(task, output, payload):
                 'method': 'model_assisted',
                 'note': '模型辅助全文审查不代替人工通读；硬阻塞项必须在写入前解决。'}
     except Exception as error:
+        import logging
+        logging.getLogger(__name__).exception('Whole-paper review failed for task %s',task.get('id'))
         # A review failure must never silently degrade into a "passed" claim.
         # The candidate can still be written as a draft (with a clear marker),
         # but it cannot be presented as a verified manuscript.
@@ -525,7 +528,11 @@ def _run(task):
             state['last']=now
             tasks.event(task['id'],f'{stage}：已处理 {done}' + (f'/{total}' if total else '') + ' 个文件',2)
         with _owner._measure_workflow_step(task['id'], 'repository_refresh'):
-            refreshed=refresh_repository(task['project_id'],progress=report)
+            from .paper_plan_runtime import from_task
+            if from_task(task):
+                from .paper_plan_sources import assert_current
+                assert_current(task['project_id']);refreshed={}
+            else:refreshed=refresh_repository(task['project_id'],progress=report)
         _owner.assert_preparation_deadline(task,first_section)
         if refreshed.get('refreshed'):
             payload['snapshot']['live_sources']=versions(task['project_id'])
@@ -538,16 +545,18 @@ def _run(task):
     output.setdefault('completed_run_ids', [])
     output['total_sections'] = len(payload['generation_order'])
     output['complete'] = False
+    from .paper_plan_runtime import seed_verified_current
+    seed_verified_current(task,output,payload)
     from .paper_evidence_plan import prepare_paper
     prepare_paper(task,output)
-    completed_section_ids = {section['section_id'] for section in output['paper_sections']}
+    completed_section_ids = {section['section_id'] for section in output['paper_sections'] if section.get('manifest',{}).get('paper_plan_coverage',{}).get('complete') is not False}
     has_pending_sections = any(section_id not in completed_section_ids
                                for section_id in payload['generation_order'])
     if not has_pending_sections:
         _owner.checkpoint(task['id'], output)
     with model_routing.task_scope(task):
-        from .paper_delivery_policy import accelerated
-        if accelerated(task):
+        from .paper_generation_policy import scheduled
+        if scheduled(task):
             from .paper_unit_scheduler import run as run_units
             run_units(task,output,payload)
             completed_section_ids={section['section_id'] for section in output['paper_sections']}
@@ -584,11 +593,13 @@ def _run(task):
                     item = tasks.writing(task, {'section_id': sid, 'base_revision_id': section['current_revision_id'],
                                                'rule_package_id': payload['snapshot']['rule_package_id'],
                                                'operation': 'revise' if payload.get('revision_source_task_id') else 'generate',
-                                               'instruction': payload['instruction'], 'target_node_ids': []})
+                                               'instruction': payload['instruction'], 'target_node_ids': [],
+                                               **({'paper_plan_seed_execution':next(row['manifest']['paper_plan_coverage']['execution_id'] for row in output['paper_sections'] if row['section_id']==sid),'paper_plan_continue':True} if any(row['section_id']==sid and row.get('manifest',{}).get('paper_plan_coverage',{}).get('complete') is False for row in output['paper_sections']) else {})})
                 output=_owner.merge_preparation_state(task,output)
                 candidate_document=item.get('document') if isinstance(item,dict) else None
                 candidate_text=_owner.documents.plain(candidate_document) if candidate_document else ''
-                if not candidate_document or not candidate_text.strip():
+                from .paper_plan_runtime import is_container
+                if (not candidate_document or not candidate_text.strip()) and not is_container(item,task['project_id']):
                     if not isinstance(item,dict):
                         item={'section_id':sid,'raw_text':'','validation_error':'写作流程未返回候选对象'}
                     detail=item.get('validation_error') or '响应文档为空或不含正文'
@@ -596,7 +607,11 @@ def _run(task):
                     _owner.checkpoint(task['id'], output)
                     raise ValueError(f'“{section["title"]}”未形成有效候选：{detail}。已保留全文进度、逐次校验记录与原始响应')
             item.update(title=section['title'], kind=section['kind'], position=section['position'])
-            output['paper_sections'].append(item)
+            output['paper_sections']=[row for row in output['paper_sections'] if row['section_id']!=sid]+[item]
+            if item.get('manifest',{}).get('paper_plan_coverage',{}).get('complete') is False:
+                _owner.checkpoint(task['id'],output)
+                from .writing_agent.common import fail
+                fail('PLAN_MATERIAL_MISSING','本节就绪任务已保存为检查点，其他任务等待材料；不会标记整篇完成',409,section_id=sid)
             completed_section_ids.add(sid)
             pending=output.get('pending_chapter_candidate')
             if isinstance(pending,dict) and pending.get('section_id')==sid:

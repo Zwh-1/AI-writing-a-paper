@@ -37,8 +37,10 @@ function useScope(identity: string) {
 
 export function ResearchMatrix({ pid, tick }: { pid: string; tick: number }) {
   const [open, setOpen] = useState(false);
+  const [comparisonOffset,setComparisonOffset]=useState(0);
+  useEffect(()=>setComparisonOffset(0),[pid]);
   const state = useWorkspaceResource<Row>(
-    open ? `/projects/${pid}/core-research/matrix` : "",
+    open ? `/projects/${pid}/core-research/matrix?offset=${comparisonOffset}&limit=60` : "",
     tick,
   );
   return (
@@ -139,9 +141,7 @@ export function ResearchMatrix({ pid, tick }: { pid: string; tick: number }) {
           </ul>
         </details>
       )}
-      {state.data?.comparison_limit_reached && (
-        <p>本次最多显示60组对照，其余结果尚未展示。</p>
-      )}
+      {!!state.data?.comparison_total && <div className="actions"><button className="btn" disabled={comparisonOffset===0} onClick={()=>setComparisonOffset(Math.max(0,comparisonOffset-60))}>上一组对照</button><span>{comparisonOffset+1}–{Math.min(comparisonOffset+60,state.data.comparison_total)} / {state.data.comparison_total}</span><button className="btn" disabled={state.data.next_offset===null} onClick={()=>setComparisonOffset(state.data?.next_offset ?? comparisonOffset)}>下一组对照</button></div>}
       <p className="muted">卡片用于定位，结论、条件和研究归属仍需核对原文。</p>
     </details>
   );
@@ -332,6 +332,8 @@ export function ResearchReadiness({
   tick: number;
 }) {
   const [open, setOpen] = useState(false);
+  const [comparisonOffset,setComparisonOffset]=useState(0);
+  useEffect(()=>setComparisonOffset(0),[pid]);
   const state = useWorkspaceResource<Row>(
     open ? `/projects/${pid}/core-research/readiness` : "",
     tick,

@@ -138,13 +138,16 @@ def flow_table(spec):
     labels={n['id']:n['label'] for n in spec['nodes']}
     return {'kind':'three_line_table','title':'数据流与处理步骤说明','headers':['数据流名称','起点','终点','主要处理步骤'],
             'rows':[[e['label'],labels[e['source']],labels[e['target']],e.get('processing') or '【待补处理步骤】'] for e in spec['edges']],
-            'note':'根据当前数据流结构整理，请核对与实际设计是否一致。'}
+            'note':''}
 
 
 def render(spec):
     from .paper_visual_render import Canvas,_route
     from .paper_visual_layout import text_size,_place_label,_flow_nodes
-    kind=spec['kind'];frames=[];positions=[]
+    kind=spec['kind'];frames=[];positions=[];tree=None
+    if kind in ('module','structure'):
+        from .paper_visual_tree import layout_tree
+        tree=layout_tree(spec)
     if kind=='sequence':
         participants=spec['participants'];width=max(800,120+len(participants)*220)
         heights=[max(85,text_size(m['label'],18,220)[1]+40) for m in spec['messages']]
@@ -169,35 +172,41 @@ def render(spec):
     if kind=='architecture':
         rows=[]
         for layer in spec['layers']:
-            count=len(layer['components']);rows.append((math.ceil(count/3),max(145,65+math.ceil(count/3)*110)))
+            heights=[max(70,max(text_size(node['label'],20,204)[1]+24 for node in layer['components'][start:start+3]))
+                     for start in range(0,len(layer['components']),3)]
+            rows.append((heights,max(145,65+sum(heights)+40*(len(heights)-1))))
         width=1180;height=max(540,145+sum(h for _,h in rows)+100*(len(rows)-1))
         y=125
-        for layer,(_,h) in zip(spec['layers'],rows):
+        for layer,(heights,h) in zip(spec['layers'],rows):
             frames.append(((50,y,width-50,y+h),layer['label']))
             for i,node in enumerate(layer['components']):
-                x=235+(i%3)*290;top=y+40+(i//3)*110
-                positions.append({**node,'box':(x,top,x+240,top+70)})
+                row=i//3;x=235+(i%3)*290;top=y+40+sum(heights[:row])+row*40
+                positions.append({**node,'box':(x,top,x+240,top+heights[row])})
             y+=h+100
     elif kind=='class_diagram':
         columns=min(2,len(spec['classes']));row_heights=[];info={}
         for node in spec['classes']:
             groups=[node['attributes'] or [' '],node['operations'] or [' ']]
             heights=[max(54,sum(text_size(line,22,300)[1]+8 for line in group)+12) for group in groups]
-            info[node['id']]={'groups':groups,'heights':heights,'height':58+sum(heights)}
+            header=max(58,text_size(node['label'],20,300)[1]+16)
+            info[node['id']]={'groups':groups,'heights':heights,'header':header,'height':header+sum(heights)}
         for i in range(0,len(spec['classes']),columns):row_heights.append(max(info[n['id']]['height'] for n in spec['classes'][i:i+columns]))
         width=max(760,columns*510+150);height=max(540,160+sum(row_heights)+160*(len(row_heights)-1))
         for i,node in enumerate(spec['classes']):
             row,col=divmod(i,columns);x=80+col*510;y=130+sum(row_heights[:row])+row*160
             positions.append({**node,**info[node['id']],'box':(x,y,x+330,y+info[node['id']]['height'])})
+    elif tree is not None:
+        width,height,positions,_=tree
     else:
         converted={'nodes':[{**n,'data_shape':n.get('shape','process'),'shape':n.get('shape','process') if n.get('shape') in ('decision','start','end') else 'process'} for n in spec['nodes']],'edges':spec['edges']}
         width,height,positions=_flow_nodes(converted)
     by_id={n['id']:n for n in positions};obstacles=[n['box'] for n in positions];paths=[];routes=[]
-    for edge in spec['edges']:
+    for edge in ([] if tree is not None else spec['edges']):
         a,b=by_id[edge['source']]['box'],by_id[edge['target']]['box']
         ay,by=(a[1]+a[3])/2,(b[1]+b[3])/2
         ports=('right','top') if edge['source']==edge['target'] else ('bottom','top') if b[1]>a[3] else ('top','bottom') if a[1]>b[3] else ('right','left') if a[0]<b[0] else ('left','right')
         points=_route(a,b,obstacles,width,height,ports,used=paths);paths.append(points);routes.append((edge,points))
+    if tree is not None:routes=tree[3]
     canvas=Canvas(width,height);canvas.text((40,20,width-40,80),spec['title'],24)
     for box,label in frames:
         canvas.shape(box);canvas.text((box[0]+8,box[1]+8,220,box[3]-8),label,20)
@@ -219,15 +228,16 @@ def render(spec):
             canvas.line([(box[0],box[1]),(box[2],box[1])]);canvas.line([(box[0],box[3]),(box[2],box[3])])
         else:canvas.shape(box,'ellipse' if kind=='data_flow' and node.get('data_shape')=='process' else node.get('shape','process'))
         if kind=='class_diagram':
-            y=box[1];canvas.text((box[0]+5,y+3,box[2]-5,y+55),node['label'],20);y+=58
+            y=box[1];header=node['header'];canvas.text((box[0]+5,y+3,box[2]-5,y+header-3),node['label'],20);y+=header
             for group,h in zip(node['groups'],node['heights']):
                 canvas.line([(box[0],y),(box[2],y)]);canvas.text((box[0]+5,y+3,box[2]-5,y+h-3),'\n'.join(group),22,align='left');y+=h
         else:
             label=node['label']+('\n【'+locations[node['location']]+'】' if node.get('location') else '')
-            canvas.text((box[0]+10,box[1]+4,box[2]-10,box[3]-4),label,19)
+            canvas.text((box[0]+10,box[1]+4,box[2]-10,box[3]-4),label,20 if kind=='architecture' else 19)
     occupied=[]
     for edge,points in routes:
         if edge.get('label'):
-            box=_place_label(edge['label'],points,obstacles,occupied,width,height)
-            canvas.text(box,edge['label'],17,background=True)
+            label_size=20 if kind in ('module','class_diagram','architecture') else 17
+            box=_place_label(edge['label'],points,obstacles,occupied,width,height,size=label_size)
+            canvas.text(box,edge['label'],label_size,background=True)
     return canvas.result()

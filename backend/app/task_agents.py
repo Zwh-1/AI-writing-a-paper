@@ -25,6 +25,7 @@ LOCAL_KINDS=frozenset({'parse','ocr_local','ocr_local_batch','knowledge_index',
     'backup','extract_rules','review','agent_capture','agent_registered_check',
     'model_install','provider_install','mcp_setup','mcp_catalog'})
 LONG_KINDS=frozenset({
+    'paper_plan','paper_plan_review','paper_plan_prepare','paper_plan_check',
     'write_paper','material_summary','materials_rules_autopilot','autopilot_exception_repair',
     'rules_ai','rule_document_rebuild','literature_refresh','graph_wiki_build',
     'knowledge_refresh','knowledge_synthesize','knowledge_answer','knowledge_query',
@@ -144,7 +145,20 @@ def handoff(task,agent,result):
         body=db.dumps(details),remote=agent['execution']!='local_worker',source_refs=details.get('artifacts',[]))
 
 
+def freeze_shared_context(task,key):
+    agent=_parent(task)
+    if not collaborative(task) or not agent:return {}
+    from . import agent_collaboration as shared
+    _,identity=shared.snapshot(task,'task',agent['id'],'prepared:'+key,
+        lambda:shared.context(task,'task',agent['role']))
+    return {'prepared_collaboration_receipt_id':identity}
+
+
 def shared_context(task,manifest,system,request_hash):
+    if manifest.get('prepared_collaboration_receipt_id'):
+        from . import agent_collaboration as shared
+        identity=manifest['prepared_collaboration_receipt_id']
+        return shared.deliver_snapshot(task,system,identity),{**manifest,'agent_collaboration_receipt_id':identity}
     agent=_parent(task)
     if not collaborative(task) or not agent or agent['task_id']!=task['id'] or manifest.get('deepagent_prepared'):return system,manifest
     from . import agent_collaboration as shared
@@ -185,11 +199,16 @@ def _error_status(error):
 def result_status(result):
     if not isinstance(result,dict):return 'completed'
     state=result.get('state')
-    if state in ('awaiting_input','continued'):return 'awaiting_input'
-    if state in ('outcome_unknown','budget_blocked'):return state
-    if state=='cancelled_before_send':return 'cancelled'
-    if state in ('rejected','failed','failed_before_send'):return 'failed'
-    if result.get('complete') is False or result.get('status') in ('limited','partial') or state=='needs_review':return 'limited'
+    status=result.get('status')
+    if state in ('awaiting_input','continued') or status in ('awaiting_input','continued'):return 'awaiting_input'
+    if state in ('outcome_unknown','unknown') or status in ('outcome_unknown','unknown'):return 'outcome_unknown'
+    if state=='budget_blocked' or status=='budget_blocked':return 'budget_blocked'
+    if state=='cancelled_before_send' or status=='cancelled_before_send':return 'cancelled'
+    if state in ('rejected','failed','failed_before_send') or status in ('failed','failed_known'):return 'failed'
+    if status=='incomplete':return 'limited'
+    if state in ('needs_review','human_required') or status in ('needs_review','human_required'):return 'limited'
+    if result.get('complete') is False or status in ('limited','partial') or result.get('passed') is False:return 'limited'
+    if result.get('human_interpretation')=='pending' or result.get('human_approval_added') is False:return 'limited'
     return 'completed'
 
 
@@ -296,8 +315,9 @@ def view(task):
     for row in db.rows('SELECT id,payload,created_at FROM task_events WHERE task_id=? AND event_type=? ORDER BY id',(task['id'],EVENT)):
         item=db.loads(row['payload'],{});item.update(event_id=row['id'],updated_at=row['created_at']);latest[item['id']]=item
     from .agent_collaboration import view as collaboration_view
+    from .ai_runtime.work_plan import view as cooperative_view
     return {'policy':assignment(task),'executions':list(latest.values()),'concurrency':'existing_domain_limits',
-        'collaboration':collaboration_view(task,'task')}
+        'collaboration':collaboration_view(task,'task'),'cooperation':cooperative_view(task)}
 
 
 def close_cancelled(task):

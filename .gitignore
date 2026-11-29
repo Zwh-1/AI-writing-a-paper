@@ -13,7 +13,7 @@ coverage/
 htmlcov/
 .coverage
 test-results/
-/output/论文技能_*/
+/output/
 playwright-report/
 *.pyc
 *.pyo

@@ -58,7 +58,7 @@ export default function MaterialUploadDialog({
           <option value="false">标准本地解析与 OCR</option>
           <option value="true">使用已配置的高级解析服务（PDF、PPTX、DOCX）</option>
         </select></label>
-        <p className="muted">高级解析完成后，在资料中心“原文核对”预览并采用，后续规则整理、归纳和写作将使用该版本。</p>
+        <p className="muted">高级解析完成后，在资料库“原文核对”预览并采用，后续规则整理、归纳和写作将使用该版本。</p>
         <details className="workspace-details">
           <summary>
             <strong>用途与使用权限</strong><span>按需调整</span>
@@ -74,7 +74,7 @@ export default function MaterialUploadDialog({
             </select>
           </label>
           <label className="field">
-            <span>模型使用范围</span>
+            <span>允许模型读取的范围</span>
             <select
               name="egress"
               defaultValue="selected_content"

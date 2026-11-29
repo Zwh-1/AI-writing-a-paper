@@ -7,7 +7,9 @@ from fastapi.responses import FileResponse
 from services.pdf_layout import reading_order,text_issues
 
 ROOT=Path(os.environ.get('SURYA_DATA_ROOT','/data/surya')).resolve();ROOT.mkdir(parents=True,exist_ok=True)
-TOKEN=os.environ.get('PAPER_PARSE_TOKEN','');pool=ThreadPoolExecutor(max_workers=int(os.environ.get('SURYA_WORKERS','1')))
+TOKEN=os.environ.get('PAPER_PARSE_TOKEN','');WORKERS=int(os.environ.get('SURYA_WORKERS','1'))
+if not 1<=WORKERS<=8:raise ValueError('SURYA_WORKERS must be between 1 and 8; verify GPU capacity before increasing it')
+pool=ThreadPoolExecutor(max_workers=WORKERS);_COUNTS={'queued':0,'active':0};_COUNT_LOCK=threading.Lock()
 app=FastAPI(title='Yantai Surya layout provider')
 
 def auth(value):
@@ -23,6 +25,7 @@ def normalize_results(layout,ocr):
         if item.get('bbox'):return item['bbox']
         points=item.get('polygon',[])
         return [min(p[0] for p in points),min(p[1] for p in points),max(p[0] for p in points),max(p[1] for p in points)] if points else None
+    if len(layout)!=len(ocr):raise ValueError('版面和文字结果页数不一致，不能按数组位置补造页码')
     blocks=[]
     for index,page in enumerate(layout):
         start=len(blocks)
@@ -41,8 +44,13 @@ def normalize_results(layout,ocr):
             label=region.get('label','paragraph')
             ordered_lines=sorted(lines,key=lambda item:(item['bbox'][1],item['bbox'][0])) if 'table' in str(label).lower() else reading_order(lines,page.get('image_bbox',[0,0,0,0])[2] or None)
             text='\n'.join(item.get('text','') for item in ordered_lines)
+            structure=None
+            if 'table' in str(label).lower():
+                from services.document_tables import ocr_table
+                structure=ocr_table(ordered_lines,box)
+                if structure:text=structure['text']
             visual=str(label).lower() in ('picture','figure','image','equation','formula','math','textinlinemath')
-            if text.strip() or visual:blocks.append({'page':index+1,'type':label,'text':text,'bbox':box,'order':region.get('position',order),'coordinate_system':'image_pixels_top_left','page_size':page.get('image_bbox',[0,0,0,0])[2:],'confidence':region.get('confidence'),'issues':text_issues(text)+(['formula_needs_original_review'] if str(label).lower() in ('equation','formula','math','textinlinemath') else [])})
+            if text.strip() or visual:blocks.append({'page':index+1,'type':label,'text':text,'bbox':box,'order':region.get('position',order),'coordinate_system':'image_pixels_top_left','page_size':page.get('image_bbox',[0,0,0,0])[2:],'confidence':region.get('confidence'),'table_structure':structure,'cells':structure['cells'] if structure else [],'issues':text_issues(text)+(['formula_needs_original_review'] if str(label).lower() in ('equation','formula','math','textinlinemath') else [])})
         for number,line in enumerate(recognised):
             if number not in assigned and line.get('text','').strip():blocks.append({'page':index+1,'type':'paragraph','text':line['text'],'bbox':bbox(line),'order':len(regions)+number,'coordinate_system':'image_pixels_top_left','confidence':line.get('confidence')})
         if not regions or not all('position' in region for region in regions):
@@ -53,7 +61,7 @@ def normalize_results(layout,ocr):
             if line.get('text','').strip():blocks.append({'page':index+1,'type':'paragraph','text':line['text'],'bbox':bbox(line),'order':order,'coordinate_system':'image_pixels_top_left'})
     return blocks
 
-def process(identity):
+def _process(identity):
     target=folder(identity)
     try:
         write(identity,{'job_id':identity,'status':'processing'})
@@ -73,6 +81,13 @@ def process(identity):
         value={'blocks':blocks,'engine':'surya-cli','human_reviewed':False};(target/'result.json').write_text(json.dumps(value,ensure_ascii=False),encoding='utf-8');write(identity,{'job_id':identity,'status':'completed'})
     except Exception as error:write(identity,{'job_id':identity,'status':'failed','error':str(error)[:1500]})
 
+def process(identity):
+    with _COUNT_LOCK:_COUNTS['queued']-=1;_COUNTS['active']+=1
+    try:return _process(identity)
+    finally:
+        with _COUNT_LOCK:_COUNTS['active']-=1
+
+
 @app.get('/health')
 def health():
     layout=bool(shutil.which('surya_layout'));ocr=bool(shutil.which('surya_ocr'))
@@ -85,12 +100,18 @@ def health():
                 manifest=json.loads((cache/checkpoint/'manifest.json').read_text(encoding='utf-8'))
                 if not all((cache/checkpoint/name).is_file() and (cache/checkpoint/name).stat().st_size for name in manifest['files']):models=False
             except (OSError,ValueError,KeyError):models=False
-    return {'ready':layout and ocr and models,'engine':'surya-cli','layout_available':layout,'ocr_available':ocr,'models_ready':models}
+    with _COUNT_LOCK:capacity={'workers':WORKERS,**_COUNTS,'scope':'service_process'}
+    return {'capacity':capacity,'ready':layout and ocr and models,'engine':'surya-cli','layout_available':layout,'ocr_available':ocr,'models_ready':models}
 @app.post('/parse')
 async def parse(file:UploadFile=File(...),authorization:str=Header(default='')):
     auth(authorization);raw=await file.read(120*1024*1024+1)
     if len(raw)>120*1024*1024 or not raw.lstrip().startswith(b'%PDF-'):raise HTTPException(422,'A PDF up to 120MB is required')
-    identity=uuid.uuid4().hex;target=folder(identity);target.mkdir();(target/'document.pdf').write_bytes(raw);write(identity,{'job_id':identity,'status':'queued'});pool.submit(process,identity)
+    identity=uuid.uuid4().hex;target=folder(identity);target.mkdir();(target/'document.pdf').write_bytes(raw);write(identity,{'job_id':identity,'status':'queued'})
+    with _COUNT_LOCK:_COUNTS['queued']+=1
+    try:pool.submit(process,identity)
+    except Exception:
+        with _COUNT_LOCK:_COUNTS['queued']-=1
+        raise
     return {'job_id':identity,'status':'queued'}
 @app.get('/jobs/{identity}')
 def status(identity:str,authorization:str=Header(default='')):

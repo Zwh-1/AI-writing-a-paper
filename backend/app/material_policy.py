@@ -37,6 +37,8 @@ def source_context(original,intent='research'):
     genre=source_kind(original)
     if intent not in ('research','guidance'):raise HTTPException(422,'阅读用途无效')
     allowed='research' in uses and genre=='research_publication' if intent=='research' else bool(set(uses)&{'example','writing_guidance','grading'})
+    from .writing_isolation import enabled as independent_writing
+    if original.get('role')=='draft' and independent_writing(project_id=original.get('project_id')):allowed=False
     if intent=='research':purpose='research_literature'
     elif 'grading' in uses or genre=='grading_criteria':purpose='grading_criteria'
     elif genre=='course_guidance':purpose='course_guidance'

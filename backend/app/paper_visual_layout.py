@@ -8,8 +8,8 @@ def text_size(text,size,width):
     return min(width,max((_font(size).getlength(line) for line in lines),default=0)),len(lines)*size*1.45
 
 
-def _label_size(text):
-    width,height=text_size(text,17,230)
+def _label_size(text,size=17):
+    width,height=text_size(text,size,230)
     return max(48,width+22),max(36,height+14)
 
 
@@ -37,6 +37,8 @@ def _flow_nodes(spec):
             rank[target]=max(rank[target],rank[key]+1);degree[target]-=1
             if degree[target]==0:queue.append(target)
     levels=[[n for n in nodes if rank[n['id']]==r] for r in range(max(rank.values())+1)]
+    # Bound fan-out width at thesis placement size; preserve topological order.
+    levels=[level[start:start+2] for level in levels for start in range(0,len(level),2)]
     dimensions={}
     for n in nodes:
         decision=n.get('shape')=='decision'
@@ -81,13 +83,13 @@ def _case_nodes(spec):
         for i,n in enumerate(primary+secondary):slots[n['id']]=(i//rows,i%rows)
     sizes={n['id']:(250,max(100,text_size(n['label'],20,206)[1]*1.55+24)) for n in cases}
     row_heights=[max((sizes[n['id']][1] for n in cases if slots[n['id']][1]==r),default=100) for r in range(rows)]
-    width=300+columns*410
+    width=300+columns*440
     height=max(630,150+sum(row_heights)+100*(rows-1)+80,len(actors)*195+170)
     placed=[]
     extra=(height-(150+sum(row_heights)+100*(rows-1)+80))/max(1,rows)
     for n in cases:
         col,row=slots[n['id']];w,h=sizes[n['id']]
-        x=290+col*410;y=135+sum(row_heights[:row])+row*(100+extra)+(row_heights[row]-h)/2
+        x=290+col*440;y=135+sum(row_heights[:row])+row*(100+extra)+(row_heights[row]-h)/2
         placed.append({**n,'shape':'use_case','box':(x,y,x+w,y+h)})
     for i,n in enumerate(actors):
         y=135+(i+.5)*(height-300)/len(actors)
@@ -147,7 +149,7 @@ def _hits_segment(bounds,a,b):
 
 def _place_label(text,points,nodes,occupied,width,height,other_paths=(),size=17,compact=False):
     if not text:return None
-    w,h=_label_size(text) if not compact else (max(38,_font(size).getlength(text)+18),size*1.45+10)
+    w,h=_label_size(text,size) if not compact else (max(38,_font(size).getlength(text)+18),size*1.45+10)
     for a,b in sorted(zip(points,points[1:]),key=lambda pair:-math.dist(*pair)):
         for fraction in (.5,.3,.7,.15,.85):
             x=a[0]+(b[0]-a[0])*fraction;y=a[1]+(b[1]-a[1])*fraction
@@ -161,7 +163,7 @@ def _place_label(text,points,nodes,occupied,width,height,other_paths=(),size=17,
 
 
 def _card_label(text,point,side,nodes,occupied,width,height):
-    w=max(38,_font(16).getlength(text)+18);h=34;x,y=point
+    w=max(38,_font(20).getlength(text)+18);h=42;x,y=point
     if side in ('left','right'):
         left=x+10 if side=='right' else x-10-w
         options=[(left,y-h-7,left+w,y-7),(left,y+7,left+w,y+h+7)]
@@ -203,8 +205,9 @@ def layout_diagram(spec):
         relation=edge.get('relation','association')
         text='<<'+relation+'>>' if spec['kind']=='use_case' and relation!='association' else edge.get('label','')
         edge['label_text']=text
+        edge['label_size']=20 if spec['kind'] in ('er','use_case') else 17
         edge['label_box']=_place_label(text,edge['points'],boxes,occupied,width,height,
-                                      [p for i,p in enumerate(paths) if i!=edge['index']])
+                                      [p for i,p in enumerate(paths) if i!=edge['index']],size=edge['label_size'])
     return {'kind':spec['kind'],'title':spec['title'],'width':width,'height':height,'nodes':nodes,'edges':edges}
 
 
@@ -223,7 +226,7 @@ def draw_diagram(scene):
             canvas.draw.ellipse(canvas.coords((x-12,y-58,x+12,y-34)),outline='#222222',width=round(1.7*canvas.scale))
             canvas.line([(x,y-34),(x,y+25)]);canvas.line([(x-27,y-8),(x+27,y-8)])
             canvas.line([(x-25,y+58),(x,y+25),(x+25,y+58)])
-            canvas.text((15,y+62,205,y+111),node['label'],18)
+            canvas.text((15,y+62,205,y+111),node['label'],20)
         elif node['shape']=='entity':
             canvas.shape(box);canvas.line([(x0,y0+node['header']),(x1,y0+node['header'])])
             canvas.text((x0+8,y0+5,x1-8,y0+node['header']-4),node['label'],21)
@@ -237,6 +240,6 @@ def draw_diagram(scene):
             location={'user':'用户侧','on_chain':'链上','off_chain':'链下','external':'外部接口'}.get(node.get('location'))
             canvas.text(text_box,node['label']+('\n【'+location+'】' if location else ''),20)
     for edge in scene['edges']:
-        for label in edge['cardinalities']:canvas.text(label['box'],label['text'],16,background=True)
-        if edge['label_box']:canvas.text(edge['label_box'],edge['label_text'],17,background=True)
+        for label in edge['cardinalities']:canvas.text(label['box'],label['text'],20,background=True)
+        if edge['label_box']:canvas.text(edge['label_box'],edge['label_text'],edge.get('label_size',17),background=True)
     return canvas.result()

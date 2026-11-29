@@ -109,7 +109,10 @@ def transport(system,user,cfg,images=None):
                                    'wire_hash':prepared.wire_hash}
     scoped=provider._REQUEST.get() or {}
     if scoped.get('key'):result['actual_provider_credential_hash']=adapter.credential_hash(scoped['key'])
-    if finish in ('length','incomplete','MAX_TOKENS'):raise provider.ProviderError('生成预算耗尽，保留不完整候选',response_result=result)
+    if finish in ('length','incomplete','MAX_TOKENS'):
+        message=('模型返回未完成状态，已保留不完整响应' if finish=='incomplete' else
+                 '模型输出达到单次长度上限，已保留不完整响应；可按检查点缩小范围后恢复')
+        raise provider.ProviderError(message,response_result=result)
     if not text and not calls:raise provider.ProviderError('模型响应没有正文或工具调用',response_result=result)
     return result
 
@@ -131,7 +134,11 @@ def call(task,profile,system,payload,manifest,tools=None,messages=None,items=Non
     timeout=float(provider.config().get('timeout_seconds',600))+15
     # Serialize one stage even when different native-tool turns are preparing;
     # the ledger slot distinguishes their normal completed checkpoints.
-    with ai_request_cache.singleflight(task,slot,'agent:'+stage,0,timeout=timeout):
+    from ..writing_concurrency import annotation_batch
+    independent=annotation_batch(task,manifest)
+    lock_stage='agent:'+stage+(':independent_batch' if independent else '')
+    lock_index=manifest['annotation_batch'] if independent else 0
+    with ai_request_cache.singleflight(task,slot,lock_stage,lock_index,timeout=timeout):
         live=db.one('SELECT status,attempt,cancel_requested FROM tasks WHERE id=? AND project_id=?',
                     (task['id'],task['project_id']))
         if not live or live['cancel_requested'] or live['status']=='cancelled':
@@ -210,8 +217,18 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
     # Consent permits a new attempt, not reuse of the unknown output or fee
     # settlement. Pending, sent and completed-invalid responses stay fenced.
     cached=[old for old in cached if not(old['status']=='outcome_unknown' and old['id'] in acknowledged)]
+    from ..review_length_recovery import permits as length_recovery_permits
+    cached=[old for old in cached if not(old['status']=='completed_invalid' and length_recovery_permits(task,old,manifest))]
+    from ..writing_concurrency import annotation_batch
+    from ..ai_runtime.parallel import active_run_ids
+    active_siblings=active_run_ids(task) if annotation_batch(task,manifest) else set()
     for old in cached:
         meta=db.loads(old['manifest'],{})
+        if (old['id'] in active_siblings and annotation_batch(task,meta)
+                and meta.get('writing_step_id')==manifest.get('writing_step_id')
+                and meta.get('annotation_batch')!=manifest.get('annotation_batch')
+                and meta.get('agent_slot_key')!=manifest.get('agent_slot_key')):
+            continue
         same_stage=(meta.get('agent_stage_key')==manifest.get('agent_stage_key')
                     or not meta.get('agent_stage_key') and meta.get('agent_transport')
                     and meta.get('stage','agent')==manifest.get('stage','agent')
@@ -219,10 +236,11 @@ def _call_locked(task,profile,system,payload,manifest,tools=None,messages=None,i
                         ==(manifest.get('writing_step_id') or manifest.get('section_id')))
         if same_stage and old['status'] in ('pending','sent','outcome_unknown'):
             raise provider.ProviderError('此写作阶段仍有未确认的远端请求，不能通过新增对话或更换批次继续发送',unknown=True)
-        if (same_stage and old['status']=='completed_invalid'
+        recovery_permitted=old['status']=='completed_invalid' and length_recovery_permits(task,old,manifest)
+        if (same_stage and old['status']=='completed_invalid' and not recovery_permitted
                 and meta.get('structured_json_attempt',0)==manifest.get('structured_json_attempt',0)):
             raise provider.ProviderError('此写作阶段已保存不完整响应，不能通过新增对话再次请求',unknown=True)
-        if (meta.get('agent_slot_key')==manifest.get('agent_slot_key')
+        if (not recovery_permitted and meta.get('agent_slot_key')==manifest.get('agent_slot_key')
                 and old['status'] in ('pending','sent','outcome_unknown','completed_invalid')):
             raise provider.ProviderError('此写作位置的远端请求尚未确认或已有不完整响应，不能通过修改输入重复请求',unknown=True)
     for old in cached:

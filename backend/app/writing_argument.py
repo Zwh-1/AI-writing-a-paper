@@ -21,6 +21,9 @@ def _score(a, b):
 
 
 def build(pid, section, context, brief):
+    if isinstance(context.get('paper_plan'),dict) and context['paper_plan'].get('compiler')=='paper.plan.compiler.v1':
+        from .paper_plan_runtime import argument_plan
+        return argument_plan(pid,section,context,brief)
     """Map registered propositions and actual sources onto the chapter's goals.
 
     A relevance match is a proposed reading/argument assignment, never support.
@@ -138,13 +141,16 @@ def save(pid, sid, plan, body):
     section = security.require_section(sid)
     if section['project_id'] != pid:
         raise HTTPException(404, '章节不属于当前项目')
+    from .paper_plans import head as plan_head
+    if plan_head(pid):raise HTTPException(409,{'code':'PLAN_EDIT_REQUIRED','message':'已采用方案的段落任务请在提纲与计划的全文写作方案中调整'})
     if body.get('base_hash') != plan['hash']:
         raise HTTPException(409, '论证计划依据已变化，请重新读取')
     cards = body.get('paragraph_cards')
     known = {point for card in plan['paragraph_cards'] for point in card['point_ids']}
-    if not isinstance(cards, list) or not 1 <= len(cards) <= 60:
-        raise HTTPException(422, '论证计划需要1至60项段落任务')
+    if not isinstance(cards, list) or not cards:
+        raise HTTPException(422, '论证计划至少需要一项段落任务')
     ids, allowed_claims = set(), {c['id'] for c in plan['claims']}
+    known_visuals={identity for card in plan['paragraph_cards'] for identity in card.get('visual_plan_ids',[])}
     for card in cards:
         if not isinstance(card, dict) or not isinstance(card.get('id'), str) or not 1 <= len(card['id']) <= 80 or card['id'] in ids:
             raise HTTPException(422, '段落任务编号无效或重复')
@@ -153,6 +159,8 @@ def save(pid, sid, plan, body):
             raise HTTPException(422, '请填写段落应回答的问题')
         if set(card.get('point_ids', [])) - known or set(card.get('claim_ids', [])) - allowed_claims:
             raise HTTPException(422, '段落任务引用未知任务点或主张')
+        if set(card.get('visual_plan_ids',[]))-known_visuals or len(card.get('visual_plan_ids',[]))>1:
+            raise HTTPException(422,'图表任务需要关联一项当前已提供的计划，不能编造编号或合并多个解释任务')
         # Authors can edit goals and relations, not supply invented source text.
         card.pop('candidate_sources', None)
     graph = {}

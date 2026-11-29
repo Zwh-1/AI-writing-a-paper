@@ -13,6 +13,15 @@ WRITING_KINDS=frozenset({'write','write_paper','agent_step'})
 DEFAULTS = {'new_task_engine': 'langgraph_v1', 'new_task_quality': QUALITY,
             'max_parallel_checks': 3, 'telemetry_enabled': True}
 _INHERITED=ContextVar('ai_protocol_inheritance',default=None)
+_MEMORY_BRANCH=ContextVar('server_memory_experiment_branch',default=None)
+
+
+@contextmanager
+def memory_experiment_branch(snapshot):
+    """Internal API registration scope; never accepted from client parameters."""
+    token=_MEMORY_BRANCH.set(deepcopy(snapshot))
+    try:yield
+    finally:_MEMORY_BRANCH.reset(token)
 
 
 @contextmanager
@@ -46,12 +55,17 @@ def payload(task):
 def new_protocol(project_id=None):
     current=settings()
     from ..review_batching import VERSION as review_batching_version
+    from ..unit_repair_policy import VERSION as unit_repair_version
+    from ..paper_generation_policy import VERSION as paper_generation_version
+    from ..writing_concurrency import VERSION as writing_parallel_version
     result={'version':VERSION,'engine':current['new_task_engine'],'quality':current['new_task_quality'],
             'graph_version':GRAPH,'max_parallel_checks':current['max_parallel_checks'],
-            'review_batching_version':review_batching_version,
+            'review_batching_version':review_batching_version,'unit_repair_version':unit_repair_version,'paper_generation_version':paper_generation_version,'writing_parallel_version':writing_parallel_version,
             'writing_flow_policy':None,'skills':None,'memory':None,'mcp':None,'deepagents':None}
     from ..optimization import selected
     result['optimization']=selected()
+    from .cooperation_policy import snapshot as cooperation_settings
+    result['cooperation']=cooperation_settings(project_id)
     from ..task_agents import POLICY as task_agents_policy
     result['task_agents']=deepcopy(task_agents_policy)
     if project_id is not None:
@@ -61,9 +75,13 @@ def new_protocol(project_id=None):
         if inherited and inherited[0]==project_id:
             result.update(deepcopy(inherited[1]))
             if 'deepagents' not in inherited[1]:result.pop('deepagents',None)
+            if 'cooperation' not in inherited[1]:result.pop('cooperation',None)
             if 'optimization' not in inherited[1]:result.pop('optimization',None)
             if 'task_agents' not in inherited[1]:result.pop('task_agents',None)
             if 'review_batching_version' not in inherited[1]:result.pop('review_batching_version',None)
+            if 'unit_repair_version' not in inherited[1]:result.pop('unit_repair_version',None)
+            if 'paper_generation_version' not in inherited[1]:result.pop('paper_generation_version',None)
+            if 'writing_parallel_version' not in inherited[1]:result.pop('writing_parallel_version',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited[1].get(name))
             return result
         from ..task_transitions import active_owner
@@ -73,17 +91,21 @@ def new_protocol(project_id=None):
             inherited=frozen(parent)
             result.update(deepcopy(inherited))
             if 'deepagents' not in inherited:result.pop('deepagents',None)
+            if 'cooperation' not in inherited:result.pop('cooperation',None)
             if 'optimization' not in inherited:result.pop('optimization',None)
             if 'task_agents' not in inherited:result.pop('task_agents',None)
             if 'review_batching_version' not in inherited:result.pop('review_batching_version',None)
+            if 'unit_repair_version' not in inherited:result.pop('unit_repair_version',None)
+            if 'paper_generation_version' not in inherited:result.pop('paper_generation_version',None)
+            if 'writing_parallel_version' not in inherited:result.pop('writing_parallel_version',None)
             for name in ('writing_flow_policy','skills','memory'):result[name]=deepcopy(inherited.get(name))
             return result
         from ..writing_flow import settings as writing_settings
         result['writing_flow_policy']=deepcopy(writing_settings(project_id))
         from ..skill_runtime import snapshot as skill_snapshot
         result['skills']=skill_snapshot(project_id)
-        from ..project_memory import snapshot as memory_snapshot
-        result['memory']=memory_snapshot(project_id)
+        from ..project_memory import task_snapshot as memory_snapshot
+        result['memory']=deepcopy(_MEMORY_BRANCH.get()) if _MEMORY_BRANCH.get() is not None else memory_snapshot(project_id)
         from ..mcp_integration.registry import snapshot as mcp_snapshot
         result['mcp']=mcp_snapshot(project_id)
     return result
@@ -102,12 +124,20 @@ def freeze(kind, body, project_id=None):
     if supplied:
         if set(supplied) - set(frozen):
             raise HTTPException(422, 'AI运行协议包含未知字段')
+        if 'paper_generation_version' in supplied and supplied['paper_generation_version']!=frozen.get('paper_generation_version'):
+            raise HTTPException(422,'整篇生成协议只能由服务端冻结')
+        if 'writing_parallel_version' in supplied and supplied['writing_parallel_version']!=frozen.get('writing_parallel_version'):
+            raise HTTPException(422,'写作并发协议只能由服务端冻结')
+        if 'unit_repair_version' in supplied and supplied['unit_repair_version']!=frozen.get('unit_repair_version'):
+            raise HTTPException(422,'单元修复协议只能由服务端冻结')
         if 'skills' in supplied and supplied['skills']!=frozen['skills']:
             raise HTTPException(422,'技能快照只能由服务端生成')
         if 'memory' in supplied and supplied['memory']!=frozen['memory']:
             raise HTTPException(422,'记忆快照只能由服务端生成')
         if 'mcp' in supplied and supplied['mcp']!=frozen['mcp']:
             raise HTTPException(422,'MCP快照只能由服务端生成')
+        if 'cooperation' in supplied and supplied['cooperation']!=frozen.get('cooperation'):
+            raise HTTPException(422,'协同执行快照只能由服务端生成')
         if 'optimization' in supplied and supplied['optimization']!=frozen.get('optimization'):
             raise HTTPException(422,'优化快照只能由服务端生成')
         if 'deepagents' in supplied and supplied['deepagents']!=frozen.get('deepagents'):
@@ -117,6 +147,10 @@ def freeze(kind, body, project_id=None):
         frozen.update(supplied)
         if frozen.get('version')=='ai.runtime.v1':frozen.pop('optimization',None)
         if frozen.get('version') in ('ai.runtime.v1','ai.runtime.v2'):frozen.pop('deepagents',None)
+    if result.get('independent_regeneration') is True and frozen.get('memory') is not None:
+        memory=frozen['memory']
+        frozen['memory']={'policy':{**memory['policy'],'enabled':False},'entries':[],
+                          'protocol':memory.get('protocol'),'watermark':memory.get('watermark',0)}
     validate(frozen)
     if kind in WRITING_KINDS|{'deep_research'} or supplied is not None or result.get('research_depth') is not None:
         result['ai_runtime'] = frozen
@@ -134,6 +168,18 @@ def bind_task(task_id,kind,body):
 
 
 def validate(value):
+    from ..writing_concurrency import VERSION as writing_parallel_version
+    if 'writing_parallel_version' in value and value['writing_parallel_version']!=writing_parallel_version:
+        raise HTTPException(422,'未知的写作并发协议')
+    if value.get('cooperation') is not None:
+        from .cooperation_policy import validate as validate_cooperation
+        validate_cooperation(value['cooperation'])
+    from ..paper_generation_policy import VERSION as paper_generation_version
+    if 'paper_generation_version' in value and value['paper_generation_version']!=paper_generation_version:
+        raise HTTPException(422,'未知的整篇生成协议')
+    from ..unit_repair_policy import VERSION as unit_repair_version
+    if 'unit_repair_version' in value and value['unit_repair_version']!=unit_repair_version:
+        raise HTTPException(422,'未知的单元修复协议')
     from ..review_batching import VERSION as review_batching_version
     if 'review_batching_version' in value and value['review_batching_version'] != review_batching_version:
         raise HTTPException(422, '未知的核验批次合并协议')
@@ -166,8 +212,21 @@ def validate(value):
     if value.get('memory') is not None:
         from ..project_memory import validate_policy as validate_memory_policy
         memory=value['memory']
-        if not isinstance(memory,dict) or set(memory)!={'policy','entries'} or not isinstance(memory['entries'],list):
+        if (not isinstance(memory,dict) or not {'policy','entries'}<=set(memory)
+                or set(memory)-{'policy','entries','protocol','watermark','catalog_blob','entry_count','learning_protocol','learning_policy','learning_topics','learning_model_assessments'} or not isinstance(memory['entries'],list)):
             raise HTTPException(422,'记忆快照格式无效')
+        if 'protocol' in memory and memory['protocol']!='memory.context.v2':raise HTTPException(422,'记忆上下文协议无效')
+        if 'watermark' in memory and (type(memory['watermark']) is not int or memory['watermark']<0):raise HTTPException(422,'记忆读取水位无效')
+        if 'catalog_blob' in memory:
+            blob=memory['catalog_blob']
+            if not isinstance(blob,str) or len(blob)!=64 or any(c not in '0123456789abcdef' for c in blob) or type(memory.get('entry_count')) is not int or memory['entry_count']<0:
+                raise HTTPException(422,'记忆冻结目录标识无效')
+        if 'learning_protocol' in memory:
+            from ..memory_learning import VERSION as learning_version,DEFAULT as learning_defaults
+            if memory['learning_protocol']!=learning_version or not isinstance(memory.get('learning_policy'),dict) or set(memory['learning_policy'])!=set(learning_defaults):
+                raise HTTPException(422,'记忆学习快照无效')
+            if not isinstance(memory.get('learning_model_assessments',[]),list):raise HTTPException(422,'模型记忆能力评估无效')
+            if not isinstance(memory.get('learning_topics',[]),list):raise HTTPException(422,'记忆主题目录无效')
         validate_memory_policy(memory['policy'])
 
 

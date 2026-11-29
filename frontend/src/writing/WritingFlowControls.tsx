@@ -16,6 +16,7 @@ const numericSettings: { key: keyof WritingFlowSettings; label: string; min: num
 const cardRoles = [
   ["claim_and_analysis", "主张与分析"], ["evidence_and_interpretation", "证据与解释"],
   ["method_and_rationale", "方法与理由"], ["definition", "定义与范围"], ["limitations", "条件与局限"],
+  ["visual_explanation", "图表说明"],
 ];
 
 export default function WritingFlowControls({ pid, sections, disabled = false, onChanged }: {

@@ -29,8 +29,8 @@ def pptx_pages(data):
             # XML document order also preserves grouped shapes; tables retain row/cell boundaries.
             for node in page.iter():
                 if node.tag=='{'+NS['p']+'}sp':
-                    lines=[''.join(t.text or '' for t in p.findall('.//a:t',NS)).strip() for p in (node.findall('./p:txBody/a:p',NS) or node.findall('.//a:p',NS))]
-                    if any(lines):parts.append('\n'.join(x for x in lines if x))
+                    lines=[''.join(t.text or '' for t in p.findall('.//a:t',NS)) for p in (node.findall('./p:txBody/a:p',NS) or node.findall('.//a:p',NS))]
+                    if any(line.strip() for line in lines):parts.append('\n'.join(lines).strip())
                 elif node.tag=='{'+NS['a']+'}tbl':
                     rows=[]
                     for row in node.findall('./a:tr',NS):
@@ -57,7 +57,9 @@ def pptx_pages(data):
                         ph=shape.find('.//p:ph',NS)
                         if ph is not None and ph.get('type') in ('sldNum','dt','hdr','ftr','sldImg'): continue
                         notes.extend(''.join(t.text or '' for t in p.findall('.//a:t',NS)) for p in shape.findall('.//a:p',NS))
-            yield {'number':number,'title':parts[0].split('\n')[0][:150] if parts else f'第 {number} 页','text':'\n\n'.join(parts),'images':images,'notes':'\n'.join(notes),'visual':bool(images)}
+            from .rule_source_objects import graph as object_graph,blocks as object_blocks
+            text='\n\n'.join(parts);note='\n'.join(notes);objects=object_graph(z,path,pr,text,note)
+            yield {'number':number,'title':parts[0].split('\n')[0][:150] if parts else f'第 {number} 页','text':text,'images':images,'notes':note,'visual':bool(images),'object_graph':objects,'blocks':object_blocks(objects)}
 
 def parse_pages(data,ext,csv_options=None):
     if ext=='.doc':
@@ -83,6 +85,9 @@ def parse_pages(data,ext,csv_options=None):
             elif element.tag.endswith('}tbl'):
                 table=Table(element,d)
                 parts.append('\n'.join(' | '.join(c.text for c in row.cells) for row in table.rows))
+        from .docx_reading import extra_blocks
+        extras=extra_blocks(data)
+        parts.extend('['+item['kind']+' '+item['note_id']+']\n'+item['text'] for item in extras)
         for rel in d.part.rels.values():
             if not rel.is_external and rel.reltype.endswith('/image'):
                 image=rel.target_part;images.append({'sha256':put_blob(image.blob),'extension':Path(str(image.partname)).suffix.lower(),'name':Path(str(image.partname)).name,'source_part':'word/document.xml'})
@@ -164,8 +169,10 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
                     additional=[block for block in raw.split('\n\n') if block.strip() and re.sub(r'\s+','',block) not in known]
                     new_raw='\n\n'.join(additional)
                     displayed=old['text']+('\n[补充原生内容]\n'+new_raw if new_raw else '')
-                    state='unreviewed' if new_raw and old['review_state']=='reviewed' else old['review_state']
-                    c.execute('UPDATE pages SET title=?,text=?,images=?,notes=?,has_visual=?,review_state=? WHERE id=?',(p['title'],displayed,db.dumps(p['images']),p['notes'],int(p['visual']),state,page_id))
+                    state=old['review_state']
+                    notes=old['notes'] or ''
+                    if p['notes'].strip() and p['notes'].strip() not in notes:notes+=('\n[解析备注]\n' if notes else '')+p['notes']
+                    c.execute('UPDATE pages SET title=?,text=?,images=?,notes=?,has_visual=?,review_state=? WHERE id=?',(p['title'],displayed,db.dumps(p['images']),notes,int(p['visual']),state,page_id))
                     source_method='native_supplement'
                     if f['extension']=='.pdf' and old['review_state']!='unreviewed':
                         new_raw=''
@@ -199,8 +206,8 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
                         sid=db.uid();c.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,fid,page_id,db.dumps({'kind':'pdf','page':p['number'],'projection_kind':'pdf_body'}),'','',kind,'native',0));replacement_ids.append(sid)
                     for row in replaced:superseded[row['id']]={'replacement_source_id':replacement_ids[0],'reason':'pdf_layout_reparse'}
                 previous=record['page_states'].get(page_id,{})
-                previous.update({'native_chars':len(raw),'asset_count':len(p['images']),'ocr_state':previous.get('ocr_state','pending') if p['visual'] else 'not_needed','errors':[],
-                                 'warnings':p.get('warnings',[]),'native_issues':p.get('issues',[]),'excluded_marginalia':p.get('excluded_marginalia',[])})
+                previous.update({'native_chars':len(raw),'asset_count':len(p['images']),'ocr_state':'not_needed' if not p['visual'] or p.get('ocr_required') is False else ('pending' if previous.get('ocr_state')=='not_needed' else previous.get('ocr_state','pending')),'errors':[],
+                                 'warnings':p.get('warnings',[]),'visual_regions':p.get('visual_regions',[]),'parser_contract':p.get('parser_contract'),'native_issues':p.get('issues',[]),'excluded_marginalia':p.get('excluded_marginalia',[])})
                 record['page_states'][page_id]=previous
             c.execute('UPDATE files SET pages=? WHERE id=?',(len(parsed),fid))
             db.set_setting('document_observation_supersessions',superseded)
@@ -224,23 +231,26 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
         from .local_ocr import page_ocr,capabilities
         visual=db.rows('SELECT * FROM pages WHERE file_id=? AND has_visual=1 ORDER BY page_number',(fid,))
         available=capabilities()['available'] if visual and not native_only else True
-        for i,page in enumerate([] if native_only else visual):
-            progress(f'本地图片识别 {i+1}/{len(visual)} · 第{page["page_number"]}页',15+int(80*i/max(1,len(visual))))
-            if page['review_state']=='not_applicable':
-                record['page_states'][page['id']]['ocr_state']='excluded'
-            elif page['review_state']=='reviewed':
-                record['page_states'][page['id']]['ocr_state']='reviewed'
-            elif not available:
-                record['page_states'][page['id']].update({'ocr_state':'unavailable','errors':['本机OCR引擎或所需语言不可用，请安装语言包后重试或人工转录']})
-            else:
-                try:
-                    result=page_ocr(page['id'])
-                    result['diagnostic']['warnings']=list(dict.fromkeys(record['page_states'][page['id']].get('warnings',[])+result['diagnostic'].get('warnings',[])))
-                    record['page_states'][page['id']].update(result['diagnostic'])
-                except InterruptedError:raise
-                except Exception as error:
-                    record['page_states'][page['id']].update({'ocr_state':'failed','errors':[str(error)[:400]]})
+        pending_ocr=[]
+        for page in ([] if native_only else visual):
+            state=record['page_states'][page['id']]
+            if page['review_state']=='not_applicable':state['ocr_state']='excluded'
+            elif page['review_state']=='reviewed':state['ocr_state']='reviewed'
+            elif state.get('ocr_state')=='not_needed':continue
+            elif not available:state.update({'ocr_state':'unavailable','errors':['本机OCR引擎或所需语言不可用，请安装语言包后重试或人工转录']})
+            else:pending_ocr.append(page)
+        from .task_transitions import active_owner
+        owner=active_owner();ocr_task=db.one('SELECT * FROM tasks WHERE id=?',(owner['id'],)) if owner and owner['project_id']==f['project_id'] else None
+        completed_ocr=[]
+        def ocr_done(identity,result):
+            completed_ocr.append(identity)
+            diagnostic=result.get('diagnostic',{})
+            diagnostic['warnings']=list(dict.fromkeys(record['page_states'][identity].get('warnings',[])+diagnostic.get('warnings',[])))
+            record['page_states'][identity].update(diagnostic)
             material_quality.save(fid,record)
+            progress(f'本地图片识别 {len(completed_ocr)}/{len(pending_ocr)}',15+int(80*len(completed_ocr)/max(1,len(pending_ocr))))
+        from .local_ocr import run_batch
+        if pending_ocr:run_batch(ocr_task,pending_ocr,on_result=ocr_done,scope='parse-ocr:'+fid)
         if f['extension']=='.pdf' and not native_only:
             from .local_ocr import clean_pdf_ocr_margins
             clean_pdf_ocr_margins(fid)
@@ -268,7 +278,10 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
     except Exception as e:
         db.execute('UPDATE files SET status=?,error=? WHERE id=?',('failed',str(e)[:1000],fid));raise
 
-def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=False,file_ids=None):
+def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=False,file_ids=None,_raw=False,_include_tokens=False,_rule_sources_only=False,_guidance_sources_only=False):
+    if kind in {'rules','guidance'} and not _raw:
+        from .rule_source_search import search as source_search
+        return source_search(pid,query,limit,remote,rules_only=kind=='rules',file_ids=file_ids)
     from .document_observations import current_source_sql
     for term in db.rows('SELECT zh,en FROM terms WHERE project_id=?',(pid,)):
         if term['zh'].lower() in query.lower() or term['en'].lower() in query.lower(): query+=' '+term['zh']+' '+term['en']
@@ -276,11 +289,17 @@ def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=Fal
     if not terms: return []
     match=' OR '.join('"'+t.replace('"','')+'"' for t in terms);limit=min(max(int(limit),1),100)
     role="s.kind='evidence'" if kind=='research' and not knowledge else ("s.kind IN ('example','counterexample')" if kind=='example' else '1=1')
+    if _rule_sources_only:role="f.role='rules'"
+    elif _guidance_sources_only:
+        role="(f.role IN ('rules','example') OR EXISTS (SELECT 1 FROM file_usage_additions fu WHERE fu.file_id=f.id AND fu.usage IN ('example','writing_guidance','grading')))"
+        from .writing_isolation import enabled as independent_writing
+        if independent_writing(project_id=pid):role+=" AND f.role!='draft'"
     permission="AND f.egress!='local_only' AND NOT EXISTS (WITH RECURSIVE origin(id) AS (SELECT parent_file_id FROM file_derivations WHERE child_file_id=f.id UNION SELECT d.parent_file_id FROM file_derivations d JOIN origin o ON d.child_file_id=o.id) SELECT 1 FROM origin o JOIN files p ON p.id=o.id WHERE p.egress='local_only' OR p.active=0 OR p.project_id!=f.project_id)" if remote else ''
     scope=__import__('app.reference_knowledge',fromlist=['scope_sql']).scope_sql() if knowledge else ''
     if file_ids and (not isinstance(file_ids,list) or len(file_ids)>100 or any(not isinstance(fid,str) for fid in file_ids)):raise ValueError('原件范围无效')
     file_scope=' AND f.id IN ('+','.join('?' for _ in file_ids)+')' if file_ids else ''
-    sql=f"SELECT s.*,f.name,f.role,f.egress,f.extension,p.page_number,p.title AS page_title,p.review_state,bm25(source_fts) AS rank FROM source_fts JOIN sources s ON s.id=source_fts.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE source_fts MATCH ? AND f.project_id=? AND f.active=1 AND {current_source_sql()} AND {role} {permission} {scope} {file_scope} ORDER BY rank,s.id LIMIT ?"
+    token_column='source_fts.tokens AS indexed_tokens,' if _include_tokens else ''
+    sql=f"SELECT {token_column}s.*,f.name,f.role,f.egress,f.extension,p.page_number,p.title AS page_title,p.review_state,bm25(source_fts) AS rank FROM source_fts JOIN sources s ON s.id=source_fts.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE source_fts MATCH ? AND f.project_id=? AND f.active=1 AND {current_source_sql()} AND {role} {permission} {scope} {file_scope} ORDER BY rank,s.id LIMIT ?"
     return db.rows(sql,(match,pid,*(file_ids or []),limit))
 
 

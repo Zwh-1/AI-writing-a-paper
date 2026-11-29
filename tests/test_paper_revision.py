@@ -188,7 +188,7 @@ def test_revision_retains_native_table_citations_and_original_source_provenance(
     ref = e['client'].post(f'/api/v1/projects/{e["pid"]}/references', json={
         'file_id': file['id'], 'metadata': {'title': '研究原件'}}).json()['id']
     tid, output = finish(e)
-    item = next(s for s in output['paper_sections'] if s['kind'] == 'implementation')
+    item = next(s for s in output['paper_sections'] if s['kind'] == 'body')
     paragraph = item['document']['content'][0]
     paragraph['attrs']['sourceIds'] = [source['id']]
     paragraph['content'].append({'type': 'citation', 'attrs': {'nodeId': 'kept-citation', 'citationId': ref}})
@@ -212,7 +212,7 @@ def test_revision_retains_native_table_citations_and_original_source_provenance(
     child = revision(e, tid, output)
     assert child.status_code == 200, child.text
     revised = completed(child.json()['id'])
-    actual = next(s for s in revised['paper_sections'] if s['kind'] == 'implementation')
+    actual = next(s for s in revised['paper_sections'] if s['kind'] == 'body')
     assert actual['document']['content'] == item['document']['content']
     assert actual['citation_proposals'] == item['citation_proposals']
     assert source['id'] in actual['manifest']['source_ids']
@@ -270,7 +270,7 @@ def test_bad_reference_structure_cannot_be_written_as_a_complete_paper(manuscrip
 def test_selected_broken_cross_reference_can_be_rewritten_instead_of_protected_forever(manuscript):
     e = manuscript
     tid, source = finish(e)
-    item = next(s for s in source['paper_sections'] if s['kind'] == 'implementation')
+    item = next(s for s in source['paper_sections'] if s['kind'] == 'body')
     item['document']['content'][0]['content'].append({'type': 'crossReference', 'attrs': {
         'nodeId': 'broken-ref', 'targetSectionId': item['section_id'], 'targetId': 'gone'}})
     item['text'] = documents.plain(item['document'])
@@ -282,7 +282,7 @@ def test_selected_broken_cross_reference_can_be_rewritten_instead_of_protected_f
     assert child.status_code == 200, child.text
     revised = completed(child.json()['id'])
     assert not any(f['code'] == 'broken_visual_reference' for f in revised['review']['findings'])
-    actual = next(s for s in revised['paper_sections'] if s['kind'] == 'implementation')
+    actual = next(s for s in revised['paper_sections'] if s['kind'] == 'body')
     assert not any(n['type'] == 'crossReference' for n in documents.nodes(actual['document']))
     response = adopt(e, child.json()['id'], revised)
     assert response.status_code == 200, response.text

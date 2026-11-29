@@ -58,7 +58,7 @@ def key(task, section_id, kind, identity):
     return 'paper_work_unit:' + digest([VERSION, task['project_id'], task['id'], section_id, kind, identity])
 
 
-def execute(task, section_id, kind, identity, initial, operation, validate=None):
+def execute(task, section_id, kind, identity, initial, operation, validate=None, *, draft_sections=None):
     unit_key = key(task, section_id, kind, identity)
     with db.transaction():
         _live(task)
@@ -88,7 +88,8 @@ def execute(task, section_id, kind, identity, initial, operation, validate=None)
                      started_at=db.now(), updated_at=db.now())
         db.set_setting(unit_key, saved)
     unit = {'key': unit_key, 'task': task, 'task_id': task['id'], 'epoch': epoch,
-            'initial': deepcopy(initial), 'section_id': section_id, 'kind':kind}
+            'initial': deepcopy(initial), 'section_id': section_id, 'kind':kind,
+            'draft_sections':deepcopy(draft_sections)}
     token = _UNIT.set(unit)
     try:
         result = operation()

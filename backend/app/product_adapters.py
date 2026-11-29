@@ -68,7 +68,7 @@ def text(pid, kind, identity):
     row=owned(pid,kind,identity)
     if kind=='rule':return '论文规则 · '+row['statement'][:60], '\n'.join([row['statement'],'要求级别：'+row['modality'],'适用范围：'+row['scope'],'确认状态：'+row['state']])
     if kind=='rule_package':
-        return '已发布规则包 v'+str(row['version']), '\n'.join(rule.get('statement','') for rule in db.loads(row['rules'],[]))
+        return '已发布规则包 v'+str(row['version']), db.dumps({'kind':'rule_package_navigation','package_id':row['id'],'execution':'必须按章节、操作和阶段建立规则应用计划；目录不代表全部条款适用','rules':db.loads(row['rules'],[])})
     if kind=='outline':return row['title']+' · 章节计划', '\n'.join([row['title'],row['goal'],'目标字数：'+str(row['target_words']),'前置章节：'+row['dependencies']])
     if kind=='finding':return '检查意见 · '+row['message'][:60], '\n'.join([row['message'],'检查结果：'+row['result'],'方法：'+row['method'],'处理状态：'+row['status'],'检查依据：'+row['evidence']])
     if kind=='mentor_task':return '导师意见 · '+row['comment'][:60], '\n'.join([row['comment'],'处理状态：'+row['status'],'处理记录：'+row['resolution']])

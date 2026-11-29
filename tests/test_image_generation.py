@@ -119,10 +119,13 @@ def test_edit_api_multipart_uses_generated_reference_and_independent_key(client,
     assert second['id']!=first['id'] and second['metadata']['parent_artifact_id']==first['id']
 
 
-def test_edit_manual_structure_uses_local_render_as_image_reference(client,configured):
+def test_structure_generation_uses_blueprint_without_a_local_preview_reference(client,configured):
     calls,_=configured;pid=project(client)
-    image_generation.generate(enqueue(client,pid,current_spec=TEMPLATES['flowchart']))
-    assert calls[0].url.path=='/v1/images/edits' and b'filename="reference.png"' in calls[0].content
+    result=image_generation.generate(enqueue(client,pid,current_spec=TEMPLATES['flowchart']))
+    assert calls[0].url.path=='/v1/images/generations'
+    body=json.loads(calls[0].content)
+    assert '确认采用的结构蓝图' in body['prompt']
+    assert result['asset']['metadata']['image_brief']['reference_mode']=='structure_generate'
 
 
 @pytest.mark.parametrize('status,expected',[(401,'failed'),(403,'failed'),(429,'failed'),(500,'outcome_unknown'),(503,'outcome_unknown')])
@@ -215,3 +218,35 @@ def test_image_settings_reject_secret_in_endpoint_and_invalid_price(client,confi
         result=client.put('/api/v1/image-generation/settings',json={'provider':body})
         assert result.status_code==422,result.text
     assert security.get_key('image-generation')==IMAGE_KEY
+
+
+def test_structured_asset_conversion_keeps_topology_without_copying_preview(client,configured,monkeypatch):
+    from app import paper_visual_render
+    calls,_=configured;pid=project(client)
+    original=client.post(f'/api/v1/projects/{pid}/paper-visuals',json={'spec':TEMPLATES['flowchart']}).json()
+    task=enqueue(client,pid,source_artifact_id=original['id'],instruction='保持全部节点和关系，改善图的排版')
+    payload=db.loads(task['payload'])
+    assert payload['image_brief']['blueprint']['nodes']==TEMPLATES['flowchart']['nodes']
+    monkeypatch.setattr(paper_visual_render,'render_diagram',lambda *a,**k:pytest.fail('structure must not become a raster edit reference'))
+    image_generation.generate(task)
+    assert len(calls)==1 and calls[0].url.path=='/v1/images/generations'
+    assert TEMPLATES['flowchart']['nodes'][0]['label'] in json.loads(calls[0].content)['prompt']
+
+
+def test_undersized_output_is_retained_with_visible_quality_evidence(client,configured):
+    calls,_=configured;pid=project(client)
+    result=image_generation.generate(enqueue(client,pid))
+    quality=result['asset']['metadata']['image_output_quality']
+    assert quality['resolution_status']=='fail' and quality['actual_size']=='256x256'
+    assert quality['requested_size']=='2048x1152' and result['quality_warnings']==quality['warnings']
+    assert len(calls)==1 and result['asset']['metadata']['width']==256
+    run=db.one('SELECT * FROM generation_runs WHERE id=?',(result['run_id'],))
+    assert run['status']=='completed' and db.loads(run['manifest'])['image_output_quality']==quality
+
+
+def test_output_quality_checks_both_dimensions_and_preserves_large_outputs():
+    cfg={'size':'2048x1152'}
+    assert image_generation.output_quality(cfg,(2048,1152))['warnings']==[]
+    assert image_generation.output_quality(cfg,(4096,2304))['resolution_status']=='pass'
+    assert image_generation.output_quality(cfg,(1024,2304))['resolution_status']=='fail'
+    assert image_generation.output_quality(cfg,(2048,2048))['warnings']

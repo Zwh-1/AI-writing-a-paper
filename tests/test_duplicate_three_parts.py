@@ -37,7 +37,7 @@ def test_source_review_and_adoption_are_distinct_and_do_not_claim_human_approval
     assert db.rows('SELECT * FROM rules ORDER BY id')==before
     response=adopt(client,pid,proof);assert response.status_code==200,response.text
     assert db.one('SELECT state FROM rules WHERE id=?',(b['id'],))['state']=='rejected'
-    assert db.one('SELECT * FROM rules WHERE id=?',(a['id'],))==a
+    assert db.one('SELECT * FROM rules WHERE id=?',(a['id'],))=={k:v for k,v in a.items() if k!='edit_revision'}
     event=db.one("SELECT detail FROM audit WHERE action='merge_duplicate_rules'")
     assert db.loads(event['detail'])['review_id']==proof['id'] and db.loads(event['detail'])['source_manifest']
 

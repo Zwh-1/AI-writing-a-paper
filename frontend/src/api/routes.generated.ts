@@ -1017,6 +1017,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/refresh-candidate-visuals",
+    "/projects/{project_id}/writing/papers/{task_id}/refresh-candidate-visuals",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/writing-candidates/{cid}/prepare-partial",
     "/projects/{project_id}/writing/candidates/{candidate_id}/prepare-partial",
     [
@@ -1026,6 +1033,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/paper-writing/{tid}/recover-completed-stream",
     "/projects/{project_id}/writing/papers/{task_id}/recover-completed-stream",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/append-candidate-visuals",
+    "/projects/{project_id}/writing/papers/{task_id}/append-candidate-visuals",
     [
       "POST"
     ]
@@ -1121,6 +1135,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/knowledge/sources/documents/{file_id}/versions",
     [
       "GET"
+    ]
+  ],
+  [
+    "/projects/{pid}/evidence-knowledge/units/{uid}/assess-claim",
+    "/projects/{project_id}/knowledge/sources/units/{unit_id}/assess-claim",
+    [
+      "POST"
     ]
   ],
   [
@@ -1245,6 +1266,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/rules/duplicates/{merge_id}/restore",
     "/projects/{project_id}/rules/duplicates/{merge_id}/actions/restore",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-plans/tasks/{task_id}/resume",
+    "/projects/{project_id}/paper-plans/tasks/{task_id}/actions/resume",
     [
       "POST"
     ]
@@ -1399,6 +1427,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/paper-visuals/{aid}/alignment-review",
     "/projects/{project_id}/visuals/{artifact_id}/alignment-review",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-plans/{revision}/accept",
+    "/projects/{project_id}/paper-plans/{revision}/actions/accept",
     [
       "POST"
     ]
@@ -1767,6 +1802,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/knowledge/sources/units/{unit_id}/disputes/{dispute_id}/resolve",
     [
       "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
+    "/projects/{project_id}/reading/documents/{file_id}/assets/{sha256}/image",
+    [
+      "GET"
     ]
   ],
   [

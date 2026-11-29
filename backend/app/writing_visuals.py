@@ -4,7 +4,7 @@ import re
 from . import db,documents,security
 
 
-def insert_existing(pid, identities, available, paragraph,section_id=None,existing_nodes=()):
+def insert_existing(pid, identities, available, paragraph,section_id=None,existing_nodes=(),*,manifest=None):
     from .paper_tables import table_node
     allowed={a['id']:a for a in available};out=[]
     new_ids=[aid for aid in dict.fromkeys(identities) if not any(n.get('attrs',{}).get('artifactId')==aid for n in existing_nodes)]
@@ -20,7 +20,9 @@ def insert_existing(pid, identities, available, paragraph,section_id=None,existi
             continue
         if record['kind']=='table':
             if not meta.get('spec'):raise ValueError('表格资源缺少可编辑的结构数据')
-            node=table_node(meta['spec'],aid)
+            from .table_note_policy import resolve,normalize
+            spec,_=normalize(meta['spec'],resolve(pid,section_id,package_id=(manifest or {}).get('rule_package_id')))
+            node=table_node(spec,aid)
         else:
             node={'type':'figure','attrs':{'artifactId':aid,'nodeId':db.uid(),'caption':allowed[aid]['caption'],
                                          'figurePurpose':allowed[aid]['purpose'],'relatedSectionIds':meta.get('related_section_ids',[])}}
@@ -96,13 +98,15 @@ def _check_physical_er(spec,provided_evidence):
 
 
 @db.atomic
-def compile_proposals(task,section,proposals,content,provided_evidence,*,manifest=None):
+def compile_proposals(task,section,proposals,content,provided_evidence,*,manifest=None,local_editorial=False):
     if not proposals:return content,[]
     from .paper_visuals import create_visual,validate_spec
     from .writing_agent.common import digest
     content=deepcopy(content)
     known={e['id'] for e in provided_evidence};created=[];placements=[]
     paragraphs=[n for n in content if n['type']=='paragraph']
+    from .table_note_policy import resolve as note_policy,normalize as normalize_notes
+    policy=note_policy(task['project_id'],section,package_id=(manifest or {}).get('rule_package_id')) if not local_editorial and any(p.get('spec',{}).get('kind')=='three_line_table' for p in proposals) else {'auto_generate':False}
     # Validate the complete response before creating any assets.
     for index,proposal in enumerate(proposals):
         evidence_ids=proposal.get('evidence_ids',[])
@@ -115,15 +119,22 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
         explanation=proposal.get('explanation','')
         if not isinstance(explanation,str) or not explanation.strip():raise ValueError('新增图表必须提供正文说明')
         spec=validate_spec(proposal.get('spec'))
+        suppressed=''
+        if not local_editorial:
+            spec,suppressed=normalize_notes(spec,policy)
+            if spec['kind']=='three_line_table':
+                from .table_note_policy import candidate_problem as note_problem
+                problem=note_problem({'paragraphs':[{'text':explanation}],'visuals':[{'spec':spec}]},{'table_note_policy':policy})
+                if problem:raise ValueError(problem)
         _check_physical_er(spec,[e for e in provided_evidence if e['id'] in evidence_ids])
         # Geometry and text fitting can fail even for valid JSON. Preflight the
         # whole batch before persisting its first asset.
         from .visual_generation import preflight
         preflight(spec)
-        placements.append((index,at,evidence_ids,explanation,spec,proposal))
+        placements.append((index,at,evidence_ids,explanation,spec,proposal,suppressed))
     insertions={};before_insertions={}
     compiled=[]
-    for index,at,evidence_ids,explanation,spec,proposal in placements:
+    for index,at,evidence_ids,explanation,spec,proposal,suppressed in placements:
         existing=None
         for node in [*content,*compiled]:
             if node['type'] not in ('figure','table') or not node.get('attrs',{}).get('artifactId'):continue
@@ -144,6 +155,8 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
                 asset=create_visual(task['project_id'],request)
                 raw=db.one('SELECT metadata FROM artifacts WHERE id=? AND project_id=?',(asset['id'],task['project_id']))
                 meta=db.loads(raw['metadata'],{})
+                if spec['kind']=='three_line_table' and not local_editorial:
+                    meta['table_note_policy']={**policy,'suppressed_note':suppressed}
                 meta.update(writing_task_id=task['id'],evidence_ids=evidence_ids,needs_review=True,
                             evidence_level='source_linked_candidate_not_execution_result')
                 if proposal.get('visual_plan_id'):
@@ -155,7 +168,7 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
                 from .visual_generation import describe
                 return describe(task['project_id'],asset['id'])
         from .ai_runtime.policy import frozen
-        if frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
+        if not local_editorial and frozen(task).get('graph_version') in ('chapter.graph.v3','chapter.graph.v4'):
             from .ai_graphs.chapter import run
             from .tasks import _validate_model_source_inputs,_validate_model_presend
             # This node owns asset generation only. Random document node IDs are

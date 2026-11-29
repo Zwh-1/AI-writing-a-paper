@@ -186,7 +186,7 @@ def selected_files(profile='full', root=None):
     for name in ('runner.py', '启动论文工作台.ps1', '停止论文工作台.ps1', '安装便携组件.ps1',
                  'scripts/yantai-data.mjs','scripts/yantai_data_offline.py','scripts/yantai_query_projection.py','deployment/execution.Dockerfile',
                  '准备截图浏览器.ps1', '准备隔离执行环境.ps1', '准备Surya解析.ps1', '启动Surya解析.ps1', '停止Surya解析.ps1',
-                 'services/surya_runtime.py', 'services/surya_service.py', 'services/pdf_layout.py', 'deployment/requirements.surya.txt', 'frontend/package.json',
+                 'services/surya_runtime.py', 'services/surya_service.py', 'services/pdf_layout.py', 'services/document_tables.py', 'services/chart_geometry.py', 'services/parser_versions.py', 'services/pdfium_runtime.py', 'deployment/requirements.surya.txt', 'frontend/package.json',
                  'requirements.lock.txt', 'requirements-advanced.lock.txt','requirements-graphrag.lock.txt',
                  'requirements-ai.lock.txt','deployment/requirements-deepagents.lock.txt','deployment/requirements.deepagents.in','.runtime/deepagents-manifest.json','scripts/install_deepagents.py','scripts/audit_ai_runtime.py','docs/AI系统优化实施与验收_2026-11-07.md',
                  *SCRIPTS, *GUIDES, *RUNTIME_ASSETS):

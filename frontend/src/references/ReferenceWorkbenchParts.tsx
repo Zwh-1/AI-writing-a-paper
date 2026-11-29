@@ -4,6 +4,7 @@ import {
   isValidElement,
   useContext,
   useMemo,
+  useId,
   useState,
   type ReactNode,
 } from "react";
@@ -99,11 +100,37 @@ export function ResearchColumns({
   inspector?: ReactNode;
   className?: string;
 }) {
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const directoryId = useId();
   return (
     <div
       className={`research-columns ${inspector ? "has-inspector" : ""} ${className}`}
     >
-      <aside className="research-directory">{directory}</aside>
+      <button
+        type="button"
+        className="research-directory-toggle"
+        aria-expanded={directoryOpen}
+        aria-controls={directoryId}
+        onClick={() => setDirectoryOpen((open) => !open)}
+      >
+        <BookOpen size={16} />
+        <strong>目录与筛选</strong>
+        <span>{directoryOpen ? "收起目录" : "展开目录"}</span>
+      </button>
+      <aside
+        id={directoryId}
+        className="research-directory"
+        data-expanded={directoryOpen}
+        onClick={(event) => {
+          if (
+            (event.target as HTMLElement).closest(".research-directory-item")
+          ) {
+            setDirectoryOpen(false);
+          }
+        }}
+      >
+        {directory}
+      </aside>
       <div className="research-content">{children}</div>
       {inspector && <aside className="research-inspector">{inspector}</aside>}
     </div>

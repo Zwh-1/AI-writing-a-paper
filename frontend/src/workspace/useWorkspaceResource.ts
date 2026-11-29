@@ -6,14 +6,14 @@ export function useWorkspaceResource<T>(path: string, tick: number) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const request = useRef<AbortController | null>(null);
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = true) => {
     request.current?.abort();
     if (!path) { setData(null); setError(""); setLoading(false); return; }
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     try {
-      const value = await api(path, { signal: controller.signal });
+      const value = await api(path, { signal: controller.signal, ...(force ? { cache: 'reload' as RequestCache } : { cacheTtl: 2000 }) });
       if (!controller.signal.aborted) {
         setData(value);
         setError("");
@@ -28,8 +28,11 @@ export function useWorkspaceResource<T>(path: string, tick: number) {
     setData(null);
     setError("");
   }, [path]);
+  const lastTick = useRef({path, tick});
   useEffect(() => {
-    void load();
+    const force = lastTick.current.path === path && lastTick.current.tick !== tick;
+    lastTick.current = {path, tick};
+    void load(force);
     return () => request.current?.abort();
   }, [load, tick]);
   useEffect(() => {
@@ -40,5 +43,6 @@ export function useWorkspaceResource<T>(path: string, tick: number) {
     window.addEventListener('paper-resource-changed',changed);
     return()=>window.removeEventListener('paper-resource-changed',changed);
   },[path,load]);
-  return { data, error, loading, load };
+  const reload = useCallback(() => load(true), [load]);
+  return { data, error, loading, load: reload };
 }

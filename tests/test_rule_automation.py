@@ -92,9 +92,9 @@ def test_changed_source_invalidates_machine_publication(client):
 
 
 def test_review_preserves_examples_and_quarantines_binding_conflicts(client):
-    pid=project(client);f=file(client,pid,'参考文献至少20篇。\n参考文献至少30篇。\n错误示例：论文必须编造数据。',role='rules');s=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
+    pid=project(client);f=file(client,pid,'正文至少1000字。\n正文不超过500字。\n错误示例：论文必须编造数据。',role='rules');s=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
     db.set_setting('rule_source_policy:'+pid,{f['id']:'binding'})
-    for statement in ('参考文献至少20篇。','参考文献至少30篇。','论文必须编造数据。'):
+    for statement in ('正文至少1000字。','正文不超过500字。','论文必须编造数据。'):
         db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at) VALUES(?,?,?,?,?,?)',(db.uid(),pid,s['id'],statement,'pending',db.now()))
     result=rule_governance.review_project(pid)
     assert db.one("SELECT COUNT(*) n FROM rules WHERE state='machine_verified'")['n']==0
@@ -199,9 +199,9 @@ def test_active_job_is_idempotent_after_payload_checkpoint_update(client):
 
 
 def test_group_resolution_preserves_explicit_user_choice(client):
-    pid=project(client);f=file(client,pid,'参考文献至少20篇。参考文献至少30篇。',role='rules');s=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
+    pid=project(client);f=file(client,pid,'正文至少1000字。正文不超过500字。',role='rules');s=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
     db.set_setting('rule_source_policy:'+pid,{f['id']:'binding'});ids=[]
-    for statement in ('参考文献至少20篇。','参考文献至少30篇。'):
+    for statement in ('正文至少1000字。','正文不超过500字。'):
         rid=db.uid();ids.append(rid);db.execute('INSERT INTO rules(id,project_id,source_id,statement,modality,created_at) VALUES(?,?,?,?,?,?)',(rid,pid,s['id'],statement,'pending',db.now()))
     rule_governance.review_project(pid)
     result=client.post(f'/api/v1/projects/{pid}/rules/resolve-conflict',json={'rule_id':ids[1]})

@@ -135,6 +135,13 @@ def record_delivery(task,prepared,manifest,attempt_id,prepared_blob):
     from .context_receipts import load,save
     delivered=[]
     for identity in sorted(receipt_ids):
+        # Repository reads use their own immutable receipt table. They are
+        # source reads, not task-scoped literature receipts.
+        project_read=db.one('SELECT * FROM project_reading_receipts WHERE id=? AND project_id=?',
+                            (identity,task['project_id']))
+        if project_read:
+            delivered.append(_project_reading_delivery(task['project_id'],project_read,strings))
+            continue
         row,value=load(task['project_id'],identity)
         if row['task_id']!=task['id']:raise ValueError('阅读收据不属于本次任务')
         resource_refs.validate(task['project_id'],[value['source_ref']],remote=True)
@@ -146,3 +153,24 @@ def record_delivery(task,prepared,manifest,attempt_id,prepared_blob):
     return save(task,manifest.get('writing_stage',task['kind']),'input_delivery',{'attempt_id':attempt_id,
         'wire_hash':prepared.wire_hash,'prepared_blob':prepared_blob,'reading_deliveries':delivered,'ranking_trace_refs':sorted(ranking_ids),
         'resource_refs':list({digest(r):r for r in source_refs}.values()),'semantic_support':'unverified'},scope_key=attempt_id)
+
+
+def _project_reading_delivery(pid,receipt,strings):
+    """Revalidate an exact source range before recording actual wire delivery."""
+    from .writing_agent import repository,evidence
+    head=db.one('SELECT target_snapshot_id FROM writing_project_state WHERE project_id=?',(pid,))
+    if not head or head['target_snapshot_id']!=receipt['snapshot_id']:
+        raise ValueError('源码阅读收据不属于当前写作快照')
+    item=evidence.get(pid,receipt['evidence_id'],remote=True)
+    if (not item['version_current'] or item['validity']!='current' or
+            evidence.permission_stamp(pid,receipt['evidence_id'])!=receipt['permission_stamp']):
+        raise ValueError('源码阅读收据的依据或权限已变化')
+    raw=repository.read(pid,receipt['snapshot_id'],receipt['relative_path'],
+        receipt['line_start'],receipt['line_end'],True,
+        char_start=receipt['char_start'],char_end=receipt['char_end'])
+    if (raw['file_sha256']!=receipt['file_sha256'] or raw['char_start']!=receipt['char_start'] or
+            raw['char_end']!=receipt['char_end'] or raw['text']!=item['payload'].get('text')):
+        raise ValueError('源码阅读收据的内容或范围已变化')
+    return {'reading_receipt_ref':receipt['id'],'receipt_kind':'project_code_range',
+        'snapshot_id':receipt['snapshot_id'],'evidence_id':receipt['evidence_id'],
+        'passages':[{'passage_id':receipt['id'],'provided_to_model':any(raw['text'] in text for text in strings)}]}

@@ -8,6 +8,7 @@ from time import monotonic
 from fastapi import APIRouter, HTTPException, Request
 from . import db, documents, provider, rules, security, summary_billing
 from .writing_agent.common import digest
+from .paper_plan_runtime import whole_adoption as plan_whole_adoption
 
 router = APIRouter()
 KIND = 'write_paper'
@@ -60,7 +61,9 @@ def active_sections(pid):
 def _static_state(pid):
     project = security.require_project(pid)
     sections = active_sections(pid)
-    return {'rule_package_id': project['rule_package_id'], 'outline_revision': project['outline_revision'],
+    from .paper_plans import head as plan_head
+    plan=plan_head(pid)
+    return {**({'paper_plan_revision':plan['revision_id']} if plan else {}),'rule_package_id': project['rule_package_id'], 'outline_revision': project['outline_revision'],
             'brief': db.loads(project['brief'], {}), 'title': project['title'],
             'sections': [{k: s[k] for k in SECTION_FIELDS} for s in sections],
             'locks': db.rows('SELECT l.* FROM locks l JOIN sections s ON s.id=l.section_id WHERE s.project_id=? ORDER BY l.section_id,l.node_id', (pid,)),
@@ -115,6 +118,12 @@ def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='
     sections = active_sections(pid)
     blockers = []
     warnings = []
+    from .paper_plans import current as current_plan,validate_current
+    plan=current_plan(pid)
+    if not plan and db.setting('paper_plan_required:'+pid,False):blockers.append('请先完成并采用全文写作方案')
+    if plan:
+        try:validate_current(pid)
+        except HTTPException as error:blockers.append(str(error.detail))
     cfg, key = config_for(route,pid)
     connection_admission=None
     if delivery_mode=='one_day' and key:
@@ -165,7 +174,15 @@ def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='
         warnings.append('统一写入会为全部章节保存新草稿版本，已有版本可从历史中恢复；锁定内容继续保留。')
     warnings.append('整篇任务会连续调用模型，按实际请求计费。预算或模型容量不足时保留已完成候选，处理后可继续。')
     latest = db.one("SELECT id,status,result FROM tasks WHERE project_id=? AND kind=? ORDER BY created_at DESC LIMIT 1", (pid, KIND))
+    from .project_retrieval_overview import overview as evidence_overview
+    evidence_readiness=evidence_overview(pid)
+    for chapter in evidence_readiness['sections']:
+        if chapter['assessment']['status']=='blocked_access':
+            blockers.append('“'+chapter['title']+'”的明确指定来源访问受阻，请核对依据与权限')
+        elif chapter['assessment']['status']=='needs_material':
+            warnings.append('“'+chapter['title']+'”需要补充适用依据；具体缺口见章节证据预检。')
     return {'can_start': not blockers, 'blockers': blockers, 'warnings': warnings,
+            'evidence_preflight':evidence_readiness,
             'delivery_mode':delivery_mode,
             'connection_admission':connection_admission,
             'outline_revision': project['outline_revision'],
@@ -196,11 +213,17 @@ def start(pid: str, body: dict, request: Request):
     delivery_mode=mode(body.get('delivery_mode','standard'))
     force_new=body.get('force_new_generation',False)
     if type(force_new) is not bool:raise HTTPException(422,'重新生成开关必须是布尔值')
-    signature = digest({'instruction': instruction, 'provider_profile': route,
+    independent_regeneration=body.get('independent_regeneration',False)
+    if type(independent_regeneration) is not bool:raise HTTPException(422,'独立重新生成开关必须是布尔值')
+    force_new=force_new or independent_regeneration
+    from .paper_plan_runtime import bind_payload
+    plan_binding=bind_payload(pid,KIND,{'independent_regeneration':independent_regeneration})
+    signature = digest({'paper_plan_revision':plan_binding.get('paper_plan_revision'),'instruction': instruction, 'provider_profile': route,
                         'budget_limit': body.get('budget_limit'), 'outline_revision': body.get('outline_revision'),
                         'section_versions': body.get('section_versions'),
                         'investigation_id': body.get('investigation_id'),
-                        'investigation_revision': body.get('investigation_revision')})
+                        'investigation_revision': body.get('investigation_revision'),
+                        'independent_regeneration': independent_regeneration})
     if delivery_mode!='standard':signature=digest({'signature':signature,'delivery_mode':delivery_mode})
     if force_new:signature=digest({'signature':signature,'force_new_generation':True})
     key = request.headers.get('idempotency-key')
@@ -237,13 +260,19 @@ def start(pid: str, body: dict, request: Request):
         payload = {'instruction': instruction, 'provider_profile': route, 'budget_limit': cap,
                    'snapshot': snapshot, 'snapshot_hash': digest(snapshot), 'generation_order': check['generation_order'],
                    'writing_plan': check['writing_plan'],
+                   **{k:v for k,v in plan_binding.items() if k.startswith('paper_plan_')},
                    'request_signature': signature}
+        if force_new:payload['force_new_generation']=True
+        if independent_regeneration:
+            payload['independent_regeneration']=True
+            payload['force_project_understanding']=True
         if delivery_mode!='standard':payload['delivery_mode']=delivery_mode
         if body.get('investigation_id') is not None:
             payload.update(investigation_id=body['investigation_id'], investigation_revision=body.get('investigation_revision'))
         payload['whole_paper_review_profile_id']=review_profile(pid,route)
         if force_new:payload['force_new_generation']=True
-        task = tasks.enqueue(pid, KIND, payload, request.headers.get('idempotency-key'))
+        from .memory_store import enqueue_author_task
+        task = enqueue_author_task(pid, KIND, payload, request.headers.get('idempotency-key'))
         if force_new:db.audit(pid,'whole_paper_explicit_new_generation',{'task_id':task['id']})
     return task_response(task)
 
@@ -286,6 +315,10 @@ def validate_snapshot(task):
 
 
 def validate_item(pid, item):
+    from .paper_plan_runtime import validate_manifest,validate_coverage
+    validate_manifest(pid,item.get('manifest',{}),remote=True)
+    if item.get('delivery_review',{}).get('status') not in ('pending','incomplete'):
+        validate_coverage(pid,item.get('document',{}),item.get('manifest',{}),strict=False)
     from .writing_agent.impact import check_manifest
     from .knowledge_service import source_is_excluded
     from .knowledge_units import get as get_unit
@@ -389,13 +422,13 @@ def _persist_failed_workflow_timings(task, state):
         return
 
 
-def validate_request(task, *, reuse_repository_observation=False):
-    from .knowledge_lineage import validation_scope
+def validate_request(task, *, reuse_repository_observation=False, candidate_section_ids=None):
+    from .knowledge_lineage import validation_batch
     from .writing_live import repository_validation_scope
     # Share only read-only checks within this boundary; each subsequent call
     # rechecks permissions, file versions and reading scopes from scratch.
     with _measure_workflow_step(task['id'], 'input_validation'):
-        with repository_validation_scope(reuse_existing=reuse_repository_observation), validation_scope():
+        with repository_validation_scope(reuse_existing=reuse_repository_observation), validation_batch():
             with _measure_workflow_step(task['id'], 'snapshot_validation'):
                 validate_snapshot(task)
             with _measure_workflow_step(task['id'], 'revision_source_validation'):
@@ -409,8 +442,10 @@ def validate_request(task, *, reuse_repository_observation=False):
                          for s in (source or {}).get('paper_sections', [])}
                 items.update(saved_items)
             with _measure_workflow_step(task['id'], 'candidate_provenance_validation'):
-                for item in items.values():
-                    validate_item(task['project_id'], item)
+                selected=None if candidate_section_ids is None else set(candidate_section_ids)
+                for sid,item in items.items():
+                    if selected is None or sid in selected:
+                        validate_item(task['project_id'], item)
 
 
 def revision_source(task):
@@ -456,6 +491,12 @@ def candidate_context(task, sid=None):
     source = revision_source(task)
     merged = {s['section_id']: s for s in (source or {}).get('paper_sections', [])}
     merged.update({s['section_id']: s for s in result.get('paper_sections', [])})
+    from .paper_work_units import current as current_unit
+    unit=current_unit(task['id'])
+    if unit and unit.get('draft_sections') is not None:
+        # The actual context is pinned at dispatch; sibling completion must not
+        # silently change a draft's request or recovery identity mid-flight.
+        merged={s['section_id']:s for s in unit['draft_sections']}
     return {'paper_draft_sections': [{'section_id': s['section_id'], 'title': s['title'], 'text': s['text'],
                                       'status': 'unadopted_candidate'} for s in sorted(merged.values(), key=lambda s: s['position']) if s['section_id'] != sid],
             'paper_plan': payload.get('writing_plan') or writing_plan(payload['snapshot']['sections'], task['project_id']),
@@ -622,7 +663,8 @@ def checkpoint_candidate_error(item, section_id, expected_sections):
     except (TypeError, ValueError, KeyError) as error:
         return f'候选正文文档无法读取：{error}'
     if not text.strip():
-        return '候选正文为空'
+        from .paper_plan_runtime import is_container
+        if not is_container(item):return '候选正文为空'
     if item.get('text') != text:
         return '候选正文文本与结构化文档不一致'
     if not isinstance(item.get('manifest'), dict):
@@ -697,13 +739,24 @@ def translation_data(value,source):
 def review(output, snapshot=None):
     from .paper_review_checks import review as local_review
     snapshot = snapshot or {}
-    report=local_review(output, snapshot.get('sections', []), snapshot.get('references'))
+    # Figure policy travels with the review so a chapter with no figure fails
+    # here, at candidate time, instead of only at export.
+    figure_policy = None
+    pid = (snapshot.get('project') or {}).get('id')
+    if pid:
+        from .figure_standards import DEFAULT as FIGURE_DEFAULT
+        figure_policy = {**FIGURE_DEFAULT,
+                         **(snapshot.get('settings') or {}).get('figure_policy:' + pid, {})}
+    report=local_review(output, snapshot.get('sections', []), snapshot.get('references'),
+                        figure_policy=figure_policy)
     semantic=output.get('whole_paper_review') or {}
     all_sections=[s['section_id'] for s in output.get('paper_sections',[])]
     node_sections={n.get('attrs',{}).get('nodeId'):s['section_id'] for s in output.get('paper_sections',[]) for n in documents.nodes(s['document'])}
     if semantic and semantic.get('paper_hash')==output.get('paper_hash'):
         for raw in semantic.get('findings',[]):
-            item=deepcopy(raw);sids=item.get('section_ids') or ([node_sections[item['node_id']]] if item.get('node_id') in node_sections else all_sections)
+            item=deepcopy(raw)
+            located=node_sections.get(item.get('node_id')) if item.get('node_id') else None
+            sids=item.get('section_ids') or ([located] if located else all_sections)
             item.update(id=item.get('id') or digest(['semantic',output.get('paper_hash'),raw])[:24],
                         section_ids=sids,code=item.get('kind','semantic'),
                         severity='error' if item.get('severity')=='blocker' else item.get('severity','warning'),
@@ -892,6 +945,30 @@ def refresh_local_checks(pid: str, tid: str, body: dict):
         raise HTTPException(409, '候选仍有正在执行的请求，未重新核对')
     validate_request(task)
     before = deepcopy(output)
+    if body.get('classification_only') is True:
+        from .local_diagnostic_projection import obsolete_mapping,current
+        selections=body.get('obsolete_mapping_sources',[])
+        if not isinstance(selections,list) or len(selections)>10 or any(not isinstance(row,dict) for row in selections):
+            raise HTTPException(422,'最多核对十条旧定位诊断')
+        additions=[obsolete_mapping(task,output,row.get('run_id'),row.get('finding_id')) for row in selections]
+        for receipt_ in additions:
+            if receipt_ not in output.setdefault('local_diagnostic_projections',[]):
+                output['local_diagnostic_projections'].append(receipt_)
+        _,receipts=current(output)
+        archive=blob(before)
+        output['review']=review(output,db.loads(task['payload'],{})['snapshot'])
+        if paper_hash(output)!=before['paper_hash'] or output['whole_paper_review']!=before['whole_paper_review']:
+            raise HTTPException(409,'重新分类不得改变正文、来源清单或模型回执')
+        output.setdefault('local_diagnostic_revisions',[]).append({'at':db.now(),
+            'previous_candidate_blob':archive,'paper_hash':output['paper_hash'],'receipts':receipts,
+            'model_request':False,'semantic_support_unchanged':True})
+        checkpoint(tid,output)
+        db.audit(pid,'whole_paper_current_diagnostics_recomputed',{'task_id':tid,
+            'previous_candidate_blob':archive,'paper_hash':output['paper_hash'],'receipts':receipts,
+            'new_model_requests':0,'semantic_support_unchanged':True})
+        return {'changed':True,'paper_hash':output['paper_hash'],'receipts':receipts,
+            'whole_paper_review_preserved':True,'model_request':False,
+            'local_error_count':sum(f.get('severity') in ('error','blocker') for f in output['review']['findings'])}
     receipts = []
     candidates = []
     predecessors = [section for edit in output.get('candidate_editorial_edits', [])
@@ -955,6 +1032,18 @@ def recover_completed_native_stream(pid: str,tid: str,body: dict):
 def edit_candidate_text(pid: str, tid: str, body: dict):
     from .paper_candidate_text_editor import edit
     return edit(pid, tid, body)
+
+
+@router.post('/projects/{pid}/paper-writing/{tid}/append-candidate-visuals')
+def append_candidate_visuals(pid: str, tid: str, body: dict):
+    from .paper_candidate_visual_editor import append
+    return append(pid,tid,body)
+
+
+@router.post('/projects/{pid}/paper-writing/{tid}/refresh-candidate-visuals')
+def refresh_candidate_visuals(pid: str, tid: str, body: dict):
+    from .paper_candidate_visual_editor import refresh
+    return refresh(pid,tid,body)
 
 
 def process_recheck(task,body):
@@ -1102,7 +1191,8 @@ def revise(pid: str, tid: str, body: dict, request: Request):
     if source_payload.get('investigation_id'):
         payload['investigation_id']=source_payload['investigation_id']
     payload['whole_paper_review_profile_id']=review_profile(pid,route)
-    task = tasks.enqueue(pid, KIND, payload, key)
+    from .memory_store import enqueue_author_task
+    task = enqueue_author_task(pid, KIND, payload, key)
     retained = [rebase_item(item, task) for item in output['paper_sections'] if item['section_id'] not in scope]
     retained_checks = [section_check(security.require_section(item['section_id']), item) for item in retained]
     checkpoint(task['id'], {'schema': VERSION, 'paper_sections': retained, 'completed_run_ids': [],
@@ -1123,8 +1213,10 @@ def uncheckpointed_runs(task):
     covered = set(output.get('completed_run_ids', [])) | set(payload.get('acknowledged_run_ids', []))
     from .review_receipts import checkpointed_runs
     covered.update(checkpointed_runs(task,output))
+    from .project_understanding import checkpointed_run_ids
+    covered.update(checkpointed_run_ids(task,output,already_covered=covered))
     from .writing_flow import completed_invalid_draft,checkpointed_candidate_run_ids
-    covered.update(checkpointed_candidate_run_ids(task))
+    covered.update(checkpointed_candidate_run_ids(task, already_covered=covered))
     returned = completed_invalid_draft(task)
     if returned:
         covered.add(returned['run_id'])
@@ -1174,7 +1266,6 @@ def resume(task, body):
     return resume_normalized(require_task(task['project_id'], task['id']), body)
 
 
-@db.atomic
 def resume_normalized(task, body):
     fresh = require_task(task['project_id'], task['id'])
     output = db.loads(fresh.get('result'), {}) or {}
@@ -1197,6 +1288,18 @@ def resume_normalized(task, body):
         else:
             message = '上次未完成部分可能已在远端执行，请核实费用；继续该部分可能再次计费。已完成的候选会复用。'
         raise HTTPException(422, {'code': 'PAPER_REMOTE_ACK_REQUIRED', 'message': message})
+    return _resume_validated(fresh,body,output,unsafe)
+
+
+@db.atomic
+def _resume_validated(fresh,body,output,unsafe):
+    # Source traversal and recovery can take minutes. Hold the writer only for
+    # the final budget/queue decision, fencing every task field checked above.
+    current=require_task(fresh['project_id'],fresh['id'])
+    if current['status'] in ('queued','running'):return task_response(current)
+    if any(current.get(key)!=fresh.get(key) for key in
+           ('status','attempt','updated_at','payload','result')):
+        raise HTTPException(409,'继续前任务或候选已变化，请读取当前检查点后重试')
     payload = db.loads(fresh['payload'], {})
     charge = db.one("SELECT COALESCE(SUM(COALESCE(cost,reserved)),0) used FROM generation_runs WHERE task_id=? AND status NOT IN ('rejected','failed_before_send')", (fresh['id'],))['used']
     available = summary_billing.budget(fresh['project_id'])['available']
@@ -1305,6 +1408,7 @@ def recover(task):
 
 @router.post('/projects/{pid}/paper-writing/{tid}/accept')
 @db.atomic
+@plan_whole_adoption
 def accept(pid: str, tid: str, body: dict, request: Request):
     from .writing_agent import adoption
     from .writing_agent.common import dependency

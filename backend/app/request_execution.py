@@ -104,9 +104,11 @@ def attempt(endpoint_id=None):
                            (value['id'],state['id'],ordinal,endpoint_id,'prepared',stamp,stamp))
         _event(state,'attempt_prepared',{'ordinal':ordinal,'endpoint_id':endpoint_id,'route':route},value['id'])
     state['active']=value;state['last']=value
+    capacity_error=None
     try:
         yield value
     except Exception as error:
+        capacity_error=error
         phase=getattr(error,'failure_phase',None)
         safe=(not getattr(error,'unknown',False) and getattr(error,'response_result',None) is None
               and (getattr(error,'safe_failure',False) or getattr(error,'fallback_allowed',False)
@@ -125,7 +127,16 @@ def attempt(endpoint_id=None):
         raise
     else:
         db.execute('UPDATE provider_attempts SET state=?,updated_at=? WHERE id=?',('response_received',db.now(),value['id']))
-    finally:state['active']=None
+    finally:
+        capacity=value.get('capacity_context')
+        try:
+            if capacity:
+                from .ai_runtime.admission import throttle
+                evidence=getattr(capacity_error,'response_evidence',{}) or {}
+                if evidence.get('http_status')==429:
+                    throttle(value.get('capacity_keys',()),getattr(capacity_error,'retry_after',None) or 1)
+                capacity.__exit__(type(capacity_error) if capacity_error else None,capacity_error,None)
+        finally:state['active']=None
 
 
 def before_http(request,configuration,key):
@@ -173,6 +184,10 @@ def _before_http(request,configuration,key):
             measurement.model_dump(),scope_key=value['id'])
         raw=canonical(prepared.model_dump()).encode()
         prepared_blob=put_blob(raw)
+        from .context_runtime import seal
+        try:value['context_bundle_id']=seal(state['task'],prepared,state['manifest'],value['id'],prepared_blob=prepared_blob)['bundle_id']
+        except Exception as error:
+            error.failure_phase='attempt_preflight_before_http';raise
         from .reading_context import record_delivery
         try:record_delivery(state['task'],prepared,state['manifest'],value['id'],prepared_blob)
         except Exception as error:
@@ -191,11 +206,33 @@ def _before_http(request,configuration,key):
     except Exception as error:
         error.failure_phase='attempt_preflight_before_http'
         raise
+    from .ai_runtime.work_plan import CURRENT as cooperative_unit
+    unit=cooperative_unit.get()
+    if unit and unit.get('id'):
+        from urllib.parse import urlsplit
+        label=str(cfg.get('model',''))+' · '+str(urlsplit(cfg.get('base_url','')).hostname or '')
+        db.execute("UPDATE work_units SET contract_json=json_set(contract_json,'$.implementation',?),updated_at=? WHERE id=?",(label,db.now(),unit['id']))
     value['phase']='reserved'
     db.execute('UPDATE provider_attempts SET identity=?,reserved=?,state=?,updated_at=? WHERE id=?',
                (db.dumps(identity),reserved,'reserved',db.now(),value['id']))
     _event(state,'reserved',{'reservation':reserved,'currency':cfg.get('currency')},value['id'])
+    # Reserve capacity only after source/budget preflight, before any transport send.
+    from .ai_runtime.admission import before_send
+    tokens=0
+    if cfg.get('tpm'):
+        from .source_payload import token_upper_bound
+        tokens=token_upper_bound(state['system'],state['user'],cfg=cfg)+int(cfg.get('max_output_tokens',8192))
+    capacity=before_send(state['task'],cfg,key,value['id'],tokens)
+    if capacity:
+        grant=capacity.__enter__();value['capacity_context']=capacity;value['capacity_keys']=grant.keys
+        # Admission may wait: recheck changing permissions and cancellation immediately before send.
+        assert_current(state['task']);check_deadline(state['task'])
+        from .tasks import _validate_model_presend
+        _validate_model_presend(state['task'],state['manifest'])
     value['phase']='send_started'
+    if value.get('context_bundle_id'):
+        from .context_runtime import sent
+        sent(state['task'],value['context_bundle_id'],run_id=state['run_id'])
     value['http_started']=time.perf_counter()
     db.execute('UPDATE provider_attempts SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),value['id']))
     db.execute('UPDATE request_intents SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),state['id']))
@@ -239,6 +276,8 @@ def response_received(response):
     state=_SCOPE.get()
     if state is None or state['active'] is None:return
     value=state['active'];value['phase']='response_received'
+    if value.get('context_bundle_id'):
+        db.execute("UPDATE context_bundles SET state='returned' WHERE id=? AND task_id=? AND state='sent'",(value['context_bundle_id'],state['task']['id']))
     if value.get('http_started') is not None:
         from .ai_runtime.telemetry import record
         record(state['task'],state['manifest'].get('stage',state['task']['kind']),

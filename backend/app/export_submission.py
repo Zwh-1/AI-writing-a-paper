@@ -10,6 +10,8 @@ from .figure_standards import resolve_reference
 
 
 def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifacts,figure_rows,fmt,citation_style,bibliography_text):
+    from .citation_placement import normalize_document_citations
+    snapshots=[{**item,'document':normalize_document_citations(item['document'])} for item in snapshots]
     doc=Document();section=doc.sections[0]
     section.page_width=Mm(210);section.page_height=Mm(297)
     section.top_margin=section.bottom_margin=Mm(25)
@@ -104,18 +106,12 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
             caption_paragraph=doc.add_paragraph(caption);caption_paragraph.paragraph_format.keep_with_next=True
             lines.append(caption);rows=node.get('content',[])
             columns=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1)
-            table=doc.add_table(rows=len(rows),cols=columns);table.style='Table Grid';table.autofit=False
+            table=doc.add_table(rows=len(rows),cols=columns);table.style='Normal Table';table.autofit=False
             from .paper_tables import table_column_weights
             weights=table_column_weights(rows,columns,attrs.get('columnWidths'))
             available=section.page_width-section.left_margin-section.right_margin
             widths=[int(available*weight/sum(weights)) for weight in weights]
             for column,width in zip(table.columns,widths):column.width=width
-            table_borders=OxmlElement('w:tblBorders')
-            for edge in ('top','left','bottom','right','insideH','insideV'):
-                border=OxmlElement('w:'+edge)
-                for key,value in {'val':'single','sz':'4','color':'D9D9D9'}.items():border.set(qn('w:'+key),value)
-                table_borders.append(border)
-            table._tbl.tblPr.append(table_borders)
             occupied=set()
             for i,row_node in enumerate(rows):
                 row_properties=table.rows[i]._tr.get_or_add_trPr()
@@ -148,10 +144,12 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
                         shading=OxmlElement('w:shd');shading.set(qn('w:fill'),'F2F2F2');cell._tc.get_or_add_tcPr().append(shading)
                     j+=span
                 lines.append('\t'.join(values))
+            from .paper_tables import style_three_line
+            style_three_line(table)
             from .table_continuation import continuation_breaks,split_word
             breaks=continuation_breaks(rows,[width/36000 for width in widths],attrs.get('pageBreakRows'),
                 page_height_mm=section.page_height.mm,top_margin_mm=section.top_margin.mm,
-                bottom_margin_mm=section.bottom_margin.mm,font_size=11,line_spacing=1.2,three_line=False)
+                bottom_margin_mm=section.bottom_margin.mm,font_size=11,line_spacing=1.2,three_line=True)
             if breaks:table=split_word(doc,table,rows,breaks,caption)
             if attrs.get('note'):
                 note='注：'+documents.normalize_workflow_terms(attrs['note']);doc.add_paragraph(note);lines.append(note)

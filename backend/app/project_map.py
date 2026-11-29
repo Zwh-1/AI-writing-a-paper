@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from . import db, security
 from .writing_agent.common import digest, owned, fail
 
-VERSION = 'project_map.v1'
+VERSION = 'project_map.v2.2'
 PROMPT_FILES = {'AGENTS.md', 'AI_AGENT_RULES.md', 'CODEX.md', 'CLAUDE.md', 'GEMINI.md'}
 
 
@@ -43,59 +43,9 @@ def _symbols(snapshot_id, path):
     return [dict(row) for row in rows]
 
 
-def index_snapshot(pid, snapshot_id):
-    """Build once per immutable snapshot; content hashes reuse prior FTS rows."""
-    snapshot = owned('snapshot', snapshot_id, pid)
-    if snapshot['state'] != 'ready':
-        fail('SNAPSHOT_UNSTABLE', '代码快照尚未就绪，不能生成项目地图', 409)
-    old = db.one('SELECT * FROM project_map_snapshots WHERE snapshot_id=?', (snapshot_id,))
-    if old and old['map_version'] == VERSION and old['status'] == 'ready':
-        return {'snapshot_id': snapshot_id, 'status': 'ready', 'reused': True,
-                'files': old['file_count'], 'indexed_contents': old['indexed_content_count']}
-
-    files = db.rows('SELECT relative_path,blob_sha256,encoding FROM repository_snapshot_files '
-                    'WHERE snapshot_id=? ORDER BY relative_path', (snapshot_id,))
-    indexed = []
-    content_count = 0
-    fingerprint = digest([(row['relative_path'], row['blob_sha256']) for row in files])
-    with db.transaction():
-        db.execute('DELETE FROM project_map_files WHERE snapshot_id=?', (snapshot_id,))
-        db.execute('DELETE FROM project_map_snapshots WHERE snapshot_id=?', (snapshot_id,))
-        db.execute('INSERT INTO project_map_snapshots VALUES(?,?,?,?,?,?,?,?,?)',
-                   (snapshot_id, pid, snapshot['binding_id'], VERSION, 'failed', fingerprint,
-                    0, 0, db.now()))
-        for row in files:
-            path = row['relative_path']
-            if not _allowed(path):
-                continue
-            content = db.one('SELECT id,preview,line_count FROM project_map_contents WHERE sha256=?',
-                             (row['blob_sha256'],))
-            if content:
-                content_id = content['id']
-                preview = content['preview']
-                line_count = content['line_count']
-            else:
-                raw = security.safe_object(row['blob_sha256']).read_bytes()
-                text = raw.decode(row['encoding'])
-                preview = _preview(text)
-                line_count = len(text.splitlines())
-                db.execute('INSERT INTO project_map_contents(sha256,byte_count,line_count,preview,created_at) '
-                           'VALUES(?,?,?,?,?)',
-                           (row['blob_sha256'], len(raw), line_count, preview, db.now()))
-                content_id = db.one('SELECT id FROM project_map_contents WHERE sha256=?',
-                                    (row['blob_sha256'],))['id']
-                db.execute('INSERT INTO project_map_fts(rowid,body) VALUES(?,?)',
-                           (content_id, text))
-                content_count += 1
-            symbols = _symbols(snapshot_id, path)
-            indexed.append((snapshot_id, path, content_id, _category(path), _title(path),
-                            preview, db.dumps(symbols), line_count))
-        for entry in indexed:
-            db.execute('INSERT INTO project_map_files VALUES(?,?,?,?,?,?,?,?)', entry)
-        db.execute("UPDATE project_map_snapshots SET status='ready',file_count=?,indexed_content_count=? "
-                   'WHERE snapshot_id=?', (len(indexed), content_count, snapshot_id))
-    return {'snapshot_id': snapshot_id, 'status': 'ready', 'reused': False,
-            'files': len(indexed), 'indexed_contents': content_count}
+def index_snapshot(pid,snapshot_id):
+    from .project_map_index import build
+    return build(pid,snapshot_id)
 
 
 def ensure_snapshot(pid, snapshot_id):
@@ -104,7 +54,12 @@ def ensure_snapshot(pid, snapshot_id):
         fail('SNAPSHOT_UNSTABLE', '代码快照尚未就绪，不能读取项目地图', 409)
     row = db.one('SELECT status,map_version FROM project_map_snapshots WHERE snapshot_id=?',
                  (snapshot_id,))
+    from .project_retrieval import config
+    if row and row['status']=='ready' and config(pid)['mode']=='legacy':
+        return {'snapshot_id':snapshot_id,'status':'ready','reused':True,'mode':'legacy'}
     if row and row['status'] == 'ready' and row['map_version'] == VERSION:
+        from .project_retrieval import ensure
+        if config(pid)['mode']!='legacy':ensure(pid,snapshot_id)
         return {'snapshot_id': snapshot_id, 'status': 'ready', 'reused': True}
     return index_snapshot(pid, snapshot_id)
 
@@ -123,15 +78,40 @@ def files(pid, snapshot_id, categories=None, limit=1000):
     return db.rows(sql, args)
 
 
+def file_page(pid,snapshot_id,*,cursor='',limit=200):
+    ensure_snapshot(pid,snapshot_id)
+    limit=max(1,min(int(limit),1000))
+    rows=db.rows('SELECT * FROM project_map_files WHERE snapshot_id=? AND relative_path>? '
+                 'ORDER BY relative_path LIMIT ?',(snapshot_id,cursor,limit+1))
+    more=len(rows)>limit;rows=rows[:limit]
+    return {'items':rows,'has_more':more,'next_cursor':rows[-1]['relative_path'] if more else None,
+            'total':db.one('SELECT COUNT(*) AS n FROM project_map_files WHERE snapshot_id=?',(snapshot_id,))['n']}
+
+
+def iter_files(pid,snapshot_id):
+    cursor=''
+    while True:
+        page=file_page(pid,snapshot_id,cursor=cursor,limit=1000)
+        yield from page['items']
+        if not page['has_more']:break
+        cursor=page['next_cursor']
+
+
 def _match_expression(query):
-    tokens = re.findall(r'[A-Za-z0-9_\u3400-\u9fff]+', query.casefold())
-    tokens = list(dict.fromkeys(tokens))
-    if not tokens:
-        return None
-    return ' OR '.join('"' + token.replace('"', '""') + '"' for token in tokens[:16])
+    from .project_retrieval import expression,plan
+    return expression(plan(query)['terms'])
 
 
 def matching_files(pid, snapshot_id, query, categories=None, limit=100):
+    from .project_retrieval import matching_files as lookup,validate_query
+    validate_query(query)
+    ensure_snapshot(pid,snapshot_id)
+    from .project_retrieval import config
+    if config(pid)['mode']=='legacy':return _legacy_matching_files(pid,snapshot_id,query,categories,limit)
+    return lookup(pid,snapshot_id,query,categories=categories,limit=limit)
+
+
+def _legacy_matching_files(pid, snapshot_id, query, categories=None, limit=100):
     ensure_snapshot(pid, snapshot_id)
     owned('snapshot', snapshot_id, pid)
     expression = _match_expression(query or '')
@@ -179,16 +159,21 @@ def overview(pid, snapshot_id):
     state = db.one('SELECT * FROM project_map_snapshots WHERE snapshot_id=?', (snapshot_id,))
     categories = db.rows('SELECT category,COUNT(*) AS count FROM project_map_files '
                          'WHERE snapshot_id=? GROUP BY category ORDER BY category', (snapshot_id,))
+    from .project_source_identity import get
+    snapshot=owned('snapshot',snapshot_id,pid)
+    retrieval=db.one('SELECT * FROM project_retrieval_indexes WHERE snapshot_id=?',(snapshot_id,))
     return {'snapshot_id': snapshot_id, 'status': state['status'], 'version': state['map_version'],
+            'source_identity':get(pid,snapshot['binding_id'],snapshot),
+            'retrieval_index':{key:value for key,value in (retrieval or {}).items() if key!='diagnostics_json'},
             'fingerprint': state['fingerprint'], 'file_count': state['file_count'],
             'indexed_content_count': state['indexed_content_count'], 'created_at': state['created_at'],
             'categories': categories}
 
 
-def snapshot_view(pid, snapshot_id, query='', limit=120):
+def snapshot_view(pid, snapshot_id, query='', limit=120,cursor=''):
     state = overview(pid, snapshot_id)
-    rows = (matching_files(pid, snapshot_id, query, limit=limit) if query.strip()
-            else files(pid, snapshot_id, limit=limit))
+    page=file_page(pid,snapshot_id,cursor=cursor,limit=limit) if not query.strip() else None
+    rows=matching_files(pid,snapshot_id,query,limit=limit) if query.strip() else page['items']
     cached = db.rows('SELECT packet_json FROM project_understanding_cache '
                      'WHERE project_id=? AND snapshot_id=? ORDER BY updated_at DESC LIMIT 120',
                      (owned('snapshot', snapshot_id, pid)['project_id'], snapshot_id))
@@ -238,10 +223,22 @@ def snapshot_view(pid, snapshot_id, query='', limit=120):
                                                        'path': edge['source_path']})
     items = [{**row, 'symbols': db.loads(row['symbols_json'], []),
               'relations': relations[row['relative_path']]} for row in rows]
-    return {**state, 'items': items, 'features': features[:160]}
+    return {**state,'items':items,'features':features[:160],
+            'has_more':page['has_more'] if page else len(rows)>=limit,
+            'next_cursor':page['next_cursor'] if page else None,
+            'result_scope':'paged_snapshot_inventory' if page else 'bounded_ranked_search',
+            'feature_count':len(features),'features_has_more':len(features)>160}
 
 
 def search(pid, snapshot_id, query, limit=15, remote=False):
+    from .project_retrieval import search as lookup
+    ensure_snapshot(pid,snapshot_id)
+    from .project_retrieval import config
+    if config(pid)['mode']=='legacy':return _legacy_search(pid,snapshot_id,query,limit,remote)
+    return lookup(pid,snapshot_id,query,limit,remote)
+
+
+def _legacy_search(pid, snapshot_id, query, limit=15, remote=False):
     if not isinstance(query, str) or not query.strip() or len(query) > 1000:
         fail('INVALID_QUERY', '请输入检索问题')
     from .writing_agent import repository

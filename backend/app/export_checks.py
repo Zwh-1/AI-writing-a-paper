@@ -94,16 +94,42 @@ def check_docx(path,fmt,section_index=None):
         result.append({'key':key,'actual':actual,'expected':expected,'result':'pass' if equal else 'fail','method':'docx_property'})
     for i,sec in enumerate(doc.sections):
         if section_index is not None and i!=section_index:continue
-        add(f'section_{i+1}.width_mm',sec.page_width.mm,210,.1);add(f'section_{i+1}.height_mm',sec.page_height.mm,297,.1)
-        for side in ('top','bottom','left','right'):add(f'section_{i+1}.margin_{side}_mm',getattr(sec,side+'_margin').mm,fmt['margin_'+side],.1)
+        add(f'section_{i+1}.width_mm',getattr(sec.page_width,'mm',None),210,.1);add(f'section_{i+1}.height_mm',getattr(sec.page_height,'mm',None),297,.1)
+        for side in ('top','bottom','left','right'):add(f'section_{i+1}.margin_{side}_mm',getattr(getattr(sec,side+'_margin'),'mm',None),fmt['margin_'+side],.1)
     normal=doc.styles['Normal'];add('body.font_size_pt',normal.font.size.pt if normal.font.size else None,fmt['font_size'],.01);add('body.latin_font',normal.font.name,fmt['latin_font'])
     rfonts=normal.element.get_or_add_rPr().find(qn('w:rFonts'));add('body.east_asian_font',rfonts.get(qn('w:eastAsia')) if rfonts is not None else None,fmt['font'])
     if fmt.get('line_spacing_points'):add('body.line_spacing_pt',getattr(normal.paragraph_format.line_spacing,'pt',None),fmt['line_spacing_points'],.01)
     else:add('body.line_spacing',normal.paragraph_format.line_spacing,fmt['line_spacing'],.01)
     ind=normal.element.get_or_add_pPr().find(qn('w:ind'));actual=float(ind.get(qn('w:firstLineChars')))/100 if ind is not None and ind.get(qn('w:firstLineChars')) else None;add('body.first_line_chars',actual,fmt['first_line_chars'],.01)
-    return {'checks':result,'pass':sum(x['result']=='pass' for x in result),'fail':sum(x['result']=='fail' for x in result),'visual_verification':'unknown','page_count_verification':'unknown'}
+    policy=fmt.get('document_policy') or {}
+    if policy.get('heading_numbering')=='native_multilevel':
+        for index,paragraph in enumerate(doc.paragraphs):
+            if paragraph.style.name not in ('Heading 1','Heading 2','Heading 3','Paper Chapter Heading') or paragraph.text=='参考文献':continue
+            num=paragraph._p.find(qn('w:pPr')+'/'+qn('w:numPr'))
+            add(f'heading_{index}.native_numbering',bool(num is not None and num.find(qn('w:numId')) is not None
+                and num.find(qn('w:numId')).get(qn('w:val'))!='0'),True)
+    if policy.get('frontmatter_numbering'):
+        numbered=[sec for sec in doc.sections if sec._sectPr.find(qn('w:pgNumType')) is not None]
+        for index,sec in enumerate(numbered):
+            kind=sec._sectPr.find(qn('w:type'))
+            add(f'numbered_section_{index}.starts_on_new_page',kind.get(qn('w:val')) if kind is not None else 'nextPage','nextPage')
+    # Delivery-state content/structure checks. These are deterministic string
+    # and OOXML facts; draft exports keep their evidence markers but the report
+    # must make them visible instead of silently shipping them.
+    from .delivery_guard import check_docx as delivery_check
+    delivery=delivery_check(path,fmt)
+    # Kept in a separate bucket: draft exports intentionally carry evidence
+    # markers, so folding these into the property pass/fail counts would change
+    # long-standing acceptance contracts. The report still exposes every finding.
+    from .rule_docx_checks import check as effective_check
+    effective=effective_check(path,fmt,section_index)
+    result.extend(effective['checks'])
+    return {'effective_properties':effective,'artifact_sha256':effective['artifact_sha256'],'unknown':effective['unknown'],'checks':result,'pass':sum(x['result']=='pass' for x in result),'fail':sum(x['result']=='fail' for x in result),
+            'delivery':delivery,'visual_verification':'unknown','page_count_verification':'unknown'}
 
 def markdown_document(doc,figure_rows=None,section_id=None):
+    from .citation_placement import normalize_document_citations
+    doc=normalize_document_citations(doc)
     from .figure_standards import resolve_reference
     figure_rows=figure_rows or []
     footnotes=[]

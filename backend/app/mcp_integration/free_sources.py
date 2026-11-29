@@ -1,4 +1,5 @@
 """Free local files, WebDAV reads and public scholarly/website adapters."""
+from services.pdfium_runtime import PDFIUM_LOCK
 import base64
 import hashlib
 import json
@@ -127,7 +128,7 @@ def execute(pid, identity, args, config):
             import pypdfium2 as pdfium
             if not raw.startswith(b'%PDF'): fail('PDF_REQUIRED', '版面提取需要PDF原件；Office请使用M05')
             pages = []; issues = []
-            with pdfium.PdfDocument(raw) as document:
+            with PDFIUM_LOCK, pdfium.PdfDocument(raw) as document:
                 if len(document) > 300: fail('PAGE_LIMIT', '请拆分到300页以内')
                 ocr_done = False
                 for index, page in enumerate(document):
@@ -319,7 +320,7 @@ def document_text(raw):
     if raw.startswith(b'%PDF'):
         import pypdfium2 as pdfium
         texts = []
-        with pdfium.PdfDocument(raw) as doc:
+        with PDFIUM_LOCK, pdfium.PdfDocument(raw) as doc:
             for i in range(min(len(doc), 100)):
                 page = doc[i]
                 text = page.get_textpage()

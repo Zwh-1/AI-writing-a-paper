@@ -4,7 +4,8 @@ from copy import deepcopy
 import pytest
 from fastapi import HTTPException
 from test_workbench import client  # noqa: F401
-from test_paper_writing import manuscript, finish  # noqa: F401
+from test_paper_writing import finish  # noqa: F401
+from test_paper_review_coverage import manuscript, base_manuscript  # noqa: F401
 from app import db, documents, paper_review_identity, paper_writing as paper, provider, tasks
 from app.ai_runtime import policy
 from app.writing_agent import paper_pipeline
@@ -124,3 +125,28 @@ def test_review_identity_checks_rule_source_permissions(manuscript, monkeypatch)
     db.execute('UPDATE rule_packages SET rules=? WHERE id=?', (db.dumps(rules), package['id']))
     with pytest.raises(HTTPException, match='规则来源'):
         paper_review_identity.identity(task, [], profile)
+
+
+
+def test_execution_metadata_change_reuses_report_with_auditable_new_snapshot_binding(manuscript,monkeypatch):
+    tid,output=finish(manuscript)
+    task=db.one('SELECT * FROM tasks WHERE id=?',(tid,))
+    db.execute("UPDATE tasks SET status='running' WHERE id=?",(tid,))
+    original_hash=output['paper_hash']
+    output['paper_sections'][0]['manifest']['stable_block_cache_hit']='different execution metric'
+    output['paper_hash']=paper.paper_hash(output)
+    assert output['paper_hash']!=original_hash
+    profile=db.loads(task['payload'])['whole_paper_review_profile_id']
+    candidates=[{key:item.get(key) for key in ('section_id','title','document','text','manifest','revision_id','writing_quality')}
+        for item in output['paper_sections']]
+    identity=paper_review_identity.identity(task,candidates,profile)
+    assert identity==output['whole_paper_review']['review_input_hash']
+    monkeypatch.setattr(provider,'generate',lambda *a,**k:pytest.fail('metadata change sent another model request'))
+    monkeypatch.setattr(paper_pipeline,'review',lambda *a,**k:pytest.fail('metadata change rebuilt the same review'))
+    reused=paper._run_whole_paper_review(task,output,db.loads(task['payload']))
+    assert reused['paper_hash']==output['paper_hash']
+    assert reused['reuse']['source_paper_hash']==original_hash
+    assert reused['reuse']['http_requests']==0
+    output['whole_paper_review']=reused
+    again=paper._run_whole_paper_review(task,output,db.loads(task['payload']))
+    assert again['reuse']['source_paper_hash']==original_hash

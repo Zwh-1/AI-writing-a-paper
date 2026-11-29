@@ -1,0 +1,61 @@
+// Offline synthetic fixture only. No paid calls or real accounting writes.
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+const output = path.resolve(process.env.PAPER_UI_OUTPUT || path.join(root, '.runtime/expense-optimization-20261120/browser'));
+const fixture = JSON.parse(fs.readFileSync(path.join(output, 'fixture.json'), 'utf8'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || path.join(root, '.runtime/browser/node_modules/playwright'));
+(async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || path.join(root, '.runtime/browsers/chromium-1234/chrome-win64/chrome.exe') });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' });
+  const errors = [], writes = [], reads = [], checks = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (request.url().includes('/billing/entries')) { reads.push(request.url()); if (request.method() !== 'GET') writes.push(request.url()); } });
+  page.setDefaultTimeout(15000);
+  try {
+    await page.goto(`http://127.0.0.1:${fixture.port}/#token=${fixture.bootstrap_token}`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await page.getByRole('button', { name: /费用与账单/ }).click();
+    const ledger = page.getByRole('region', { name: '费用依据账本', exact: true });
+    await ledger.getByText('250 次调用', { exact: false }).waitFor();
+    assert.equal(await ledger.locator('.expense-summaries tbody tr').count(), 10);
+    assert.equal(await ledger.locator('.expense-runs tbody tr').count(), 0);
+    assert.equal(await ledger.getByRole('textbox', { name: '核实结论与原因' }).count(), 0);
+    assert.ok(!reads.some(url => /view=(evidence|bills|closures)/.test(url)));
+    checks.push('default_groups_are_compact_and_secondary_data_is_lazy');
+    const first = await ledger.locator('.expense-summaries tbody tr').first().textContent();
+    await ledger.getByRole('button', { name: '下一页', exact: true }).click();
+    await ledger.getByText('第 2 / 3 页', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('.expense-ledger')?.getAttribute('aria-busy') === 'false');
+    assert.notEqual(await ledger.locator('.expense-summaries tbody tr').first().textContent(), first);
+    await ledger.getByRole('button', { name: '查看明细', exact: true }).first().click();
+    await ledger.locator('.expense-runs tbody tr').first().waitFor();
+    assert.ok(await ledger.locator('.expense-runs tbody tr').count() <= 10);
+    assert.ok(reads.some(url => url.includes('summary_id=')));
+    checks.push('group_pagination_and_exact_group_details');
+    await ledger.getByRole('button', { name: '分类汇总', exact: true }).click();
+    await ledger.locator('.expense-summaries tbody tr').first().waitFor();
+    await ledger.locator('.expense-closure > summary').click();
+    await ledger.locator('.expense-closure-row').first().waitFor();
+    assert.equal(await ledger.locator('.expense-closure-row').count(), 12);
+    assert.equal(await ledger.getByRole('textbox', { name: '核实结论与原因' }).count(), 1);
+    checks.push('closure_candidates_load_only_when_opened');
+    await ledger.locator('.expense-closure > summary').click();
+    await ledger.getByText('留存依据与免费查询记录', { exact: true }).click();
+    await ledger.getByText('留存依据与免费查询记录（45 条）', { exact: true }).waitFor();
+    assert.equal(await ledger.locator('.expense-related-list > details').count(), 20);
+    await ledger.getByRole('button', { name: '下一批', exact: true }).click();
+    await ledger.getByText('第 2 / 3 批', { exact: true }).waitFor();
+    checks.push('evidence_records_have_server_pagination');
+    await ledger.getByText('留存依据与免费查询记录（45 条）', { exact: true }).click();
+    await page.screenshot({ path: path.join(output, 'desktop.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: path.join(output, 'mobile.png'), fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    assert.deepEqual(errors, []); assert.deepEqual(writes, []);
+    checks.push('desktop_and_mobile_no_page_overflow_or_billing_writes');
+    fs.writeFileSync(path.join(output, 'browser-result.json'), JSON.stringify({ checks, errors, writes, reads }, null, 2));
+    console.log(JSON.stringify({ checks, errors, writes }));
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, 'failure.png'), fullPage: true }); throw error;
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -72,7 +72,9 @@ class WritingAdapter:
         self.payload.update(query=payload.get('query') or source.get('query') or source.get('contract',{}).get('goal',''),
             evidence_catalog=[{k:item[k] for k in ('id','title','kind','origin_type','locator','conditions') if k in item} for item in source.get('evidence',source.get('project_evidence',[]))],
             target_snapshot_id=session.get('target_snapshot_id'),source_boundary='仅提供材料目录；具体原文必须通过工具读取。未读取来源不能作为研究发现的证据。')
-        permitted={'search_writing_materials','read_writing_materials','list_literature_documents','open_literature_document','read_document_outline','read_document_range','get_evidence','load_skill','read_section_range','search_code','read_code','resolve_symbol','get_run_evidence'}
+        # Project memory that did not fit the prompt budget is named in the
+        # system message; these read-only handles let an expert expand it.
+        permitted={'search_writing_materials','read_writing_materials','list_literature_documents','open_literature_document','read_document_outline','read_document_range','get_evidence','load_skill','read_section_range','search_code','read_code','resolve_symbol','get_run_evidence','search_memory','read_memory','list_memory_files','read_memory_file'}
         if allowed is not None:permitted &= set(allowed)
         self.catalog=tools.investigation_catalog(native=True,include_knowledge=bool(manifest.get('knowledge_refs')),include_code=bool(session.get('target_snapshot_id')),allowed_tools=permitted)
         self.catalog += [t['schema'] for t in tools_for_task(task,'collect_materials') if (allowed is None or t['alias'] in allowed) and readonly_mcp(t)]

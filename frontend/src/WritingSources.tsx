@@ -6,7 +6,7 @@ import ProductLink from './products/ProductLink';
 
 type Row = Record<string, any>;
 const roles: Record<string, string> = {
-  rules: "论文规则", example: "写作示例", research: "研究文献",
+  rules: "写作规范", example: "写作示例", research: "研究文献",
   data: "研究数据", draft: "已有草稿", supervisor: "导师意见",
 };
 
@@ -51,9 +51,9 @@ export default function WritingSources({ pid, sid, tick, onOpen, onMaterials, lo
           <small>来源 ID：{source.id}</small>
         </details>)}</div>
         {!!result?.products?.length&&<div className="writing-source-results" aria-label="本章互通材料">{result.products.map(item=><details className="evidence-card" key={item.id}><summary>{item.data.title}<small>{item.source_state==='stale'?'来源已变化，请更新':'已关联本章写作 · 内容仍需核对'}</small></summary><p>{item.data.text}</p>{item.source_refs.map((ref:any)=><SourceCard key={ref.type+ref.id} pid={pid} source={ref}/>)}</details>)}</div>}
-        {!result?.items.length && <div className="small-empty"><Search size={24} /><p>{query ? "未找到匹配原文，请换用关键词检索。" : "本节暂无可用原文，请在资料中心导入或核对解析结果。"}</p></div>}
+        {!result?.items.length && <div className="small-empty"><Search size={24} /><p>{query ? "未找到匹配原文，请换用关键词检索。" : "本节暂无可用原文，请在资料库导入或核对解析结果。"}</p></div>}
       </>}
-    <button className="text-button" onClick={onMaterials}>前往资料中心</button>
-    <ProductLink pid={pid} sectionId={sid} label="从产物库关联本章资料"/>
+    <button className="text-button" onClick={onMaterials}>前往资料库</button>
+    <ProductLink pid={pid} sectionId={sid} label="从成果库关联本章资料"/>
   </section>;
 }

@@ -89,7 +89,6 @@ def safe_object(sha):
 
 def put_blob(data):
     sha=hashlib.sha256(data).hexdigest(); path=safe_object(sha)
-    if path.exists():return sha
     import tempfile
     from filelock import FileLock
     stripe=int(sha[:2],16)%len(_BLOB_LOCKS)
@@ -99,7 +98,12 @@ def put_blob(data):
     with _BLOB_LOCKS[stripe]:
         lock_directory=DATA/'tmp'/'object-publication-locks';lock_directory.mkdir(parents=True,exist_ok=True)
         with FileLock(str(lock_directory/(str(stripe)+'.lock')),timeout=20):
-            if path.exists():return sha
+            if path.exists():
+                if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest()==sha:return sha
+                if not path.is_file():raise ValueError('内容对象路径不是普通文件')
+                quarantine=DATA/'tmp'/'corrupt-objects';quarantine.mkdir(parents=True,exist_ok=True)
+                import uuid
+                os.replace(path,quarantine/(sha+'.'+uuid.uuid4().hex))
             with tempfile.NamedTemporaryFile(prefix='.blob-',suffix='.pending',dir=path.parent,delete=False) as stream:
                 temporary=Path(stream.name)
                 try:
@@ -146,7 +150,7 @@ def redaction_session():
         _REDACTION.reset(token)
 
 
-def redact(message):
+def redact_text(message):
     session = _REDACTION.get()
     if session is not None and (session['owner'] is not threading.current_thread() or session['database'] != db.DB_PATH):
         session = None
@@ -161,7 +165,12 @@ def redact(message):
     result = str(message)
     for key in keys:
         result = result.replace(key, '[已隐藏密钥]')
-    return result[:1500]
+    return result
+
+
+def redact(message):
+    """Bound diagnostics; memory content uses the full-text variant."""
+    return redact_text(message)[:1500]
 
 
 def file_allows_remote(fid,pid=None,seen=None):

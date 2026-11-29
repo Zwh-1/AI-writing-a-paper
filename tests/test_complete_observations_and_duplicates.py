@@ -112,7 +112,7 @@ def test_equal_criterion_text_in_different_grades_is_not_a_duplicate(client):
 def test_same_image_has_independent_occurrences_under_two_document_contexts(client):
     pid,rule,source,review=seed(client);other=file(client,pid,'反例场景',role='rules')
     p=db.one('SELECT id FROM pages WHERE file_id=?',(other['id'],));db.execute('UPDATE pages SET images=? WHERE id=?',(db.dumps([{'sha256':review['asset_sha256']}]),p['id']))
-    coverage=document_coverage.project_report(pid,include_assets=True)
+    coverage=document_coverage.project_report(pid,include_assets=True,intent='guidance')
     assert coverage['asset_occurrences']==2 and len(coverage['documents'])==2
     assert coverage['unique_image_assets']==1 and coverage['reused_image_assets']==1
     assert len(coverage['asset_reuse'][0]['occurrences'])==2
