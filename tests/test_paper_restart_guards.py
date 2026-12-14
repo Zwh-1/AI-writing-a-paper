@@ -156,3 +156,42 @@ def test_complete_task_with_changed_review_inputs_is_requeued_at_same_id(manuscr
     repeated = recheck(manuscript, tid, output)
     assert repeated.status_code == 200, repeated.text
     assert repeated.json()['id'] == rid and repeated.json()['status'] == 'queued'
+
+
+def test_preflight_distinguishes_stopped_history_from_active_generation(manuscript):
+    tid, output = saved_candidate(manuscript)
+    url = f'/api/v1/projects/{manuscript["pid"]}/paper-writing/preflight'
+    stopped = manuscript['client'].get(url).json()
+    assert stopped['latest_task_id'] == tid
+    assert stopped['active_task_id'] is None
+    assert stopped['can_start'] is True
+    db.execute("UPDATE tasks SET status='queued' WHERE id=?", (tid,))
+    active = manuscript['client'].get(url).json()
+    assert active['active_task_id'] == tid
+    assert db.loads(db.one('SELECT result FROM tasks WHERE id=?', (tid,))['result']) == output
+
+
+def test_explicit_new_generation_cannot_silently_reuse_running_task(manuscript):
+    first = launch(manuscript)
+    assert first.status_code == 200, first.text
+    response = launch(manuscript, force_new_generation=True)
+    assert response.status_code == 409, response.text
+    assert '已有整篇写作任务正在执行' in response.text
+    assert db.one("SELECT COUNT(*) n FROM tasks WHERE kind='write_paper'")['n'] == 1
+
+
+def test_explicit_new_generation_retries_keep_new_identity(manuscript):
+    tid, output = saved_candidate(manuscript)
+    c, pid = manuscript['client'], manuscript['pid']
+    preview = c.get(f'/api/v1/projects/{pid}/paper-writing/preflight').json()
+    body = {'instruction': '保持全篇术语和研究范围一致。',
+            'outline_revision': preview['outline_revision'],
+            'section_versions': preview['section_versions'], 'force_new_generation': True}
+    url = f'/api/v1/projects/{pid}/paper-writing'
+    first = c.post(url, json=body, headers={'Idempotency-Key': 'explicit-new-retry'})
+    second = c.post(url, json=body, headers={'Idempotency-Key': 'explicit-new-retry'})
+    assert first.status_code == second.status_code == 200
+    assert first.json()['id'] == second.json()['id'] != tid
+    assert db.one("SELECT COUNT(*) n FROM tasks WHERE kind='write_paper'")['n'] == 2
+    assert db.loads(db.one('SELECT result FROM tasks WHERE id=?', (tid,))['result']) == output
+    assert not db.rows('SELECT * FROM generation_runs')

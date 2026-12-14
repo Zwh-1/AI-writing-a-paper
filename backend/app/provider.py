@@ -277,12 +277,14 @@ def client(c):
     if not __import__('math').isfinite(timeout) or timeout<=0 or any(
             not __import__('math').isfinite(value) or not 0<value<=timeout for value in limits.values()):
         raise ProviderError('传输等待时间须为正数且不超过请求总时限')
+    from .transport_pool import process_clients,request_hook,trace_transport,observe
     frozen=dict(c)
     actual_key=(_REQUEST.get() or {}).get('key')
     def before_http(request):
         _official_request_policy(request)
         from .request_execution import before_http as gate
         gate(request,frozen,actual_key)
+        trace_transport(request)
     def after_http(response):
         from .request_execution import response_received
         response_received(response)
@@ -294,9 +296,19 @@ def client(c):
     credential=hashlib.sha256(str(snapshot.get('key') or '').encode()).hexdigest()
     guard_configuration=hashlib.sha256(db.dumps(frozen).encode()).hexdigest()
     key=(c['base_url'],proxy,connect,timeout,credential,guard_configuration)
+    if actual_key and os.environ.get('PAPER_HTTP_POOL_SCOPE')=='process':
+        def process_factory():
+            return httpx.Client(timeout=httpx.Timeout(timeout,connect=connect,**limits),proxy=proxy,
+                limits=httpx.Limits(max_connections=16,max_keepalive_connections=4,keepalive_expiry=30),
+                trust_env=False,follow_redirects=False,event_hooks={'request':[request_hook,trace_transport],'response':[after_http]})
+        return process_clients.borrow(key,process_factory,(frozen,actual_key),lambda hit,seconds:observe('process',hit,seconds))
+    started=time.monotonic()
     with pool['lock']:
-        if key not in pool['clients']:pool['clients'][key]=create()
-        return nullcontext(pool['clients'][key])
+        hit=key in pool['clients']
+        if not hit:pool['clients'][key]=create()
+        connection=pool['clients'][key]
+    observe('task',hit,time.monotonic()-started)
+    return nullcontext(connection)
 
 
 def _official_request_policy(request):
@@ -327,6 +339,7 @@ def response_error(response,operation='中转站'):
     except ProviderError as error:
         # Unknown HTTP outcomes can still carry a provider request ID needed
         # for a later receipt lookup. Never retain raw error bodies/headers.
+        error.http_status=response.status_code
         error.response_evidence=response_evidence(response,{})
         raise
 

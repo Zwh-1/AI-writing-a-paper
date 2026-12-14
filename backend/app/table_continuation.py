@@ -43,7 +43,7 @@ def auto_break_rows(rows,column_widths_mm,*,page_height_mm=297,top_margin_mm=25,
         return ''.join(node_text(child) for child in node.get('content',[]))
 
     def cell_lines(value,width):
-        capacity=max(1.0,width/max(1.0,font_size*0.56))
+        capacity=max(1.0,(width-4*72/25.4)/max(1.0,font_size))
         lines=0
         for line in value.splitlines() or ['']:
             units=sum(1.0 if unicodedata.east_asian_width(char) in ('F','W') else
@@ -104,7 +104,10 @@ def continuation_breaks(rows,column_widths_mm,requested=None,**layout):
     if requested is not None:
         validate_breaks(rows,requested)
         return requested
-    return auto_break_rows(rows,column_widths_mm,**layout)
+    # Estimated hard breaks ignore the actual preceding content and can
+    # produce empty pages or unlabelled overflow. Native Word pagination
+    # repeats the complete header and keeps ordinary rows intact.
+    return []
 
 
 def split_word(doc,table,source_rows,breaks,caption):
@@ -124,10 +127,17 @@ def split_word(doc,table,source_rows,breaks,caption):
         if index==0:
             table._tbl.getparent().replace(table._tbl,element);last=Table(element,table._parent)
         else:
-            page=doc.add_paragraph();page.add_run().add_break(WD_BREAK.PAGE)
             label=add_caption(doc,caption+'（续）')
-            last._tbl.addnext(page._p);page._p.addnext(label._p);label._p.addnext(element)
+            label.paragraph_format.page_break_before=True
+            last._tbl.addnext(label._p);label._p.addnext(element)
             last=Table(element,table._parent)
+        from .paper_tables import style_three_line
+        borders=original.tblPr.find(qn('w:tblBorders'))
+        if borders is not None:
+            top=borders.find(qn('w:top'));line=rows[max(0,headers-1)].find('.//'+qn('w:tcBorders')+'/'+qn('w:bottom')) if headers else None
+            outer=float(top.get(qn('w:sz'),'12'))/8 if top is not None else 1.5
+            header=float(line.get(qn('w:sz'),'6'))/8 if line is not None else .75
+            style_three_line(last,outer,header,header_rows=headers,preserve_layout=True)
     return last
 
 

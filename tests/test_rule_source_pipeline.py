@@ -67,7 +67,7 @@ def test_local_search_prioritizes_original_and_collapses_observations(client):
  derived=file(client,p,'中文摘要约300至400字，英文摘要约300个实词。更多旧整理说明。',role='rules')
  db.execute('UPDATE files SET name=? WHERE id=?',('重读整理_摘要.md',derived['id']))
  source=db.one('SELECT * FROM sources WHERE file_id=?',(original['id'],));sid=db.uid()
- db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,source['file_id'],source['page_id'],source['locator'],source['text'],source['normalized'],source['kind'],'document_rule_context',0))
+ db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,source['file_id'],source['page_id'],source['locator'],source['text'],source['normalized'],source['kind'],'native_supplement',0))
  from app.parsers import tokens
  db.execute('INSERT INTO source_fts VALUES(?,?)',(sid,tokens(source['text'])))
  hits=search(p,'中文摘要 英文摘要 实词',10)

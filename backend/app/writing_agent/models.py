@@ -58,6 +58,7 @@ class SessionInput(Strict):
     expected_project_state_revision:int=Field(ge=0)
     contract_version_id:str
     target_node_ids:list[str]=Field(default_factory=list,max_length=100)
+    reading_scope:Literal['project','selected_only','full_manuscript']='project'
     profile_id:str
     policy:dict=Field(default_factory=dict)
 

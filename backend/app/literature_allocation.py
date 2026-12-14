@@ -94,7 +94,7 @@ def allocate(sections, bibliography_rows):
 
     ``sections`` is an iterable of mappings with at least ``id`` and ``kind``;
     ``bibliography_rows`` are bibliography table rows (id + metadata).
-    Sections with unknown kinds are appended at the end with a small capacity.
+    Only recognized body chapters participate in this legacy strategy.
     """
     body = [s for s in sections if str(s.get('kind')) in CAPACITY]
     # Keep the project's declared chapter order, not database row order.
@@ -117,31 +117,21 @@ def allocate(sections, bibliography_rows):
     # Strong topical matches first; the rest are distributed by recency.
     scored.sort(key=lambda item: (-item['score'], item['key']))
 
-    by_kind = {s['kind']: [] for s in body}
-    capacities = {s['kind']: CAPACITY[s['kind']] for s in body}
+    plan = OrderedDict((s['id'], []) for s in body)
+    capacities = {s['id']: CAPACITY[s['kind']] for s in body}
     leftovers = []
     for item in scored:
-        kind = item['preferred'] if item['score'] >= 2 else None
-        if kind in by_kind and len(by_kind[kind]) < capacities[kind]:
-            by_kind[kind].append(item['row']['id'])
+        matches = [s['id'] for s in body if item['score'] >= 2 and s['kind'] == item['preferred']
+                   and len(plan[s['id']]) < capacities[s['id']]]
+        if matches:
+            plan[min(matches, key=lambda k: len(plan[k]))].append(item['row']['id'])
         else:
             leftovers.append(item)
-
-    # Fill remaining capacity round-robin, then overflow anything left into the
-    # literature review so no reference is ever silently dropped.
-    order = [s['kind'] for s in body]
-    cursor = 0
-    while leftovers and cursor < 10000:
-        kind = order[cursor % len(order)]
-        if len(by_kind[kind]) < capacities[kind]:
-            by_kind[kind].append(leftovers.pop(0)['row']['id'])
-        cursor += 1
-        if all(len(by_kind[k]) >= capacities[k] for k in order):
-            break
+    overflow = [s['id'] for s in body if s['kind'] == 'literature'] or list(plan)
     for item in leftovers:
-        by_kind['literature'].append(item['row']['id'])
-
-    plan = OrderedDict((s['id'], by_kind[s['kind']]) for s in body)
+        open_slots = [sid for sid in plan if len(plan[sid]) < capacities[sid]]
+        sid = min(open_slots or overflow, key=lambda k: len(plan[k]))
+        plan[sid].append(item['row']['id'])
     return plan
 
 
@@ -176,7 +166,7 @@ def annotate(reference_rows, section_evidence_files, section_units=None,
     """
     section_units = section_units or {}
     section_readings = section_readings or {}
-    plan_ids = set(plan_ids or [])
+    plan_ids = None if plan_ids is None else set(plan_ids)
     annotated = []
     for row in reference_rows:
         item = dict(row)
@@ -187,6 +177,6 @@ def annotate(reference_rows, section_evidence_files, section_units=None,
         item['knowledge_unit_ids'] = list(dict.fromkeys(section_units.get(fid, [])))
         item['document_reading_ids'] = list(section_readings.get(fid, []))
         item['evidence_level'] = 'full_text' if fid in section_evidence_files else 'bibliographic_only'
-        item['in_reference_plan'] = not plan_ids or row.get('id') in plan_ids
+        item['in_reference_plan'] = plan_ids is None or row.get('id') in plan_ids
         annotated.append(item)
     return annotated

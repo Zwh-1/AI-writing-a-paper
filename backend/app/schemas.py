@@ -17,6 +17,8 @@ class ClaimSpan(BaseModel):
     fact_ids:list[str]=Field(default_factory=list,max_length=60)
 
 class CitationIntent(BaseModel):
+    plan_claim_id:str|None=Field(default=None,max_length=100)
+    assignment_id:str|None=Field(default=None,max_length=100)
     model_config=ConfigDict(extra='forbid')
     claim_id:str=Field(min_length=1,max_length=80)
     reference_id:str=Field(min_length=1,max_length=100)

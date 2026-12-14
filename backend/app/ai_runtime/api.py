@@ -58,7 +58,7 @@ def task_execution(pid:str,tid:str):
     from ..task_agents import view as agent_view
     return {'task':{k:task[k] for k in ('id','kind','status','attempt','created_at','updated_at')},'legacy':execution is None,'execution':execution,'subagents':agent_view(task),
         'policy':db.loads(execution['policy_blob'],{}) if execution else None,
-        'work_cursor':db.loads(execution['work_cursor_blob'],{}) if execution else None,'metrics':telemetry.summary(pid,tid)}
+        'work_cursor':db.loads(execution['work_cursor_blob'],{}) if execution else None,'metrics':telemetry.summary(pid,tid),'attempt_timing':telemetry.attempts(pid,tid)}
 
 
 @router.get('/projects/{pid}/tasks/{tid}/trace')
@@ -87,7 +87,7 @@ def put_optimization(body:dict):
         if type(body['enabled']) is not bool:raise HTTPException(422,'启用值须为布尔值')
     if 'execution_policy' in body:
         value=body['execution_policy']
-        ranges={'work_unit_seconds':(1,300),'transport_idle_seconds':(15,3600),'background_max_wait_seconds':(1,3600),'total_timeout_seconds':(30,604800)}
+        ranges={'work_unit_seconds':(1,300),'transport_idle_seconds':(15,3600),'background_max_wait_seconds':(1,3600),'total_timeout_seconds':(30,604800),'queue_timeout_seconds':(1,604800),'first_content_seconds':(1,3600)}
         if not isinstance(value,dict) or set(value)-set(ranges):raise HTTPException(422,'任务时限设置字段无效')
         for key,n in value.items():
             if key=='total_timeout_seconds' and n is None:continue

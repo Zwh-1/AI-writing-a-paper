@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from . import security, db
 from . import ai_autopilot as autopilot
 
@@ -15,6 +15,9 @@ def start(pid,body:dict):
 
 @router.post('/projects/{pid}/ai-autopilot/repair-exceptions')
 def repair_exceptions(pid,body:dict):
+    if body.get('original_review'):
+        from .autopilot_original_review import start
+        return start(pid,body)
     from .exception_repair import start
     return start(pid,body)
 
@@ -26,3 +29,10 @@ def configure(pid,body:dict):
     if 'enabled' in body:config['enabled']=bool(body['enabled'])
     db.set_setting('ai_autopilot_policy:'+pid,config)
     return config
+
+
+@router.get('/projects/{pid}/ai-autopilot/tasks/{tid}/events')
+async def events(pid: str, tid: str, request: Request, after: str = '0:0'):
+    """Resumable text/event-stream with model deltas and queue diagnostics."""
+    from .ai_autopilot_stream import response
+    return await response(pid, tid, request, after)

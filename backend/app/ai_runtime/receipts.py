@@ -51,20 +51,37 @@ def load(task, run_id, action_id, input_hash, validate):
     return output
 
 
+def _input_clock(pid):
+    row=db.one('SELECT revision FROM project_change_clock WHERE project_id=?',(pid,))
+    return row['revision'] if row else None
+
+
 def commit(task, run_id, action_id, input_hash, output, validate):
-    validate(output)
-    raw = db.dumps(output).encode('utf-8')
-    sha = security.put_blob(raw)
-    with db.transaction():
-        owner(task)
+    # Full original/permission/repository validation is read work. It must not
+    # hold the one global SQLite writer while sibling units save checkpoints.
+    # Compare the input revision under the final writer fence; if it changed,
+    # leave the transaction and repeat validation instead of trusting a stale
+    # result or validating a whole manuscript inside the write transaction.
+    raw=db.dumps(output).encode('utf-8')
+    sha=security.put_blob(raw)
+    result_hash=hashlib.sha256(raw).hexdigest()
+    for _ in range(3):
+        stamp=_input_clock(task['project_id'])
         validate(output)
-        unresolved(task)
-        old = db.one('SELECT * FROM ai_node_receipts WHERE run_id=? AND action_id=?', (run_id, action_id))
-        if old:
-            if (old['project_id']!=task['project_id'] or old['task_id']!=task['id']
-                    or old['input_hash'] != input_hash or old['result_hash'] != hashlib.sha256(raw).hexdigest()):
-                raise HTTPException(409, '工作流节点已由另一执行者提交不同结果')
+        with db.transaction():
+            owner(task)
+            unresolved(task)
+            if _input_clock(task['project_id'])!=stamp:
+                continue
+            old=db.one('SELECT * FROM ai_node_receipts WHERE run_id=? AND action_id=?',(run_id,action_id))
+            if old:
+                if (old['project_id']!=task['project_id'] or old['task_id']!=task['id']
+                        or old['input_hash']!=input_hash or old['result_hash']!=result_hash):
+                    raise HTTPException(409,'工作流节点已由另一执行者提交不同结果')
+                return
+            db.execute('INSERT INTO ai_node_receipts VALUES(?,?,?,?,?,?,?,?,?)',
+                       (run_id,action_id,task['project_id'],task['id'],task['attempt'],input_hash,
+                        sha,result_hash,db.now()))
             return
-        db.execute('INSERT INTO ai_node_receipts VALUES(?,?,?,?,?,?,?,?,?)',
-                   (run_id, action_id, task['project_id'], task['id'], task['attempt'], input_hash,
-                    sha, hashlib.sha256(raw).hexdigest(), db.now()))
+    raise HTTPException(409,{'code':'AI_NODE_INPUT_CHANGED',
+        'message':'校验期间项目输入持续变化，已保留接收结果；请在输入稳定后继续。'})

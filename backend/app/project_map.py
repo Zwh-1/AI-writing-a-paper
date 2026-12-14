@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from . import db, security
 from .writing_agent.common import digest, owned, fail
 
-VERSION = 'project_map.v2.2'
+VERSION = 'project_map.v2.3'
 PROMPT_FILES = {'AGENTS.md', 'AI_AGENT_RULES.md', 'CODEX.md', 'CLAUDE.md', 'GEMINI.md'}
 
 
@@ -33,7 +33,8 @@ def _category(path):
 
 def _allowed(path):
     from .project_grounding import DEPENDENCY
-    return PurePosixPath(path).name not in PROMPT_FILES and not DEPENDENCY.search(path)
+    from .source_scope import generated_path
+    return not generated_path(path) and PurePosixPath(path).name not in PROMPT_FILES and not DEPENDENCY.search(path)
 
 
 def _symbols(snapshot_id, path):
@@ -209,9 +210,12 @@ def snapshot_view(pid, snapshot_id, query='', limit=120,cursor=''):
                         'e.relation,e.resolution_state,e.evidence_json FROM code_edges e '
                         'JOIN code_units source ON source.id=e.from_unit_id '
                         'LEFT JOIN code_units target ON target.id=e.to_unit_id '
-                        'WHERE e.snapshot_id=? AND (source.relative_path IN (' + marks + ') '
-                        'OR target.relative_path IN (' + marks + ')) LIMIT 1500',
-                        [snapshot_id, *paths, *paths])
+                        'WHERE e.snapshot_id=? AND e.id IN ('
+                        'SELECT id FROM code_edges WHERE from_unit_id IN ('
+                        'SELECT id FROM code_units WHERE snapshot_id=? AND relative_path IN (' + marks + ')) '
+                        'UNION SELECT id FROM code_edges WHERE to_unit_id IN ('
+                        'SELECT id FROM code_units WHERE snapshot_id=? AND relative_path IN (' + marks + '))) LIMIT 1500',
+                        [snapshot_id, snapshot_id, *paths, snapshot_id, *paths])
         for edge in edges:
             value = {'relation': edge['relation'], 'resolution': edge['resolution_state'],
                      'evidence': db.loads(edge['evidence_json'], {})}

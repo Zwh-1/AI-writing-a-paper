@@ -95,13 +95,14 @@ def envelope(cards, source_hash, *, gaps=(), parse_id=None, file_id=None):
             'semantic_support': 'not_checked'}
 
 
+@db.read_session()
 def current(pid,fid,*,remote=False):
     original=db.one('SELECT * FROM files WHERE id=? AND project_id=? AND active=1',(fid,pid))
     if not original or remote and not security.file_allows_remote(fid,pid):return None
     from .material_summary import source
     from . import knowledge_units as units
     head=db.one('SELECT p.* FROM knowledge_heads h JOIN knowledge_parses p ON p.id=h.parse_id WHERE h.file_id=?',(fid,))
-    fingerprint=source(fid)[2];row=db.one('SELECT * FROM material_summaries WHERE file_id=?',(fid,))
+    fingerprint=source(fid,refresh=False)[2];row=db.one('SELECT * FROM material_summaries WHERE file_id=?',(fid,))
     saved=db.loads((row or {}).get('data'),{}).get('research_cards',{})
     valid=bool(row and isinstance(saved,dict) and saved.get('schema')==VERSION and saved.get('source_hash')==fingerprint and row['input_hash']==fingerprint and (not saved.get('parse_id') or head and head['id']==saved['parse_id'] and units.parse_current(head,original)))
     native=db.setting('literature_evidence:'+fid,{})

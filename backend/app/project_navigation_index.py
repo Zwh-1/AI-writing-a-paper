@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from . import db
 from .project_syntax import python_syntax,brace_syntax,sql_syntax,resolve_import
 from .writing_agent.common import owned,digest
+from .source_scope import generated_path
 
 
 def progress_state(pid,sid,phase,current,total,callback=None):
@@ -58,6 +59,7 @@ def index_snapshot(pid,sid,progress=None):
             batches=[];batch=[];size=0;configs=[]
             for file in files:
                 path=file['relative_path'];suffix=Path(path).suffix
+                if generated_path(path):continue
                 is_config=Path(path).name=='package.json' or re.search(r'(?:^|/)tsconfig[^/]*\.json$',path)
                 if suffix not in {'.ts','.tsx','.js','.jsx','.mjs','.cjs'} and not is_config:continue
                 text=snapshot_text(file)
@@ -82,7 +84,14 @@ def index_snapshot(pid,sid,progress=None):
             path_units={file['relative_path']:db.uid() for file in files}
             units=[];edges=[];states=[];pending=[];import_aliases={};symbols=defaultdict(list)
             for index,file in enumerate(files,1):
-                path=file['relative_path'];text=snapshot_text(file)
+                path=file['relative_path']
+                if generated_path(path):
+                    # Historical raw snapshots stay readable. One file marker
+                    # keeps completeness checks stable without parsing bundles.
+                    units.append((path_units[path],pid,sid,path,'file',path,1,1,file['blob_sha256'],PARSER))
+                    states.append(('generated_excluded',sid,path))
+                    continue
+                text=snapshot_text(file)
                 lines=text.splitlines();syntax=syntax_by_path.pop(path,None)
                 if path.endswith('.py'):syntax=python_syntax(text,path)
                 elif path.endswith(('.sol','.circom')):syntax=brace_syntax(text,path)

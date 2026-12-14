@@ -13,10 +13,12 @@ def requires_original_comparison(source):
     loc = db.loads(source.get('locator'), {})
     if source.get('method') == 'assistant_visual_excerpt':
         return False
-    if source.get('method') in ('windows_ocr', 'advanced_layout'):
+    if source.get('method') in ('windows_ocr', 'ocr_complete', 'advanced_layout', 'unverified_image_transcript') or db.loads(source.get('locator'),{}).get('extraction_origin') in ('windows_ocr','unverified_image_transcript'):
         return True
     if source.get('method') == 'visual_transcription':
         return loc.get('transcription_scope') not in ('complete_image_text', 'selected_complete_passages')
+    if loc.get('extraction_origin') in ('native_original','native_extraction','pptx_slide','pdf_geometry_order','pdfium_text_order','ooxml_structure','embedded_native','tagged_table','pdf_tagged_table'):return False
+    if not loc.get('unit_id'):return False
     unit = db.one('SELECT origin,locator FROM knowledge_units WHERE id=?', (loc.get('unit_id'),))
     if not unit:
         return False
@@ -68,7 +70,7 @@ def read(rule, source, remote=False):
                 native = [{'text': original_page['text'], 'notes': original_page['notes'], 'origin': 'original_slide'}]
                 break
     else:
-        native = [{'text': row['text'], 'origin': row['method']} for row in rows if row['method'] in ('native', 'native_supplement')]
+        native = [{'text': row['text'], 'origin': row['method']} for row in rows if row['method'] in ('native', 'native_supplement', 'native_complete')]
     views = [{'text': observation['text'], 'source_ids': observation['source_ids'], 'locator': observation['locator'],
               'issues': observation['issues'], 'cannot_support_claims': True} for observation in complete]
     loc = db.loads(source.get('locator'), {})
@@ -100,7 +102,8 @@ def model_context(rule, source):
     context = '\n\n'.join(p['text'] + ('\n[原页备注]\n' + p['notes'] if p.get('notes') else '') for p in result['native_context'])
     if source.get('method') == 'advanced_layout':
         context += '\n\n[采用的高级解析，尚需核对原件]\n' + source['text']
-    if result['raw_observations'] and text == source['text']:
+    verified_original=db.loads(source.get('locator'),{}).get('verification_method')=='model_visual_original_comparison'
+    if result['raw_observations'] and text == source['text'] and not verified_original:
         context += '\n\n[完整保存OCR，尚未核对]\n' + '\n\n'.join(o['text'] for o in result['raw_observations'])
     if result['verified_passages']:
         context += '\n\n[独立校对摘录，不能替代完整观察]\n' + '\n\n'.join(p['text'] for p in result['verified_passages'])

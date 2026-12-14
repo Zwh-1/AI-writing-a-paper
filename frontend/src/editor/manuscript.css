@@ -1,0 +1,121 @@
+.ms-panel,
+.ms-checks {
+  min-width: 0;
+  padding: 16px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #dce3e5);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.ms-tools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+}
+.ms-tools :is(input, select) {
+  min-height: 34px;
+  min-width: 100px;
+  max-width: min(100%, 260px);
+  border: 1px solid var(--line, #ccd6da);
+  border-radius: 6px;
+  padding: 5px;
+  background: inherit;
+  color: inherit;
+}
+.ms-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ms-panel textarea,
+.ms-columns article {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: clamp(320px, 54vh, 850px);
+  padding: 16px;
+  overflow: auto;
+  border: 1px solid var(--line, #ccd6da);
+  border-radius: 8px;
+  line-height: 1.8;
+}
+.ms-panel textarea {
+  font:
+    14px/1.8 Consolas,
+    monospace;
+  resize: vertical;
+  tab-size: 2;
+  background: #f8fafb;
+  color: #172f39;
+}
+.ms-panel pre,
+.ms-checks pre {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 300px;
+}
+.ms-panel del,
+.ms-conflict {
+  color: #923d26;
+}
+.ms-panel ins {
+  color: #14745e;
+}
+.ms-panel details,
+.ms-checks details {
+  padding: 9px 0;
+}
+.ms-checks {
+  width: 100%;
+  margin: 10px 0;
+}
+.ms-checks summary {
+  cursor: pointer;
+}
+.ms-page {
+  position: relative;
+  max-width: 850px;
+  margin: auto;
+}
+.ms-page img {
+  width: 100%;
+  display: block;
+  border: 1px solid #d3dcdf;
+}
+.ms-page i {
+  position: absolute;
+  border: 2px solid #ca5024;
+  pointer-events: none;
+}
+.export-row:has(.ms-checks) {
+  flex-wrap: wrap;
+}
+.export-row > .ms-checks {
+  grid-column: 1/-1;
+  flex: 1 0 100%;
+}
+.ms-tools button:disabled {
+  opacity: 0.58;
+}
+.ms-checks li {
+  margin: 6px 0;
+}
+.ms-checks small {
+  display: block;
+}
+@media (max-width: 850px) {
+  .ms-columns {
+    grid-template-columns: 1fr;
+  }
+  .ms-panel {
+    padding: 10px;
+  }
+  .ms-panel textarea,
+  .ms-columns article {
+    height: 42vh;
+  }
+}

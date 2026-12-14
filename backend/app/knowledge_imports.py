@@ -25,7 +25,8 @@ def preview(pid: str, files: list[UploadFile] = File(...)):
             error = '文件为空或超过120MB'
         sha = security.put_blob(data) if not error else None
         duplicate = db.one('SELECT id,name FROM files WHERE project_id=? AND sha256=? AND role=\'research\'', (pid, sha)) if sha else None
-        items.append({'index': len(items), 'name': name, 'size': len(data), 'sha256': sha, 'extension': ext, 'error': error,
+        alternatives=db.rows('SELECT b.id,b.revision,f.id file_id FROM files f JOIN bibliography b ON b.file_id=f.id WHERE f.project_id=? AND b.project_id=? AND f.name=? AND f.sha256<>? AND f.active=1',(pid,pid,name,sha)) if sha else []
+        items.append({'same_name':alternatives,'index': len(items), 'name': name, 'size': len(data), 'sha256': sha, 'extension': ext, 'error': error,
                       'duplicate': duplicate, 'metadata': {'title': Path(name).stem, 'authors': [], 'year': '', 'scope': 'full_text', 'metadata_source': '文件名待核对'}})
     identity = db.uid()
     db.execute('INSERT INTO knowledge_import_previews(id,project_id,manifest,created_at) VALUES(?,?,?,?)', (identity, pid, db.dumps({'items': items}), db.now()))
@@ -67,7 +68,22 @@ def commit(pid: str, identity: str, body: dict):
             raise HTTPException(422, '题名或作者格式无效')
         original, new = parsers.register_file(pid, entry['name'], data, 'research', egress)
         reference = db.one('SELECT * FROM bibliography WHERE project_id=? AND file_id=? ORDER BY created_at LIMIT 1', (pid, original['id']))
-        if not reference:
+        from . import literature_library
+        managed=literature_library.enabled(pid)
+        if managed and not reference:metadata['year']=metadata.get('year') or None
+        replacements=entry.get('same_name',[])
+        if managed and replacements and not reference and edit.get('resolution') not in ('independent','version'):
+            raise HTTPException(409,'同名文献内容不同，请选择新增版本或独立文献')
+        if managed and not reference and edit.get('resolution')=='version':
+            choice=next((r for r in replacements if r['id']==edit.get('reference_id')),None)
+            if not choice or not new:raise HTTPException(409,'请核对替换的原件和书目')
+            old=db.one('SELECT * FROM bibliography WHERE project_id=? AND id=?',(pid,choice['id']))
+            if not old or old['revision']!=choice['revision'] or old['file_id']!=choice['file_id']:raise HTTPException(409,'书目已更新，请重新预览')
+            reason,reviewer=literature_library.identity_note(edit)
+            rid=old['id']
+            db.execute("INSERT OR IGNORE INTO literature_file_versions VALUES(?,?,?,?,?,'current',?,?,?)",(db.uid(),pid,rid,old['file_id'],None,reason,reviewer,db.now()))
+            db.execute("INSERT INTO literature_file_versions VALUES(?,?,?,?,?,'candidate',?,?,?)",(db.uid(),pid,rid,original['id'],old['file_id'],reason,reviewer,db.now()))
+        elif not reference:
             rid = db.uid()
             db.execute('INSERT INTO bibliography(id,project_id,metadata,file_id,created_at) VALUES(?,?,?,?,?)', (rid, pid, db.dumps(metadata), original['id'], db.now()))
             db.execute('INSERT INTO bibliography_revisions VALUES(?,?,?,?)', (db.uid(), rid, db.dumps(metadata), db.now()))

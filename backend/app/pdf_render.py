@@ -1,6 +1,7 @@
 from html import escape
 from pathlib import Path
 import hashlib
+import re
 from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,PageBreak,Image,Table,TableStyle
 from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
 from reportlab.lib.units import mm
@@ -25,7 +26,17 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
     heading=ParagraphStyle('PaperHeading',parent=body,fontSize=17,leading=27,spaceBefore=15,spaceAfter=14,firstLineIndent=0)
     title=ParagraphStyle('PaperTitle',parent=heading,fontSize=22,leading=36,alignment=1)
     caption=ParagraphStyle('Caption',parent=body,fontSize=10,alignment=1,firstLineIndent=0)
-    table_style=ParagraphStyle('TableText',parent=body,fontSize=9,leading=14,firstLineIndent=0)
+    from .paper_format import resolve as resolve_format
+    table_format=resolve_format(project['id'])['components'].get('table_body',{}) if project.get('id') else {}
+    latin_name='Times-Roman'
+    latin_path=Path('C:/Windows/Fonts/times.ttf')
+    if latin_path.is_file():
+        latin_name='PaperTableTimes'
+        if latin_name not in pdfmetrics.getRegisteredFontNames():pdfmetrics.registerFont(TTFont(latin_name,str(latin_path)))
+        pdfmetrics.registerFontFamily(latin_name,normal=latin_name,bold=latin_name,italic=latin_name,boldItalic=latin_name)
+    table_size=float(table_format.get('font_size',10.5))
+    table_style=ParagraphStyle('TableText',parent=body,fontSize=table_size,leading=table_size*1.15,firstLineIndent=0,spaceBefore=0,spaceAfter=0)
+    table_caption=ParagraphStyle('TableCaption',parent=caption,keepWithNext=True)
     story=[Spacer(1,35*mm),Paragraph(escape(project['title']),title),Spacer(1,15*mm),Paragraph('论文排版预览 · 独立 PDF 渲染',caption),Paragraph('本文档由本地 PDF 引擎排版，与 Word 的分页可能不同。请以学校指定软件验收为准。',caption),PageBreak()]
     toc=TableOfContents();toc.levelStyles=[ParagraphStyle('TOCLevel',parent=body,firstLineIndent=0,spaceAfter=6)]
     story.extend([Paragraph('目录',heading),toc,PageBreak()])
@@ -49,6 +60,10 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
             target=resolve_reference(figure_rows,n.get('attrs',{}),active_sid)
             return escape(target['label'] if target else '【图表引用失效】')
         return ''.join(text(c) for c in n.get('content',[]))
+    def table_text(node):
+        value=text(node)
+        return ''.join(piece if piece.startswith(('<','&')) else re.sub(r'[\x20-\x7e]+',lambda match:'<font name="'+latin_name+'">'+match[0]+'</font>',piece)
+                       for piece in re.split(r'(<[^>]+>|&[^;]+;)',value))
     fig=0;table_count=0
     def block(n):
         nonlocal fig,table_count
@@ -59,10 +74,10 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
             table_count+=1
             row=next((r for r in figure_rows if r['section_id']==active_sid and r['node_id']==attrs.get('nodeId')),None)
             from .documents import normalize_workflow_terms
-            story.append(Paragraph(escape((row['label'] if row else f'表 {table_count}')+' '+normalize_workflow_terms(attrs.get('caption') or '【表题待补】')),caption))
+            story.append(Paragraph(escape((row['label'] if row else f'表 {table_count}')+' '+normalize_workflow_terms(attrs.get('caption') or '【表题待补】')),table_caption))
             source_rows=n.get('content',[]);columns=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in source_rows),default=1)
-            from .paper_tables import table_column_weights
-            weights=table_column_weights(source_rows,columns,attrs.get('columnWidths'))
+            from .paper_tables import table_column_widths
+            widths_mm=table_column_widths(source_rows,columns,210-float(fmt['margin_left'])-float(fmt['margin_right']),attrs.get('columnWidths'),table_size)
             values=[['']*columns for _ in source_rows];spans=[];occupied=set()
             for i,source_row in enumerate(source_rows):
                 j=0
@@ -70,7 +85,7 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
                     while (i,j) in occupied:j+=1
                     a=cell.get('attrs',{});cs=max(1,int(a.get('colspan',1)));rs=max(1,int(a.get('rowspan',1)))
                     if j+cs>columns or i+rs>len(source_rows):raise ValueError('PDF表格合并范围无效')
-                    values[i][j]=Paragraph(text(cell),table_style)
+                    values[i][j]=Paragraph(table_text(cell),table_style)
                     if cs>1 or rs>1:spans.append(('SPAN',(j,i),(j+cs-1,i+rs-1)))
                     occupied.update((r,c) for r in range(i,i+rs) for c in range(j,j+cs));j+=cs
             if values:
@@ -78,11 +93,11 @@ def render_pdf(path,project,snapshots,refs,numbering,fmt,artifacts,figure_rows=N
                 from .table_continuation import ContinuedTable
                 from .table_continuation import validate_breaks
                 headers,_=validate_breaks(source_rows,[])
-                table=ContinuedTable(values,colWidths=[width*weight/sum(weights) for weight in weights],repeatRows=headers,hAlign='LEFT')
+                table=ContinuedTable(values,colWidths=[value*mm for value in widths_mm],repeatRows=headers,hAlign='CENTER',splitInRow=1)
                 table.continuation_caption=escape((row['label'] if row else f'表 {table_count}')+' '+normalize_workflow_terms(attrs.get('caption') or '【表题待补】'))
                 table.caption_style=caption
-                style=[('LINEABOVE',(0,0),(-1,0),1.5,colors.black),('LINEBELOW',(0,0),(-1,0),.75,colors.black),('LINEBELOW',(0,-1),(-1,-1),1.5,colors.black)] if attrs.get('tableStyle')=='three-line' else [('GRID',(0,0),(-1,-1),.5,colors.HexColor('#b5c5bc')),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#edf3ee'))]
-                table.setStyle(TableStyle(style+spans+[('VALIGN',(0,0),(-1,-1),'TOP')]));story.extend([table,Spacer(1,8)])
+                style=[('LINEABOVE',(0,0),(-1,0),table_format.get('outer_rule_points',1.5),colors.black),*([('LINEBELOW',(0,headers-1),(-1,headers-1),table_format.get('header_rule_points',.75),colors.black)] if headers else []),('LINEBELOW',(0,-1),(-1,-1),table_format.get('outer_rule_points',1.5),colors.black)] if attrs.get('tableStyle')!='grid' else [('GRID',(0,0),(-1,-1),.5,colors.HexColor('#b5c5bc')),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#edf3ee'))]
+                table.setStyle(TableStyle(style+spans+[('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),2),('BOTTOMPADDING',(0,0),(-1,-1),2)]));story.extend([table,Spacer(1,8)])
                 if attrs.get('note'):
                     from .documents import normalize_workflow_terms
                     story.append(Paragraph(escape('注：'+normalize_workflow_terms(attrs['note'])),table_style))

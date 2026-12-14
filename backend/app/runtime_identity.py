@@ -88,6 +88,7 @@ def _source_files(root):
     resolved_root=root.resolve()
     for path in sorted(paths, key=lambda value:value.relative_to(root).as_posix()):
         relative = path.relative_to(root)
+        if relative.as_posix().lower()=='deployment/typora_hook_logtypora_installation_path.txt':continue
         if any(part in ('private', 'data', '.runtime', '__pycache__', 'node_modules') for part in relative.parts):
             continue
         # A symlink outside the declared source root must never disclose data.
@@ -187,6 +188,18 @@ def is_draining():
     return db.setting('runtime_drain', False) is True
 
 
+def require_task_admission():
+    """Maintenance is an explicit admission pause, even when the queue is empty."""
+    if not is_draining():return
+    from fastapi import HTTPException
+    state=drain_status()
+    idle=state['active_tasks']==0 and state['queued_tasks']==0 and state['unresolved_requests']==0
+    message=('执行器已暂停接收任务（维护模式）；当前没有运行、排队任务或未决请求。'
+             if idle else '执行器已暂停接收新任务（维护模式）。')
+    raise HTTPException(409,{'code':'RUNTIME_DRAINING','message':message+'请在任务中心点击“恢复接收任务”后重试。',
+        'drain':state,'recovery_action':'resume_task_admission'})
+
+
 def assert_loaded_current():
     """Fence new work when this process still holds an older source build."""
     from .provider import ProviderError
@@ -231,7 +244,7 @@ def worker_heartbeat(interval=10):
     stop = threading.Event()
     def write():
         temporary = target.with_suffix('.tmp')
-        temporary.write_text(json.dumps({**identity, 'heartbeat_at': stamp()},
+        temporary.write_text(json.dumps({**identity, 'pid':os.getpid(), 'heartbeat_at': stamp()},
                                        ensure_ascii=False), encoding='utf-8')
         os.replace(temporary, target)
     def beat():
@@ -247,6 +260,37 @@ def worker_heartbeat(interval=10):
         target.unlink(missing_ok=True)
 
 
+def _worker_process_alive(pid,loaded_at=None):
+    """A fresh heartbeat from a terminated/reused PID is not a live worker."""
+    if type(pid) is not int or pid<=0:return False
+    if os.name=='nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+        kernel.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD]
+        kernel.OpenProcess.restype=wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+        kernel.WaitForSingleObject.restype=wintypes.DWORD
+        kernel.CloseHandle.argtypes=[wintypes.HANDLE]
+        kernel.CloseHandle.restype=wintypes.BOOL
+        handle=kernel.OpenProcess(0x00100000|0x1000,False,pid)
+        if not handle:return False
+        try:
+            if kernel.WaitForSingleObject(handle,0)!=0x102:return False
+            if loaded_at:
+                kernel.GetProcessTimes.argtypes=[wintypes.HANDLE,*([ctypes.POINTER(wintypes.FILETIME)]*4)]
+                kernel.GetProcessTimes.restype=wintypes.BOOL
+                created,ended,kernel_time,user_time=(wintypes.FILETIME() for _ in range(4))
+                if not kernel.GetProcessTimes(handle,ctypes.byref(created),ctypes.byref(ended),ctypes.byref(kernel_time),ctypes.byref(user_time)):return False
+                unix=((created.dwHighDateTime<<32)|created.dwLowDateTime)/10_000_000-11644473600
+                if unix>datetime.fromisoformat(loaded_at).timestamp():return False
+            return True
+        finally:kernel.CloseHandle(handle)
+    try:os.kill(pid,0);return True
+    except ProcessLookupError:return False
+    except PermissionError:return True
+
+
 def workers(now=None):
     current = now or datetime.now(timezone.utc)
     result = []
@@ -258,8 +302,9 @@ def workers(now=None):
             if not 0 <= age < 86400:continue
             public = {key: value.get(key) for key in ('version', 'build_id', 'source_fingerprint',
                 'source_commit', 'source_dirty', 'loaded_at', 'heartbeat_at', 'pid', 'capabilities')}
-            result.append({**public, 'age_seconds': round(age, 1),
-                           'status': 'healthy' if age <= 35 else 'stale'})
+            alive=_worker_process_alive(value.get('pid'),value.get('loaded_at'))
+            result.append({**public, 'age_seconds': round(age, 1),'process_alive':alive,
+                           'status': 'healthy' if age <= 35 and alive else 'stale'})
         except (OSError, ValueError, KeyError, TypeError):continue
     return result
 

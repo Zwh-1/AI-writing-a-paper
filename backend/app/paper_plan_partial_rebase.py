@@ -16,6 +16,12 @@ def reuse(pid, old_plan, new_plan):
     for row in db.rows("SELECT * FROM paper_plan_execution WHERE project_id=? AND plan_revision=? AND state IN ('checked','partial_checked') ORDER BY created_at DESC,rowid DESC",(pid,old_plan['id'])):latest.setdefault(row['section_id'],row)
     old_ids={t['id'] for t in old_plan['content']['tasks']}
     for sid,row in latest.items():
+        if new_plan.get('outline_revision_id'):
+            actual=db.one('SELECT r.document FROM revisions r JOIN sections s ON s.current_revision_id=r.id WHERE s.id=? AND s.project_id=?',(sid,pid))
+            if not actual or digest(db.loads(actual['document'],{}))!=row['document_hash']:continue
+        if new_plan.get('outline_revision_id'):
+            actual=db.one('SELECT r.document FROM revisions r JOIN sections s ON s.current_revision_id=r.id WHERE s.id=? AND s.project_id=?',(sid,pid))
+            if not actual or digest(db.loads(actual['document'],{}))!=row['document_hash']:continue
         tasks=section_tasks(new_plan,sid)
         if not tasks:continue
         ids={t['id'] for t in tasks};report=db.loads(row['coverage'],{})

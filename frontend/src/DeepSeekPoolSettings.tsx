@@ -37,7 +37,7 @@ function emptyEndpoint(): Row {
     json_mode: true,
     supports_images: false,
     thinking_enabled: false,
-    streaming: false,
+    streaming: true,
     max_attempts: 5,
     credential_ref: "primary",
     api_key: "",
@@ -369,6 +369,16 @@ export default function DeepSeekPoolSettings() {
               </label>
             </div>
             <div className="form-grid">{([['max_concurrency','接口并发上限',3],['account_concurrency','账号并发上限',3],['rpm','每分钟请求上限（0为未配置）',0],['tpm','每分钟Token上限（0为未配置）',0]] as const).map(([key,label,initial])=><label className="field" key={key}>{label}<input type="number" min={initial ? 1 : 0} value={ep[key] ?? initial} disabled={busy} onChange={e=>updateEndpoint(index,{[key]:Number(e.target.value)})}/></label>)}<label className="field">共享账号资源组<input value={ep.resource_group || ''} disabled={busy} maxLength={100} onChange={e=>updateEndpoint(index,{resource_group:e.target.value})}/></label></div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={!!ep.streaming}
+                onChange={(e) => updateEndpoint(index, { streaming: e.target.checked })}
+                disabled={busy}
+              />
+              使用流式输出（推荐，可降低长请求被网关空闲超时中断的概率）
+            </label>
+            <p className="muted">流式输出无法消除上游 502/504；未收到终态仍会保护为费用未知，不自动重发，避免重复计费。</p>
             <label className="checkbox">
               <input
                 type="checkbox"

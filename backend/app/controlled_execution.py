@@ -9,13 +9,13 @@ def docker_cli():
     found=shutil.which('docker')
     fixed=Path(r'C:\Program Files\Docker\Docker\resources\bin\docker.exe')
     return found or (str(fixed) if fixed.exists() else None)
-def capabilities():
+def capabilities(*,force=False,timeout_seconds=3):
     cli=docker_cli();now=time.monotonic()
-    if now-_ENGINE_CACHE.get('time',-100)>8:
+    if force or now-_ENGINE_CACHE.get('time',-100)>8:
         ready=False;diagnostic='未安装Docker'
         if cli:
             try:
-                r=subprocess.run([cli,'info','--format','{{.ServerVersion}}'],capture_output=True,timeout=3,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}));ready=r.returncode==0;diagnostic=r.stdout.decode(errors='replace').strip() if ready else r.stderr.decode(errors='replace')[-300:]
+                r=subprocess.run([cli,'info','--format','{{.ServerVersion}}'],capture_output=True,timeout=timeout_seconds,**({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}));ready=r.returncode==0;diagnostic=r.stdout.decode(errors='replace').strip() if ready else r.stderr.decode(errors='replace')[-300:]
             except subprocess.TimeoutExpired:diagnostic='Docker引擎尚未响应'
         _ENGINE_CACHE.update(time=now,ready=ready,diagnostic=diagnostic)
     browser=browser_status()

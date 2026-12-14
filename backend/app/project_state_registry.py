@@ -13,13 +13,13 @@ PROJECT_CONFIG=(
     'graph_wiki_enabled:','knowledge_auto_refresh:','knowledge_refresh_mode:','knowledge_refresh_budget:',
     'knowledge_release:','knowledge_release_locked:','reference_knowledge:','retrieval:',
     'expense_policy:','expense_currency:','studio:parsing:','studio:execution:','studio:zotero:',
-    'memory_policy:','context_archives:','csv_reading:','frontmatter:','writing_flow:',
+    'memory_policy:','context_archives:','csv_reading:','frontmatter:','manuscript_features:','writing_flow:',
     'project_rule_skill_summary:','project_skill_bundles:','academic_standards:','figure_policy:',
     'execution_budget_policy:','ai_autopilot_policy:','writing_checks:','rule_candidate_repair:',
     'rule_text_integrity:','retired_rule_ids:','skills:')
 PROJECT_RECORDS=('writing_retrieval_receipt:','ai_autopilot:','automatic_writing_readings:',
                  'context_experiment:','context_assessments:','studio:reading:','duplicate_review:',
-                 'duplicate_review_head:')
+                 'duplicate_review_head:', 'work_assistant:')
 TASK_RECORDS=('document_rule_rebuild:','rule_review_task_receipt:','review_output_density_v2:', 'task_stop:')
 HASHED_RECORDS=('paper_work_unit:','paper_check_receipt_v2:','paper_review_scope:',
                 'review_batch_plan:','paper_coverage_plan:','writing_blind_packet:')

@@ -50,7 +50,11 @@ def create(pid,body,*,author_command=False):
     if head['revision']!=b.expected_project_state_revision or s['current_revision_id']!=b.base_revision_id:fail('INPUT_VERSION_CHANGED','项目或正文版本已变化',409)
     if head['contracts'].get(s['id'])!=contract['id']:fail('INPUT_VERSION_CHANGED','请选择当前已发布的章节任务',409)
     if not profile['configuration_current']:fail('PROFILE_STALE','模型配置已变化',409)
-    policy={'max_revision_rounds':2,'accept_policy':'draft','budget_limit':p['budget'],'target_node_ids':b.target_node_ids}
+    if b.reading_scope=='selected_only' and not b.target_node_ids:fail('INVALID_SELECTION','仅选区模式需要明确段落')
+    if b.target_node_ids:
+        from ..tasks import writing_preflight
+        writing_preflight(pid,{'section_id':s['id'],'base_revision_id':b.base_revision_id,'target_node_ids':b.target_node_ids,'operation':'revise'})
+    policy={'max_revision_rounds':2,'accept_policy':'draft','budget_limit':p['budget'],'target_node_ids':b.target_node_ids,'reading_scope':b.reading_scope}
     allowed={'max_revision_rounds','accept_policy','budget_limit','stage_profiles','revision_instructions','revision_candidate_id','research_depth'}
     if set(b.policy)-allowed:fail('INVALID_POLICY','会话策略包含未授权字段')
     policy.update(b.policy)
@@ -71,7 +75,7 @@ def create(pid,body,*,author_command=False):
         from ..memory_store import capture_instruction
         capture_instruction(pid,policy.get('revision_instructions',''),s['id'])
     policy['material_preparation_version']=preparation.VERSION
-    payload,manifest=context.assemble(pid,s['id'],contract['id'],profile,True,operation='revise' if b.operation=='revise_unit' else 'generate')
+    payload,manifest=context.assemble(pid,s['id'],contract['id'],profile,True,operation='revise' if b.operation=='revise_unit' else 'generate',selection=policy)
     identity=db.uid();db.execute('INSERT INTO writing_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)',(identity,pid,s['id'],b.operation,'queued',head['target_snapshot_id'],db.dumps(manifest),profile['id'],db.dumps(policy),db.now(),db.now()))
     preparation.save({'id':identity,'project_id':pid},payload,manifest)
     enqueue(identity,'investigate')
@@ -82,12 +86,16 @@ def enqueue(session_id,stage,iteration=0):
     s=db.one('SELECT * FROM writing_sessions WHERE id=?',(session_id,));key=digest([session_id,stage,iteration,db.loads(s['base_versions_json'],{})]);old=db.one('SELECT * FROM writing_steps WHERE session_id=? AND stage=? AND iteration=? AND input_hash=?',(session_id,stage,iteration,key))
     if old:return old
     identity=db.uid();step_payload={'step_id':identity}
+    selected=db.loads(s['policy_json'],{})
+    if selected.get('target_node_ids'):
+        step_payload.update(section_id=s['section_id'],base_revision_id=db.loads(s['base_versions_json'],{}).get('base_revision_id'),target_node_ids=selected['target_node_ids'],reading_scope=selected.get('reading_scope','project'))
     first=db.one('SELECT t.* FROM writing_steps st JOIN tasks t ON t.id=st.task_id WHERE st.session_id=? ORDER BY st.rowid LIMIT 1',(session_id,))
     if first:
         from ..ai_runtime.policy import frozen,VERSION,GRAPH
         step_payload['ai_runtime']={'version':VERSION,'graph_version':GRAPH,**frozen(first)}
         step_payload['ai_runtime'].setdefault('writing_flow_policy',None)
         original=db.loads(first['payload'],{})
+        step_payload['context_parent_task_id']=first['id']
         for field,legacy in (('prompt_layout_version','legacy'),('model_view_version','legacy'),
                              ('verification_scope_version','legacy_full'),('revision_protocol_version','full_candidate'),
                              ('evidence_range_schema','evidence.range.v1'),('dependency_projection_mode','shadow')):
@@ -138,8 +146,10 @@ def process_step(task,payload):
     if st['state']=='completed':return unblob(st['output_blob'])
     if session['status']=='cancelled':raise InterruptedError('会话已取消')
     with db.transaction():
-        active_task=db.one('SELECT attempt,status FROM tasks WHERE id=?',(task['id'],))
+        active_task=db.one('SELECT attempt,status,cancel_requested FROM tasks WHERE id=?',(task['id'],))
         if not active_task or active_task['attempt']!=epoch or active_task['status']!='running':fail('STEP_LEASE_EXPIRED','当前任务租约已失效',409)
+        if active_task['cancel_requested'] or owned('session',session['id'],pid)['status']=='cancelled':
+            raise InterruptedError('写作会话已取消')
         db.execute("UPDATE writing_steps SET state='running',lease_epoch=? WHERE id=?",(epoch,st['id']));db.execute("UPDATE writing_sessions SET status='running',updated_at=? WHERE id=?",(db.now(),session['id']))
     try:
         from .impact import check_manifest
@@ -157,7 +167,12 @@ def process_step(task,payload):
             if policy.get('material_preparation_version')==preparation.VERSION:
                 data,manifest=preparation.load(session,profile,extra,lambda:assert_lease(st['id'],epoch))
             else:
-                data,manifest=context.assemble(pid,session['section_id'],base['contract_version_id'],profile,True,extra,'revise' if session['operation']=='revise_unit' else 'generate')
+                data,manifest=context.assemble(pid,session['section_id'],base['contract_version_id'],profile,True,extra,'revise' if session['operation']=='revise_unit' else 'generate',selection=policy)
+        from ..writing_task_context import root_for,frozen_budget,attach as attach_snapshot
+        root=root_for(task)[1]
+        bound=frozen_budget(pid,root,session['section_id'])
+        if bound:data['budget_snapshot']=bound
+        attach_snapshot(task,data,manifest)
         from ..writing_tool_runtime import augment_context
         with preparation.measure(task,st,'merge_investigation'):
             augment_context(pid,data,manifest,previous.get('investigate',{}))
@@ -170,7 +185,7 @@ def process_step(task,payload):
         from ..ai_contracts.tasks import attach as attach_task_spec
         with preparation.measure(task,st,'attach_task_spec'):
             attach_task_spec(task,section(session['section_id'],pid),data,manifest)
-        manifest.update(writing_session_id=session['id'],writing_step_id=st['id'],stage=st['stage'],lease_epoch=epoch,
+        manifest.update(section_id=session['section_id'],writing_session_id=session['id'],writing_step_id=st['id'],stage=st['stage'],lease_epoch=epoch,
                         memory_context_revision=policy.get('memory_context_revision',0))
         system={'investigate':prompts.INVESTIGATE,'judgment':prompts.JUDGMENT+' 另返回blocking_gaps列表。只有缺少当前任务必需命题的依据才列入blocking_gaps；任务本来不评价的性能、部署和未运行测试应作为限制保留，不要求补齐后才能写静态实现。section.title已给定，不得声称章标题尚未确定；没有逐小节清单、固定引用数量或年份范围不单独构成事实依据缺口，允许按已有章标题与研究主题组织论证。','judgment_check':judgment.CHECK_PROMPT,'draft':prompts.EDIT if session['operation']=='revise_unit' else prompts.DRAFT,'annotation':prompts.ANNOTATE,'semantic':prompts.VERIFY,'coherence':prompts.COHERENCE,'regression':prompts.VERIFY}[st['stage']]
         if st['stage']=='judgment' and data.get('project_grounding'):
@@ -179,6 +194,11 @@ def process_step(task,payload):
             from ..citation_placement import PLACEMENT_INSTRUCTION
             system+=' '+PLACEMENT_INSTRUCTION
             system+=' 需要引用文献时在该段加reference_ids列表，只能使用references中已登记的给定ID，不手写猜测编号；references是完整书目，reference_plan.reference_ids是本章须覆盖的书目，写作时应逐篇覆盖，不得只反复引用少数几篇。evidence_level=full_text的书目可用于具体方法、结论或数据的陈述；evidence_level=bibliographic_only的书目只能用于研究范围、方向或背景性概括（例如「已有研究分别从X、Y方向展开」），不得据此声称具体性能、实验结果或作者结论。正文统一采用顺序编码制，叙述文献时保留作者名但不写「（年份）」括号，也不要自行写出[1]等编号，编号由系统生成的引用节点提供。references为空才不生成文献引用。'
+            if data.get('citation_plan'):
+                from ..citation_writing import prompt,validate_request,apply as apply_citations
+                system=prompt(system)
+                apply_citations(pid,session['section_id'],data,manifest,data['citation_plan'],agent=True)
+                validate_request(data,agent=True)
             if data.get('task_spec'):
                 from ..ai_contracts.tasks import INSTRUCTION
                 system+=INSTRUCTION
@@ -203,6 +223,9 @@ def process_step(task,payload):
         if analysis_id and db.one('SELECT candidate_id FROM document_analyses WHERE id=?',(analysis_id,))['candidate_id']!=candidate_id:analysis_id=None
         if candidate_id:
             c=candidate(candidate_id,pid);data['candidate_document']=unblob(c['document_blob'])
+        if policy.get('reading_scope')=='selected_only' and candidate_id:
+            from ..writing_task_context import selected_candidate
+            data['candidate_document']=selected_candidate(data['candidate_document'],root)
         if analysis_id:data['sentences']=sentences.get(pid,analysis_id)['sentences']
         if st['stage']=='annotation':
             checkpoint=unblob(st['output_blob']) if st['output_blob'] else {}
@@ -223,7 +246,7 @@ def process_step(task,payload):
             if policy.get('target_node_ids'):
                 from ..writing_continuity import selection_context
                 existing=data.get('existing_document') or {'type':'doc','content':[]};targets=set(policy['target_node_ids'])
-                data['selection_context']=selection_context(existing,targets)
+                if not data.get('selection_context'):data['selection_context']=selection_context(existing,targets)
                 data['existing_document']={'type':'doc','content':[node for node in existing.get('content',[]) if node.get('attrs',{}).get('nodeId') in targets]}
                 data['target_node_ids']=policy['target_node_ids'];data['scope']='selected_paragraphs'
                 system+=' 本次只输出existing_document中选中段落的替换稿，结合selection_context的只读前后文完成承接，不输出选区外的正文。'
@@ -273,7 +296,8 @@ def process_step(task,payload):
                 result=Verification.model_validate(parsed).model_dump();rid=verification.save_run(pid,None,'judgment_check',manifest,result);out={'verification_run_id':rid,'result':result}
             elif st['stage']=='draft':
                 s=section(session['section_id'],pid);current=documents.current(s);locks=[r['node_id'] for r in db.rows('SELECT node_id FROM locks WHERE section_id=?',(s['id'],))];doc,validated=drafting.document(parsed,db.loads(current['document'],{}) if current else None,policy.get('target_node_ids'),locks,data.get('references',[]),manifest.get('provided_evidence_ids',manifest['evidence_versions']),pid=pid,context=data,manifest=manifest,task=task);identity=db.uid()
-                db.execute('INSERT INTO writing_candidates VALUES(?,?,?,?,?,?,?,?)',(identity,session['id'],policy.get('revision_candidate_id'),blob(doc),digest(doc),blob({'judgment':data['judgment'],'manifest':manifest,'draft_field_corrections':validated['field_corrections'],'citation_proposals':validated.get('citation_proposals',[]),'evidence_quality_findings':validated.get('evidence_quality_findings',[])}),context_id,db.now()));out={'candidate_id':identity,'missing_materials':validated['missing_materials'],'field_corrections':validated['field_corrections']}
+                candidate_values=(identity,session['id'],policy.get('revision_candidate_id'),blob(doc),digest(doc),blob({'judgment':data['judgment'],'manifest':manifest,'draft_field_corrections':validated['field_corrections'],'citation_proposals':validated.get('citation_proposals',[]),'evidence_quality_findings':validated.get('evidence_quality_findings',[])}),context_id,db.now())
+                out={'candidate_id':identity,'missing_materials':validated['missing_materials'],'field_corrections':validated['field_corrections']}
             elif st['stage']=='annotation':
                 rid,result=verification.apply_annotation(pid,analysis_id,parsed,manifest);out={'analysis_id':analysis_id,'verification_run_id':rid,'result':result,'field_corrections':annotation_field_corrections}
             else:
@@ -282,7 +306,12 @@ def process_step(task,payload):
                 result=coherence.validate({k:parsed[k] for k in ('findings','coverage_complete','summary')},known,nodes)
                 result.update({k:v for k,v in parsed.items() if k not in result});rid=verification.save_run(pid,analysis_id,st['stage'],manifest,result);out={'analysis_id':analysis_id,'verification_run_id':rid,'result':result}
         with db.transaction():
-            assert_lease(st['id'],epoch);db.execute("UPDATE writing_steps SET state='completed',output_blob=?,error_json=NULL WHERE id=? AND lease_epoch=?",(blob(out),st['id'],epoch))
+            assert_lease(st['id'],epoch)
+            if st['stage']=='draft':
+                if section(session['section_id'],pid)['current_revision_id']!=frozen_base.get('base_revision_id'):
+                    fail('INPUT_VERSION_CHANGED','保存候选前正文版本已变化',409)
+                db.execute('INSERT INTO writing_candidates VALUES(?,?,?,?,?,?,?,?)',candidate_values)
+            db.execute("UPDATE writing_steps SET state='completed',output_blob=?,error_json=NULL WHERE id=? AND lease_epoch=?",(blob(out),st['id'],epoch))
             from ..ai_graphs.agent import route
             routed=route(task,st['stage'],out,session['operation']);status=routed['status']
             if routed['next_stage']:enqueue(session['id'],routed['next_stage'],st['iteration'])
@@ -296,8 +325,10 @@ def process_step(task,payload):
         from ..deepagent_runtime.contracts import ResearchStop
         if isinstance(error,ResearchStop):status=error.status if error.status in ('budget_blocked','outcome_unknown','cancelled','stale') else 'failed'
         with db.transaction():
-            fresh=db.one('SELECT lease_epoch FROM writing_steps WHERE id=?',(st['id'],))
-            if fresh and fresh['lease_epoch']==epoch:
+            fresh=db.one('''SELECT s.lease_epoch,s.state,t.attempt,t.cancel_requested,w.status FROM writing_steps s
+                JOIN tasks t ON t.id=s.task_id JOIN writing_sessions w ON w.id=s.session_id WHERE s.id=?''',(st['id'],))
+            if fresh and fresh['lease_epoch']==fresh['attempt']==epoch and fresh['state']=='running':
+                if fresh['cancel_requested'] or fresh['status']=='cancelled':status='cancelled'
                 db.execute('UPDATE writing_steps SET state=?,error_json=? WHERE id=?',(status,db.dumps({'message':security.redact(error),'status':status}),st['id']));db.execute('UPDATE writing_sessions SET status=?,updated_at=? WHERE id=?',(status,db.now(),session['id']))
         raise
 
@@ -319,8 +350,16 @@ def resume(pid,identity,acknowledge_unknown=False):
 
 @db.atomic
 def cancel(pid,identity):
-    owned('session',identity,pid);db.execute("UPDATE writing_sessions SET status='cancelled',updated_at=? WHERE id=?",(db.now(),identity))
-    db.execute("UPDATE tasks SET cancel_requested=1 WHERE id IN (SELECT task_id FROM writing_steps WHERE session_id=?)",(identity,));return get(pid,identity)
+    current=owned('session',identity,pid)
+    if current['status'] in ('completed','cancelled'):return get(pid,identity)
+    db.execute("UPDATE writing_sessions SET status='cancelled',updated_at=? WHERE id=?",(db.now(),identity))
+    db.execute("UPDATE writing_steps SET state='cancelled' WHERE session_id=? AND state='queued'",(identity,))
+    db.execute("""UPDATE tasks SET cancel_requested=1,updated_at=?,
+        execution_state=CASE WHEN status='queued' THEN 'cancelled' ELSE execution_state END,
+        acceptance_state=CASE WHEN status='queued' THEN 'blocked' ELSE acceptance_state END,
+        status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END
+        WHERE id IN (SELECT task_id FROM writing_steps WHERE session_id=?) AND status IN ('queued','running')""",(db.now(),identity))
+    return get(pid,identity)
 
 def recover_task(task):
     from ..task_transitions import transition

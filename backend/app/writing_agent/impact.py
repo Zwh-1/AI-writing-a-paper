@@ -130,6 +130,11 @@ def check_manifest(pid,manifest):
 
 
 def _check_manifest(pid,manifest):
+    if manifest.get('citation_plan_revision_id'):
+        from ..citation_writing import validate
+        from fastapi import HTTPException
+        try:validate(pid,manifest)
+        except HTTPException as error:return ['引用计划变更 '+str(error.detail)]
     if manifest.get('rule_package_id') or manifest.get('rule_application_plan'):
         from ..rule_task_context import validate_manifest as validate_rule_sources
         from fastapi import HTTPException
@@ -237,6 +242,7 @@ def _check_manifest(pid,manifest):
 
 def revision_changed(pid,sid,new_revision):
     with db.transaction():
+        db.execute("UPDATE context_artifacts SET state='stale' WHERE project_id=? AND source_kind='revision' AND source_id IN (SELECT id FROM revisions WHERE section_id=? AND id!=?) AND state='current'",(pid,sid,new_revision))
         db.execute("UPDATE writing_verification_runs SET status='stale' WHERE project_id=? AND stage='paper_review'",(pid,))
         for session in db.rows("SELECT * FROM writing_sessions WHERE project_id=? AND status NOT IN ('completed','cancelled','failed')",(pid,)):
             base=db.loads(session['base_versions_json'],{})
@@ -247,3 +253,271 @@ def revision_changed(pid,sid,new_revision):
         for edge in db.rows("SELECT downstream_id FROM object_dependencies WHERE project_id=? AND upstream_type='revision' AND upstream_id IN (SELECT id FROM revisions WHERE section_id=? AND id!=?) AND downstream_type='revision'",(pid,sid,new_revision)):
             target=db.one('SELECT id FROM sections WHERE project_id=? AND current_revision_id=?',(pid,edge['downstream_id']))
             if target and target['id']!=sid:add_reason(pid,target['id'],'revision',sid,new_revision,'所用章节前提已变化')
+import re
+
+
+def _impact_snapshot(pid, snapshot_id):
+    return owned('snapshot', snapshot_id, pid)
+
+
+def _snapshot_files(snapshot_id):
+    return {row['relative_path']: row for row in db.rows(
+        'SELECT relative_path,blob_sha256,parse_state FROM repository_snapshot_files WHERE snapshot_id=?',
+        (snapshot_id,)
+    )}
+
+
+def _snapshot_pair(pid, base_snapshot_id=None, target_snapshot_id=None):
+    current = state(pid)
+    target_id = target_snapshot_id or current.get('target_snapshot_id')
+    if not target_id:
+        row = db.one("SELECT id FROM repository_snapshots WHERE project_id=? AND state='ready' ORDER BY created_at DESC LIMIT 1", (pid,))
+        target_id = row['id'] if row else None
+    if not target_id:
+        fail('SNAPSHOT_REQUIRED', '项目没有可用于一致性检查的 ready 源码快照', 409)
+    target = _impact_snapshot(pid, target_id)
+    base_id = base_snapshot_id
+    if not base_id:
+        row = db.one(
+            "SELECT id FROM repository_snapshots WHERE project_id=? AND binding_id=? AND state='ready' AND id!=? ORDER BY created_at DESC LIMIT 1",
+            (pid, target['binding_id'], target_id),
+        )
+        base_id = row['id'] if row else None
+    base = _impact_snapshot(pid, base_id) if base_id else None
+    if base and base['binding_id'] != target['binding_id']:
+        fail('SNAPSHOT_SCOPE_MISMATCH', '基线快照和目标快照不属于同一源码绑定', 409)
+    if target['state'] != 'ready' or (base and base['state'] != 'ready'):
+        fail('SNAPSHOT_UNSTABLE', '源码快照尚未稳定，不能建立当前影响报告', 409)
+    return base, target
+
+
+def _snapshot_diff(base, target):
+    old = _snapshot_files(base['id']) if base else {}
+    new = _snapshot_files(target['id'])
+    paths = sorted(set(old) | set(new))
+    files = []
+    for path in paths:
+        before, after = old.get(path), new.get(path)
+        if before is None:
+            change = 'added'
+        elif after is None:
+            change = 'removed'
+        elif before['blob_sha256'] != after['blob_sha256']:
+            change = 'changed'
+        else:
+            change = 'unchanged'
+        if change != 'unchanged':
+            files.append({'path': path, 'change': change, 'before_sha256': before['blob_sha256'] if before else None,
+                          'after_sha256': after['blob_sha256'] if after else None,
+                          'before_parse_state': before['parse_state'] if before else None,
+                          'after_parse_state': after['parse_state'] if after else None})
+    return files
+
+
+def _dependency_paths(pid, snapshot_ids, changed_paths):
+    """Return files that statically import a changed file in either snapshot."""
+    result = set()
+    for snapshot_id in snapshot_ids:
+        if not snapshot_id:
+            continue
+        rows = db.rows(
+            "SELECT source.relative_path source_path,target.relative_path target_path "
+            "FROM code_edges edge JOIN code_units source ON source.id=edge.from_unit_id "
+            "JOIN code_units target ON target.id=edge.to_unit_id "
+            "WHERE edge.snapshot_id=? AND edge.relation='imports'",
+            (snapshot_id,),
+        )
+        reverse = {}
+        for row in rows:
+            reverse.setdefault(row['target_path'], set()).add(row['source_path'])
+        pending = list(changed_paths)
+        while pending:
+            path = pending.pop()
+            for dependent in reverse.get(path, ()):
+                if dependent not in result and dependent not in changed_paths:
+                    result.add(dependent)
+                    pending.append(dependent)
+    return result
+
+
+def _code_evidence_paths(pid, snapshot_ids):
+    result = {}
+    for row in db.rows("SELECT id,origin_id,origin_version,locator_json,validity FROM evidence_items WHERE project_id=? AND origin_type='code'", (pid,)):
+        if row['origin_id'] not in snapshot_ids:
+            continue
+        locator = db.loads(row['locator_json'], {})
+        path = locator.get('path')
+        if path:
+            result.setdefault(path, []).append(row)
+    return result
+
+
+def _evidence_rows(pid, evidence_ids):
+    if not evidence_ids:
+        return []
+    marks = ','.join('?' for _ in evidence_ids)
+    return db.rows(f'SELECT * FROM evidence_items WHERE project_id=? AND id IN ({marks})', (pid, *sorted(evidence_ids)))
+
+
+def _sections_for_evidence(pid, evidence_ids):
+    sections = {}
+    if not evidence_ids:
+        return sections
+    marks = ','.join('?' for _ in evidence_ids)
+    rows = db.rows(
+        f"SELECT DISTINCT s.id,s.title,s.kind,s.current_revision_id FROM dependencies d JOIN sections s ON s.id=d.section_id "
+        f"WHERE d.project_id=? AND d.upstream_type='evidence' AND d.upstream_id IN ({marks}) AND s.state!='archived'",
+        (pid, *sorted(evidence_ids)),
+    )
+    for row in rows:
+        sections[row['id']] = row
+    # Newer writing dependencies can point through a revision or an evidence node.
+    rows = db.rows(
+        f"SELECT DISTINCT s.id,s.title,s.kind,s.current_revision_id FROM object_dependencies d JOIN revisions r ON r.id=d.downstream_id "
+        f"JOIN sections s ON s.id=r.section_id WHERE d.project_id=? AND d.upstream_type='evidence' "
+        f"AND d.upstream_id IN ({marks}) AND s.state!='archived'",
+        (pid, *sorted(evidence_ids)),
+    )
+    for row in rows:
+        sections[row['id']] = row
+    return sections
+
+
+def _claims_for_evidence(pid, evidence_ids):
+    if not evidence_ids:
+        return {}
+    marks = ','.join('?' for _ in evidence_ids)
+    rows = db.rows(
+        f"SELECT DISTINCT c.* FROM claim_versions c JOIN claim_evidence_links l ON l.claim_version_id=c.id "
+        f"WHERE c.project_id=? AND l.evidence_id IN ({marks}) ORDER BY c.created_at,c.id",
+        (pid, *sorted(evidence_ids)),
+    )
+    return {row['id']: row for row in rows}
+
+
+def _facts_for_evidence(pid, evidence_rows):
+    fact_ids = {row['origin_id'] for row in evidence_rows if row['origin_type'] == 'fact'}
+    if not fact_ids:
+        return {}
+    marks = ','.join('?' for _ in fact_ids)
+    rows = db.rows(f'SELECT * FROM facts WHERE project_id=? AND id IN ({marks})', (pid, *sorted(fact_ids)))
+    return {row['id']: row for row in rows}
+
+
+def _claim_statement(row):
+    proposition = db.loads(row.get('proposition_json'), {}) if isinstance(row, dict) else {}
+    return proposition.get('statement', '') if isinstance(proposition, dict) else ''
+
+
+def _runtime_evidence(row):
+    if row['origin_type'] == 'run':
+        recorded = db.one('SELECT result_status,verification_status FROM project_runtime_evidence WHERE evidence_id=? AND project_id=?', (row['id'], row['project_id']))
+        return bool(recorded and recorded['result_status'] == 'succeeded' and recorded['verification_status'] == 'observed' and row['validity'] == 'current')
+    if row['kind'] not in ('test_run', 'deployment', 'data_result'):
+        return False
+    if row['origin_type'] not in ('artifact', 'fact'):
+        return False
+    payload = db.loads(row['payload_blob'], {})
+    metadata = payload.get('metadata', {}) if isinstance(payload, dict) else {}
+    observed = {}
+    if isinstance(payload, dict):
+        observed.update(payload)
+        if isinstance(metadata, dict):
+            observed.update(metadata)
+    actual = observed.get('actual_execution') is True or bool(observed.get('run_id')) or bool(observed.get('receipt'))
+    outcome = str(observed.get('execution_outcome', observed.get('outcome', ''))).lower()
+    exit_code = observed.get('exit_code')
+    success = outcome in ('success', 'succeeded', 'passed', 'pass', '通过', '成功') or exit_code == 0
+    return actual and success and row['validity'] in ('current', 'historical')
+
+
+def _consistency_issues(pid, target, claims):
+    issues = []
+    for claim in claims.values():
+        statement = _claim_statement(claim)
+        links = db.rows('SELECT evidence_id FROM claim_evidence_links WHERE claim_version_id=?', (claim['id'],))
+        evidence_rows = _evidence_rows(pid, {row['evidence_id'] for row in links})
+        if re.search(r'(测试|用例|验证|运行).{0,20}(通过|成功|正常|完成)', statement, re.I) or re.search(r'(test|tests|testing).{0,20}(pass|passed|success|succeed)', statement, re.I):
+            if not any(_runtime_evidence(row) for row in evidence_rows):
+                issues.append({'code': 'TEST_PASS_WITHOUT_RUNTIME_EVIDENCE', 'severity': 'error', 'claim_id': claim['id'],
+                               'message': '论点声称测试或运行已通过，但没有当前有效的实际运行证据'})
+        old = [row for row in evidence_rows if row['origin_type'] == 'code' and row['origin_id'] != target['id']]
+        if old:
+            issues.append({'code': 'OLD_SNAPSHOT_EVIDENCE', 'severity': 'warning', 'claim_id': claim['id'],
+                           'evidence_ids': [row['id'] for row in old],
+                           'message': '论点仍引用非当前目标源码快照，需重新读取或明确标记为历史依据'})
+    return issues
+
+
+def source_impact_report(pid, base_snapshot_id=None, target_snapshot_id=None):
+    base, target = _snapshot_pair(pid, base_snapshot_id, target_snapshot_id)
+    changed_files = _snapshot_diff(base, target)
+    changed_paths = {row['path'] for row in changed_files}
+    dependency_paths = _dependency_paths(pid, [base['id'] if base else None, target['id']], changed_paths)
+    evidence_by_path = _code_evidence_paths(pid, {x for x in (base['id'] if base else None, target['id']) if x})
+    direct_paths = changed_paths & set(evidence_by_path)
+    impacted_evidence = {row['id'] for path in direct_paths | dependency_paths for row in evidence_by_path.get(path, [])}
+    impacted_rows = _evidence_rows(pid, impacted_evidence)
+    claims = _claims_for_evidence(pid, impacted_evidence)
+    facts = _facts_for_evidence(pid, impacted_rows)
+    sections = _sections_for_evidence(pid, impacted_evidence)
+    unrelated = changed_paths - direct_paths - dependency_paths
+    consistency = _consistency_issues(pid, target, claims)
+    categories = []
+    if direct_paths:
+        categories.append('direct_change')
+    if dependency_paths:
+        categories.append('dependency_change')
+    if any(row['origin_type'] == 'code' and row['origin_id'] != target['id'] for row in impacted_rows):
+        categories.append('evidence_invalidated')
+    if sections:
+        categories.append('section_review_required')
+    if consistency:
+        categories.append('consistency_error')
+    if unrelated and not categories:
+        categories.append('no_action')
+    return {
+        'schema': 'source-impact.v1',
+        'base_snapshot': {'id': base['id'], 'created_at': base['created_at'], 'mode': base['mode']} if base else None,
+        'target_snapshot': {'id': target['id'], 'created_at': target['created_at'], 'mode': target['mode'], 'head_commit': target['head_commit']},
+        'changed_files': changed_files,
+        'summary': {'changed': len(changed_files), 'direct': len(direct_paths), 'dependencies': len(dependency_paths),
+                    'unrelated': len(unrelated), 'evidence': len(impacted_evidence), 'facts': len(facts),
+                    'claims': len(claims), 'sections': len(sections), 'consistency_issues': len(consistency)},
+        'direct_change_paths': sorted(direct_paths),
+        'dependency_change_paths': sorted(dependency_paths),
+        'unrelated_paths': sorted(unrelated),
+        'evidence_ids': sorted(impacted_evidence),
+        'fact_ids': sorted(facts),
+        'claim_ids': sorted(claims),
+        'sections': sorted(sections.values(), key=lambda row: (row['id'], row['title'])),
+        'consistency_issues': consistency,
+        'categories': categories,
+        'needs_review': bool(categories and categories != ['no_action']),
+        'needs_full_paper_review': bool((direct_paths or dependency_paths or consistency) and sections),
+        'limitations': ['静态导入边只能作为依赖线索，动态调用、运行时配置和外部服务仍需独立运行证据'],
+    }
+
+
+def consistency_report(pid, snapshot_id=None, base_snapshot_id=None):
+    target_id = snapshot_id or state(pid).get('target_snapshot_id')
+    base, target = _snapshot_pair(pid, base_snapshot_id, target_id)
+    report = source_impact_report(pid, base['id'] if base else None, target['id'])
+    current_code_evidence = db.rows("SELECT * FROM evidence_items WHERE project_id=? AND origin_type='code' AND origin_id=?", (pid, target['id']))
+    all_claims = {row['id']: row for row in db.rows('SELECT * FROM claim_versions WHERE project_id=?', (pid,))}
+    issues = list(report['consistency_issues'])
+    # Consistency checks cover every current claim, not only claims reached by
+    # a file-diff traversal. A first snapshot or an unrelated diff must not hide
+    # unsupported statements about successful tests.
+    for issue in _consistency_issues(pid, target, all_claims):
+        if not any(existing.get('code') == issue.get('code') and existing.get('claim_id') == issue.get('claim_id') for existing in issues):
+            issues.append(issue)
+    for row in all_claims.values():
+        links = db.rows('SELECT evidence_id FROM claim_evidence_links WHERE claim_version_id=?', (row['id'],))
+        evidence_rows = _evidence_rows(pid, {item['evidence_id'] for item in links})
+        if any(item['origin_type'] == 'code' and item['origin_id'] != target['id'] for item in evidence_rows):
+            if not any(item['claim_id'] == row['id'] and item['code'] == 'OLD_SNAPSHOT_EVIDENCE' for item in issues):
+                issues.append({'code': 'OLD_SNAPSHOT_EVIDENCE', 'severity': 'warning', 'claim_id': row['id'], 'message': '论点引用了旧源码快照'})
+    return {**report, 'schema': 'source-consistency.v1', 'issues': issues,
+            'summary': {**report['summary'], 'issues': len(issues), 'current_code_evidence': len(current_code_evidence)},
+            'consistent': not issues}

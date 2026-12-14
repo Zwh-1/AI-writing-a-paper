@@ -1,3 +1,5 @@
+import MarkdownEditor from "./MarkdownEditor";
+import "./thesisTables.css";
 import { createPortal } from "react-dom";
 import { useLoad } from "../core/useResource";
 import { Button } from "../ui/WorkbenchControls";
@@ -45,6 +47,7 @@ const StableIds = Extension.create({
           "paragraph",
           "heading",
           "blockquote",
+          "codeBlock",
           "table",
           "tableRow",
           "tableCell",
@@ -248,7 +251,7 @@ class ThesisTableView extends TableView {
     window.addEventListener("paper-figure-index", this.indexListener);
   }
   syncAttributes() {
-    this.table.dataset.tableStyle = this.node.attrs.tableStyle || "grid";
+    this.table.dataset.tableStyle = this.node.attrs.tableStyle || "three-line";
     const label =
       figureLabels[activeFigureSection + ":" + this.node.attrs.nodeId];
     this.table.dataset.caption = this.node.attrs.caption || "";
@@ -288,6 +291,20 @@ class ThesisTableView extends TableView {
     window.removeEventListener("paper-figure-index", this.indexListener);
   }
 }
+
+const ThesisTableRow = TableRow.extend({
+  renderHTML({ node, HTMLAttributes }) {
+    let header = node.childCount > 0;
+    node.forEach((cell) => {
+      if (cell.type.name !== "tableHeader") header = false;
+    });
+    return [
+      "tr",
+      mergeAttributes(HTMLAttributes, { "data-header-row": String(header) }),
+      0,
+    ];
+  },
+});
 
 const ThesisTable = Table.extend({
   addAttributes() {
@@ -504,6 +521,7 @@ export default function RichEditor({
 }: any) {
   const { act, notify, pid, tick, refresh } = useApp();
   const isEnglishAbstract = content.section.kind === "abstract_en";
+  const [markdownOpen, setMarkdownOpen] = useState(false);
   const [contextRevision, setContextRevision] = useState(0);
   const writingContext = useLoad(
     isEnglishAbstract
@@ -643,7 +661,7 @@ export default function RichEditor({
       CommentRanges,
       Footnote,
       ThesisTable.configure({ resizable: true, View: ThesisTableView }),
-      TableRow,
+      ThesisTableRow,
       TableHeader,
       TableCell,
     ],
@@ -1056,6 +1074,14 @@ export default function RichEditor({
                     selected.push(node.attrs.nodeId);
                 });
               }
+              if (
+                !isEnglishAbstract &&
+                selectionOnly &&
+                (!selected.length || selected.some((id) => !id))
+              ) {
+                notify("选区已失效，请重新选择需要修改的段落", true);
+                return;
+              }
               await onGenerate(
                 !isEnglishAbstract && selectionOnly ? selected : [],
               );
@@ -1079,356 +1105,398 @@ export default function RichEditor({
           <span className="eyebrow">CHAPTER</span>
           <h2>{content.section.title}</h2>
         </div>
+        {!markdownOpen && (
+          <Button
+            onClick={async () => {
+              if (await saveNow()) setMarkdownOpen(true);
+            }}
+          >
+            Markdown 编辑
+          </Button>
+        )}
         <span className="save-status">
           <Check size={12} />
           {status}
         </span>
       </div>
-      {!!content.section.stale && (
-        <details className="editor-stale-summary">
-          <summary>本节依据或计划有变化，请核对相关内容。</summary>
-          <p>{content.section.stale_reason}</p>
-        </details>
-      )}
-      {assistantTarget ? (
-        createPortal(composer, assistantTarget)
+      {markdownOpen ? (
+        <MarkdownEditor
+          key={content.section.id}
+          pid={pid}
+          sid={content.section.id}
+          refs={refs}
+          figures={figureIndex.data?.figures || []}
+          assets={artifacts}
+          close={() => setMarkdownOpen(false)}
+          onSaved={(saved) => {
+            revision.current = saved.id;
+            seenRevisions.current.add(saved.id);
+            dirty.current = false;
+            editor?.commands.setContent(editorDocument(parse(saved.document)), {
+              emitUpdate: false,
+            });
+            updateState("已保存");
+            setContextRevision((v) => v + 1);
+            refresh();
+          }}
+        />
       ) : (
-        <details className="editor-ai-panel">
-          <summary>辅助本节写作</summary>
-          {composer}
-        </details>
-      )}
-      <div className="editor-toolbar">
-        <button
-          title="加粗"
-          onClick={() => editor?.chain().focus().toggleBold().run()}
-        >
-          <Bold size={15} />
-        </button>
-        <button
-          title="斜体"
-          onClick={() => editor?.chain().focus().toggleItalic().run()}
-        >
-          <Italic size={15} />
-        </button>
-        <button
-          title="二级标题"
-          onClick={() =>
-            editor?.chain().focus().toggleHeading({ level: 2 }).run()
-          }
-        >
-          <Heading2 size={17} />
-        </button>
-        <button
-          title="列表"
-          onClick={() => editor?.chain().focus().toggleBulletList().run()}
-        >
-          <List size={17} />
-        </button>
-        <button
-          title="引文"
-          onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-        >
-          <Quote size={16} />
-        </button>
-        <button
-          title="插入表格"
-          onClick={() =>
-            editor
-              ?.chain()
-              .focus()
-              .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-              .run()
-          }
-        >
-          <Table2 size={16} />
-        </button>
-        <button title="锁定或解锁当前段落" onClick={lockCurrent}>
-          <LockKeyhole size={16} />
-        </button>
-        {editor?.isActive("table") && (
-          <label title="Word 续表从这些数据行开始新页，逗号分隔；不含表头。PDF 按实际分页自动补续表题。">
-            续表起始行
-            <input
-              aria-label="续表起始数据行"
-              style={{ width: 100 }}
-              placeholder="如 21,41"
-              defaultValue={(
-                editor.getAttributes("table").pageBreakRows ?? []
-              ).join(",")}
-              onBlur={(e) => {
-                const values = e.target.value
-                  .split(/[,，\s]+/)
-                  .filter(Boolean)
-                  .map(Number);
-                if (values.every((x) => Number.isInteger(x) && x >= 2))
-                  editor
-                    .chain()
+        <>
+          {!!content.section.stale && (
+            <details className="editor-stale-summary">
+              <summary>本节依据或计划有变化，请核对相关内容。</summary>
+              <p>{content.section.stale_reason}</p>
+            </details>
+          )}
+          {assistantTarget ? (
+            createPortal(composer, assistantTarget)
+          ) : (
+            <details className="editor-ai-panel">
+              <summary>辅助本节写作</summary>
+              {composer}
+            </details>
+          )}
+          <div className="editor-toolbar">
+            <button
+              title="加粗"
+              onClick={() => editor?.chain().focus().toggleBold().run()}
+            >
+              <Bold size={15} />
+            </button>
+            <button
+              title="斜体"
+              onClick={() => editor?.chain().focus().toggleItalic().run()}
+            >
+              <Italic size={15} />
+            </button>
+            <button
+              title="二级标题"
+              onClick={() =>
+                editor?.chain().focus().toggleHeading({ level: 2 }).run()
+              }
+            >
+              <Heading2 size={17} />
+            </button>
+            <button
+              title="列表"
+              onClick={() => editor?.chain().focus().toggleBulletList().run()}
+            >
+              <List size={17} />
+            </button>
+            <button
+              title="引文"
+              onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+            >
+              <Quote size={16} />
+            </button>
+            <button
+              title="插入表格"
+              onClick={() =>
+                editor
+                  ?.chain()
+                  .focus()
+                  .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                  .run()
+              }
+            >
+              <Table2 size={16} />
+            </button>
+            <button title="锁定或解锁当前段落" onClick={lockCurrent}>
+              <LockKeyhole size={16} />
+            </button>
+            {editor?.isActive("table") && (
+              <label title="留空由 Word 自动分页并重复连续表头；填写数据行号可手动分段并添加续表题，不含表头。PDF 按实际分页自动补续表题。">
+                续表起始行
+                <input
+                  aria-label="续表起始数据行"
+                  style={{ width: 100 }}
+                  placeholder="如 21,41"
+                  defaultValue={(
+                    editor.getAttributes("table").pageBreakRows ?? []
+                  ).join(",")}
+                  onBlur={(e) => {
+                    const values = e.target.value
+                      .split(/[,，\s]+/)
+                      .filter(Boolean)
+                      .map(Number);
+                    if (values.every((x) => Number.isInteger(x) && x >= 2))
+                      editor
+                        .chain()
+                        .focus()
+                        .updateAttributes("table", { pageBreakRows: values })
+                        .run();
+                  }}
+                />
+              </label>
+            )}
+            <span className="toolbar-divider" />
+            <select
+              aria-label="选择引用文献"
+              value={refId}
+              onChange={(e) => setRefId(e.target.value)}
+            >
+              <option value="">插入引用…</option>
+              {refs.map((r: Row) => (
+                <option key={r.id} value={r.id}>
+                  {parse(r.metadata).title ?? "未命名"}
+                </option>
+              ))}
+            </select>
+            <button
+              title="插入所选引用"
+              disabled={!refId}
+              onClick={() =>
+                editor
+                  ?.chain()
+                  .focus()
+                  .insertContent({
+                    type: "citation",
+                    attrs: { citationId: refId, nodeId: crypto.randomUUID() },
+                  })
+                  .run()
+              }
+            >
+              <Link size={16} />
+            </button>
+            <button title="保存" onClick={() => saveNow()}>
+              <Save size={16} />
+            </button>
+          </div>
+          {(draftStorageError || status.startsWith("保存失败")) && (
+            <div className="warning" role="alert">
+              <p>{draftStorageError || status}</p>
+              <Button onClick={() => void saveNow()}>重试保存</Button>
+              <Button
+                onClick={() =>
+                  downloadDraft(
+                    content.section.id,
+                    editorRef.current?.getJSON(),
+                  )
+                }
+              >
+                下载草稿副本
+              </Button>
+            </div>
+          )}
+          <div className="paper-canvas">
+            <SentenceLocator
+              pid={pid}
+              revisionId={revision.current}
+              editor={editor}
+              disabled={dirty.current}
+            />
+            <EditorContent editor={editor} />
+          </div>
+          <EditorTools
+            pid={pid}
+            sectionId={content.section.id}
+            editor={editor}
+            getRevision={() => revision.current}
+            ensureSaved={saveNow}
+            assets={artifacts}
+            files={liveInputs.data?.materials || []}
+            onDocumentAdopted={(saved) => {
+              revision.current = saved.id;
+              seenRevisions.current.add(saved.id);
+              dirty.current = false;
+              editor?.commands.setContent(
+                editorDocument(parse(saved.document)),
+                {
+                  emitUpdate: false,
+                },
+              );
+              localStorage.removeItem("paper_emergency_" + content.section.id);
+              updateState("已保存");
+              setContextRevision((value) => value + 1);
+              refresh();
+            }}
+            onArtifact={(artifact) => {
+              artifactImages[artifact.artifact_id] = apiUrl(
+                `/projects/${pid}/studio/assets/${artifact.artifact_id}`,
+              );
+              window.dispatchEvent(new Event("paper-figure-index"));
+              refresh();
+            }}
+          />
+          <div className="actions" style={{ padding: "12px 20px" }}>
+            <Button
+              onClick={async () => {
+                if (await saveNow())
+                  await act(
+                    () =>
+                      send("/sections/" + content.section.id + "/reviewed", {
+                        revision_id: revision.current,
+                        note: "用户在工作台审阅当前版本",
+                      }),
+                    "已记录当前正文版本的人工审阅",
+                  );
+              }}
+            >
+              登记本节人工审阅
+            </Button>
+          </div>
+          <div className="editor-stats">
+            <span>
+              约 {words || content.revision?.text?.length || 0} 字符 · 目标{" "}
+              {content.section.target_words}
+            </span>
+            <span>{locks.length} 个锁定段落</span>
+          </div>
+          <div className="inline-resource">
+            <select
+              aria-label="选择图表交叉引用"
+              value={crossTarget}
+              onChange={(e) => setCrossTarget(e.target.value)}
+            >
+              <option value="">选择图表交叉引用…</option>
+              {(figureIndex.data?.figures ?? []).map((row: Row) => (
+                <option
+                  key={row.section_id + ":" + row.node_id}
+                  value={row.section_id + ":" + row.node_id}
+                >
+                  {row.label} {row.caption || "【题名待补】"}
+                </option>
+              ))}
+            </select>
+            <Button
+              disabled={!crossTarget}
+              onClick={() => {
+                const split = crossTarget.indexOf(":"),
+                  targetSectionId = crossTarget.slice(0, split),
+                  targetId = crossTarget.slice(split + 1);
+                if (
+                  !editor
+                    ?.chain()
                     .focus()
-                    .updateAttributes("table", { pageBreakRows: values })
+                    .insertContent({
+                      type: "crossReference",
+                      attrs: {
+                        targetSectionId,
+                        targetId,
+                        nodeId: crypto.randomUUID(),
+                      },
+                    })
+                    .run()
+                )
+                  notify("请将光标放入可编辑的正文段落后插入引用", true);
+              }}
+            >
+              插入图表引用
+            </Button>
+            <select
+              aria-label="选择关联事实"
+              value={factId}
+              onChange={(e) => setFactId(e.target.value)}
+            >
+              <option value="">关联研究事实…</option>
+              {facts?.map((f: Row) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            <Button
+              disabled={!factId}
+              onClick={() => {
+                if (!editor?.isActive("paragraph")) {
+                  notify("请先将光标放入正文段落", true);
+                  return;
+                }
+                const current = editor.getAttributes("paragraph").factIds ?? [];
+                editor
+                  .chain()
+                  .focus()
+                  .updateAttributes("paragraph", {
+                    factIds: Array.from(new Set([...current, factId])),
+                  })
+                  .run();
+                notify("研究事实已关联到当前段落");
+              }}
+            >
+              关联事实
+            </Button>
+            <select
+              aria-label="选择研究图表"
+              value={figureId}
+              onChange={(e) => setFigureId(e.target.value)}
+            >
+              <option value="">选择已上传图表…</option>
+              {artifacts
+                .filter((a: Row) => a.kind === "figure")
+                .map((a: Row) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+            <Button
+              disabled={!figureId}
+              onClick={() => {
+                const a = artifacts.find((x: Row) => x.id === figureId);
+                editor
+                  ?.chain()
+                  .focus()
+                  .insertContent({
+                    type: "figure",
+                    attrs: {
+                      artifactId: a.id,
+                      caption: a.name,
+                      nodeId: crypto.randomUUID(),
+                    },
+                  })
+                  .run();
+              }}
+            >
+              <Image size={15} />
+              插图
+            </Button>
+            <Button
+              onClick={async () => {
+                const expression = prompt(
+                  "输入LaTeX公式（转换为可编辑Word公式）",
+                );
+                if (!expression) return;
+                const converted = await act(
+                  () => send("/advanced/math/convert", { latex: expression }),
+                  "已转换为原生Word公式",
+                );
+                if (converted)
+                  editor
+                    ?.chain()
+                    .focus()
+                    .insertContent({
+                      type: "formula",
+                      attrs: {
+                        expression,
+                        latex: expression,
+                        omml: converted.omml,
+                        nodeId: crypto.randomUUID(),
+                      },
+                    })
                     .run();
               }}
-            />
-          </label>
-        )}
-        <span className="toolbar-divider" />
-        <select
-          aria-label="选择引用文献"
-          value={refId}
-          onChange={(e) => setRefId(e.target.value)}
-        >
-          <option value="">插入引用…</option>
-          {refs.map((r: Row) => (
-            <option key={r.id} value={r.id}>
-              {parse(r.metadata).title ?? "未命名"}
-            </option>
-          ))}
-        </select>
-        <button
-          title="插入所选引用"
-          disabled={!refId}
-          onClick={() =>
-            editor
-              ?.chain()
-              .focus()
-              .insertContent({
-                type: "citation",
-                attrs: { citationId: refId, nodeId: crypto.randomUUID() },
-              })
-              .run()
-          }
-        >
-          <Link size={16} />
-        </button>
-        <button title="保存" onClick={() => saveNow()}>
-          <Save size={16} />
-        </button>
-      </div>
-      {(draftStorageError || status.startsWith("保存失败")) && (
-        <div className="warning" role="alert">
-          <p>{draftStorageError || status}</p>
-          <Button onClick={() => void saveNow()}>重试保存</Button>
-          <Button
-            onClick={() =>
-              downloadDraft(content.section.id, editorRef.current?.getJSON())
-            }
-          >
-            下载草稿副本
-          </Button>
-        </div>
-      )}
-      <div className="paper-canvas">
-        <SentenceLocator
-          pid={pid}
-          revisionId={revision.current}
-          editor={editor}
-          disabled={dirty.current}
-        />
-        <EditorContent editor={editor} />
-      </div>
-      <EditorTools
-        pid={pid}
-        sectionId={content.section.id}
-        editor={editor}
-        getRevision={() => revision.current}
-        ensureSaved={saveNow}
-        assets={artifacts}
-        files={liveInputs.data?.materials || []}
-        onDocumentAdopted={(saved) => {
-          revision.current = saved.id;
-          seenRevisions.current.add(saved.id);
-          dirty.current = false;
-          editor?.commands.setContent(editorDocument(parse(saved.document)), {
-            emitUpdate: false,
-          });
-          localStorage.removeItem("paper_emergency_" + content.section.id);
-          updateState("已保存");
-          setContextRevision((value) => value + 1);
-          refresh();
-        }}
-        onArtifact={(artifact) => {
-          artifactImages[artifact.artifact_id] = apiUrl(
-            `/projects/${pid}/studio/assets/${artifact.artifact_id}`,
-          );
-          window.dispatchEvent(new Event("paper-figure-index"));
-          refresh();
-        }}
-      />
-      <div className="actions" style={{ padding: "12px 20px" }}>
-        <Button
-          onClick={async () => {
-            if (await saveNow())
-              await act(
-                () =>
-                  send("/sections/" + content.section.id + "/reviewed", {
-                    revision_id: revision.current,
-                    note: "用户在工作台审阅当前版本",
-                  }),
-                "已记录当前正文版本的人工审阅",
-              );
-          }}
-        >
-          登记本节人工审阅
-        </Button>
-      </div>
-      <div className="editor-stats">
-        <span>
-          约 {words || content.revision?.text?.length || 0} 字符 · 目标{" "}
-          {content.section.target_words}
-        </span>
-        <span>{locks.length} 个锁定段落</span>
-      </div>
-      <div className="inline-resource">
-        <select
-          aria-label="选择图表交叉引用"
-          value={crossTarget}
-          onChange={(e) => setCrossTarget(e.target.value)}
-        >
-          <option value="">选择图表交叉引用…</option>
-          {(figureIndex.data?.figures ?? []).map((row: Row) => (
-            <option
-              key={row.section_id + ":" + row.node_id}
-              value={row.section_id + ":" + row.node_id}
             >
-              {row.label} {row.caption || "【题名待补】"}
-            </option>
-          ))}
-        </select>
-        <Button
-          disabled={!crossTarget}
-          onClick={() => {
-            const split = crossTarget.indexOf(":"),
-              targetSectionId = crossTarget.slice(0, split),
-              targetId = crossTarget.slice(split + 1);
-            if (
-              !editor
-                ?.chain()
-                .focus()
-                .insertContent({
-                  type: "crossReference",
-                  attrs: {
-                    targetSectionId,
-                    targetId,
-                    nodeId: crypto.randomUUID(),
-                  },
-                })
-                .run()
-            )
-              notify("请将光标放入可编辑的正文段落后插入引用", true);
-          }}
-        >
-          插入图表引用
-        </Button>
-        <select
-          aria-label="选择关联事实"
-          value={factId}
-          onChange={(e) => setFactId(e.target.value)}
-        >
-          <option value="">关联研究事实…</option>
-          {facts?.map((f: Row) => (
-            <option key={f.id} value={f.id}>
-              {f.label}
-            </option>
-          ))}
-        </select>
-        <Button
-          disabled={!factId}
-          onClick={() => {
-            if (!editor?.isActive("paragraph")) {
-              notify("请先将光标放入正文段落", true);
-              return;
-            }
-            const current = editor.getAttributes("paragraph").factIds ?? [];
-            editor
-              .chain()
-              .focus()
-              .updateAttributes("paragraph", {
-                factIds: Array.from(new Set([...current, factId])),
-              })
-              .run();
-            notify("研究事实已关联到当前段落");
-          }}
-        >
-          关联事实
-        </Button>
-        <select
-          aria-label="选择研究图表"
-          value={figureId}
-          onChange={(e) => setFigureId(e.target.value)}
-        >
-          <option value="">选择已上传图表…</option>
-          {artifacts
-            .filter((a: Row) => a.kind === "figure")
-            .map((a: Row) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-        </select>
-        <Button
-          disabled={!figureId}
-          onClick={() => {
-            const a = artifacts.find((x: Row) => x.id === figureId);
-            editor
-              ?.chain()
-              .focus()
-              .insertContent({
-                type: "figure",
-                attrs: {
-                  artifactId: a.id,
-                  caption: a.name,
-                  nodeId: crypto.randomUUID(),
-                },
-              })
-              .run();
-          }}
-        >
-          <Image size={15} />
-          插图
-        </Button>
-        <Button
-          onClick={async () => {
-            const expression = prompt("输入LaTeX公式（转换为可编辑Word公式）");
-            if (!expression) return;
-            const converted = await act(
-              () => send("/advanced/math/convert", { latex: expression }),
-              "已转换为原生Word公式",
-            );
-            if (converted)
-              editor
-                ?.chain()
-                .focus()
-                .insertContent({
-                  type: "formula",
-                  attrs: {
-                    expression,
-                    latex: expression,
-                    omml: converted.omml,
-                    nodeId: crypto.randomUUID(),
-                  },
-                })
-                .run();
-          }}
-        >
-          公式
-        </Button>
-        <Button
-          onClick={() => {
-            const text = prompt("输入当前文字位置的脚注内容");
-            if (text)
-              editor
-                ?.chain()
-                .focus()
-                .insertContent({
-                  type: "footnote",
-                  attrs: { noteText: text, nodeId: crypto.randomUUID() },
-                })
-                .run();
-          }}
-        >
-          脚注
-        </Button>
-      </div>
+              公式
+            </Button>
+            <Button
+              onClick={() => {
+                const text = prompt("输入当前文字位置的脚注内容");
+                if (text)
+                  editor
+                    ?.chain()
+                    .focus()
+                    .insertContent({
+                      type: "footnote",
+                      attrs: { noteText: text, nodeId: crypto.randomUUID() },
+                    })
+                    .run();
+              }}
+            >
+              脚注
+            </Button>
+          </div>
+        </>
+      )}
     </>
   );
 }

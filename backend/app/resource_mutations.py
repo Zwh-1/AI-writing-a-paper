@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 """Commit editable source state, its history and derived evidence together."""
 from fastapi import HTTPException
 from . import db, documents, parsers, security
@@ -18,6 +20,10 @@ def patch_file(fid,values):
     previous=file_record(fid)
     changes={key:value for key,value in values.items() if value!=previous[key]}
     if not changes:return previous
+    if changes.get('active') == 0 and previous['id'] not in _MANAGED_DEACTIVATION.get():
+        from .literature_library import managed
+        if managed(previous):
+            raise HTTPException(409, '管理式文献须通过影响预览与确认流程停用')
     db.execute('UPDATE files SET '+','.join(key+'=?' for key in changes)+' WHERE id=?',(*changes.values(),fid))
     if 'role' in changes:
         db.execute('UPDATE sources SET kind=? WHERE file_id=? AND kind=?',
@@ -95,3 +101,13 @@ def save_fact(pid,values,fid=None):
         changed(pid,'fact',fid,'研究事实已修改，复用内容需复查')
     db.audit(pid,'fact_updated' if 'previous' in locals() else 'fact_created',{'fact_id':fid})
     return db.one('SELECT * FROM facts WHERE id=?',(fid,))
+_MANAGED_DEACTIVATION = ContextVar('managed_literature_deactivation', default=frozenset())
+
+@contextmanager
+def managed_deactivation(fid):
+    current = _MANAGED_DEACTIVATION.get()
+    token = _MANAGED_DEACTIVATION.set(current | {fid})
+    try:
+        yield
+    finally:
+        _MANAGED_DEACTIVATION.reset(token)

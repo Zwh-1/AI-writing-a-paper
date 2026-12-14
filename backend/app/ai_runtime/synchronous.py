@@ -24,8 +24,12 @@ def execute(task, operation):
             result=operation(current)
             from ..documents import plain
             valid=isinstance(result,dict) and bool(result.get('document')) and bool(plain(result['document']).strip())
-            transition(current['id'],current['attempt'],'running',status='succeeded' if valid else 'failed',
+            from ..task_transitions import assert_current
+            with db.transaction():
+                assert_current(current)
+                committed=transition(current['id'],current['attempt'],'running',status='succeeded' if valid else 'failed',
                        result=db.dumps(result),error=None if valid else '写作未形成有效正文候选',lease_until=None)
+                if not committed:raise InterruptedError('当前任务已停止')
             return result
     except Exception as error:
         from ..summary_billing import BudgetExceeded

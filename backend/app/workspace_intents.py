@@ -7,6 +7,9 @@ def create(pid, body):
     section=security.require_section(body.get('section_id',''))
     if section['project_id']!=pid:raise HTTPException(404,'目标章节不属于项目')
     asset=asset_service.get(pid,body.get('artifact_id',''))
+    if asset['kind'] in ('figure','table'):
+        from .visual_reuse import require as require_reuse
+        require_reuse(pid,asset['id'],asset['asset_version_id'],section['id'])
     expected=body.get('base_revision_id',section['current_revision_id'])
     if expected!=section['current_revision_id']:raise HTTPException(409,'目标正文已更新')
     previous=db.one("SELECT * FROM workspace_intents WHERE project_id=? AND section_id=? AND artifact_id=? AND asset_version_id=? AND state='pending'",(pid,section['id'],asset['id'],asset['asset_version_id']))

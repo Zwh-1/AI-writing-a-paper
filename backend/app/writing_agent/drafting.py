@@ -79,4 +79,7 @@ def document(data,current=None,targets=None,locks=None,references=None,evidence_
         from ..paper_plan_runtime import review_document,arrange_document
         result=arrange_document(task,context['section'],result,draft,new_paragraph_ids,manifest,context)
         review_document(task,context['section'],result,context,manifest)
+    if (manifest or {}).get('selection_scope'):
+        from ..writing_task_context import verify_candidate
+        verify_candidate(result,current,manifest['selection_scope'])
     return result,draft

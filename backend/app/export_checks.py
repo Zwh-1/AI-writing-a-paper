@@ -2,9 +2,22 @@
 from . import db
 from .security import require_project
 
+def ordered_citations(sections,revisions,rows):
+    from .documents import nodes
+    from .citation_placement import normalize_document_citations
+    by_node={(r['revision_id'],r['node_id']):r for r in rows}
+    ordered=[]
+    for section in sections:
+        rev=revisions.get(section['id'])
+        if not rev:continue
+        for node in nodes(normalize_document_citations(db.loads(rev['document'],{}))):
+            if node['type']!='citation':continue
+            attrs=node['attrs'];row=by_node.get((rev['id'],attrs['nodeId']))
+            if row and row['reference_id']==attrs['citationId']:ordered.append(row)
+    return ordered
+
 def freeze(pid):
-    with db.connect() as c:
-        c.execute('BEGIN')
+    with db.transaction() as c:
         project=c.execute('SELECT * FROM projects WHERE id=?',(pid,)).fetchone()
         if not project:raise ValueError('项目不存在')
         project=dict(project);sections=[dict(x) for x in c.execute("SELECT * FROM sections WHERE project_id=? AND state!='archived' ORDER BY position",(pid,))];revisions={}
@@ -30,10 +43,14 @@ def freeze(pid):
         settings['academic_standards:'+pid]=resolve_standards(settings.get('academic_standards:'+pid))
         findings=[dict(x) for x in c.execute("SELECT * FROM findings WHERE project_id=? AND status!='superseded'",(pid,))];facts=[dict(x) for x in c.execute('SELECT * FROM facts WHERE project_id=?',(pid,))];files=[dict(x) for x in c.execute('SELECT id,sha256,name,active,egress,role FROM files WHERE project_id=?',(pid,))]
         knowledge_links=[dict(x) for x in c.execute('SELECT l.* FROM citation_knowledge_links l JOIN citations ci ON ci.id=l.citation_id JOIN sections s ON s.current_revision_id=ci.revision_id WHERE s.project_id=?',(pid,))]
-        knowledge_units={x['id']:dict(x) for x in c.execute('SELECT u.*,p.file_id,p.file_hash,p.engine,p.strategy FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=?',(pid,))}
+        from .documents import nodes
+        attrs=[n.get('attrs',{}) for r in revisions.values() for n in nodes(db.loads(r['document'],{}))]
+        linked_units={r['unit_id'] for r in knowledge_links}|{k for a in attrs for k in a.get('knowledgeUnitIds',[])}
+        knowledge_units={x['id']:dict(x) for x in c.execute('SELECT u.*,p.file_id,p.file_hash,p.engine,p.strategy FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=? AND u.id IN (SELECT value FROM json_each(?))',(pid,db.dumps(sorted(linked_units))))}
         knowledge_checks=[dict(x) for x in c.execute('SELECT * FROM knowledge_claim_checks WHERE project_id=?',(pid,))]
         reading_links=[dict(x) for x in c.execute('SELECT l.* FROM citation_reading_links l JOIN citations ci ON ci.id=l.citation_id JOIN sections s ON s.current_revision_id=ci.revision_id WHERE s.project_id=?',(pid,))]
-        reading_records={x['id']:dict(x) for x in c.execute('SELECT * FROM document_readings WHERE project_id=?',(pid,))}
+        linked_readings={r['reading_id'] for r in reading_links}|{k for a in attrs for k in a.get('documentReadingIds',[])}
+        reading_records={x['id']:dict(x) for x in c.execute('SELECT * FROM document_readings WHERE project_id=? AND id IN (SELECT value FROM json_each(?))',(pid,db.dumps(sorted(linked_readings))))}
         for identity,record in reading_records.items():
             record['passages']=[dict(x) for x in c.execute('SELECT * FROM document_reading_passages WHERE reading_id=? ORDER BY created_at,id',(identity,))]
             record['findings']=[dict(x) for x in c.execute('SELECT * FROM document_reading_findings WHERE reading_id=? ORDER BY created_at,rowid',(identity,))]
@@ -44,7 +61,9 @@ def freeze(pid):
         evidence_ids={eid for revision in revisions.values() for node in nodes(db.loads(revision['document'],{})) for eid in node.get('attrs',{}).get('evidenceIds',[])}
         project_evidence={identity:dict(c.execute('SELECT * FROM evidence_items WHERE id=? AND project_id=?',(identity,pid)).fetchone()) for identity in evidence_ids if c.execute('SELECT id FROM evidence_items WHERE id=? AND project_id=?',(identity,pid)).fetchone()}
         graph_wiki=freeze_knowledge(c,pid,revisions)
-        c.commit()
+        cites=ordered_citations(sections,revisions,cites)
+        for table, columns in [('writing_project_state','*'),('evidence_items','id,kind,origin_type,origin_id,origin_version,locator_json,payload_hash,validity')]:
+            research_trace[table]=[dict(r) for r in c.execute('SELECT '+columns+' FROM '+table+' WHERE project_id=?',(pid,))]
     return {'research_trace':research_trace,'project':project,'sections':sections,'revisions':revisions,'references':refs,'citations':cites,'artifacts':artifacts,'package':dict(package) if package else None,'settings':settings,'findings':findings,'facts':facts,'file_versions':files,'knowledge_units':knowledge_units,'knowledge_links':knowledge_links,'knowledge_claim_checks':knowledge_checks,'document_readings':reading_records,'citation_reading_links':reading_links,'material_usages':material_uses,'material_profiles':material_profiles,'reading_citation_reviews':reading_reviews,'project_evidence':project_evidence,'graph_wiki':graph_wiki,'created_at':db.now()}
 
 def freeze_knowledge(connection,pid,revisions):
@@ -124,7 +143,9 @@ def check_docx(path,fmt,section_index=None):
     from .rule_docx_checks import check as effective_check
     effective=effective_check(path,fmt,section_index)
     result.extend(effective['checks'])
-    return {'effective_properties':effective,'artifact_sha256':effective['artifact_sha256'],'unknown':effective['unknown'],'checks':result,'pass':sum(x['result']=='pass' for x in result),'fail':sum(x['result']=='fail' for x in result),
+    from .table_integrity import check_docx_content
+    content_quality=check_docx_content(path)
+    return {'table_content_quality':content_quality,'effective_properties':effective,'artifact_sha256':effective['artifact_sha256'],'unknown':effective['unknown'],'checks':result,'pass':sum(x['result']=='pass' for x in result),'fail':sum(x['result']=='fail' for x in result),
             'delivery':delivery,'visual_verification':'unknown','page_count_verification':'unknown'}
 
 def markdown_document(doc,figure_rows=None,section_id=None):
@@ -158,6 +179,9 @@ def markdown_document(doc,figure_rows=None,section_id=None):
         kind=n['type'];attrs=n.get('attrs',{})
         from .documents import normalize_workflow_terms
         if kind=='heading':return '#'*min(int(attrs.get('level',2))+1,6)+' '+inline(n)
+        if kind=='codeBlock':
+            from .manuscript_markdown import block as code_block
+            return code_block(n)
         if kind=='paragraph':return inline(n)
         if kind=='formula':return '$$\n'+(attrs.get('latex') or attrs.get('expression',''))+'\n$$'
         if kind=='figure':

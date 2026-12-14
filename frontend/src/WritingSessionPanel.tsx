@@ -1,3 +1,4 @@
+import WritingPreview from './writing/WritingPreview';
 import ResearchRunPanel from './research/ResearchRunPanel';
 import {useEffect,useRef,useState} from 'react';
 import {api} from './client';
@@ -19,6 +20,7 @@ export default function WritingSessionPanel({pid,sessionId,epoch,onChange,onErro
   const inProgress=['queued','running'].includes(session.status);
   const materialBundles=(session.steps??[]).flatMap((step:Row)=>step.output?.material_bundles??step.output?.result?.material_bundles??[]).filter((value:Row,index:number,all:Row[])=>all.findIndex((other:Row)=>other.bundle_id===value.bundle_id)===index);
   return <div className="wa-stack"><section className="wa-card"><div className="wa-row"><h3>{label(session.status)}</h3><span>请求 {session.budget.requests} 次；费用/预留 {Number(session.budget.charged??0).toFixed(4)}</span></div>
+    {session.steps.filter((s:Row)=>s.task_id && (s.stage==='draft'||s.state==='running')).map((s:Row)=><WritingPreview key={s.task_id} tid={s.task_id} pid={pid} sessionId={sessionId}/>)}
     {candidate?.decision?.draft_field_corrections?.length>0&&<p className="wa-notice">候选中的源码依据编号已作为待核验的来源关联保留，没有作为文献引用使用。正文未因此改写，支持性仍需逐句核对。</p>}
     <ResearchRunPanel pid={pid} sectionId={session.section_id} settings={false}/><ol className="wa-steps">{session.steps.map((s:Row)=><li key={s.id}><strong>{label(s.stage)}</strong><span>{label(s.state)}</span>{s.error&&<p role="alert">{s.error.message}</p>}{s.stage==='judgment'&&s.output?.judgment&&<details><summary>事实与结论判定</summary>{s.output.judgment.claims.map((c:Row)=><article key={c.local_id}><p>{c.statement}</p><p>条件：{c.conditions.join('；')||'未登记'}</p><p>尚不能推出：{c.not_established.join('；')||'未登记'}</p></article>)}<p>缺口：{s.output.judgment.missing_evidence.join('；')||'未列缺口，仍需核验正文'}</p></details>}{s.output?.result?.findings?.length>0&&<details><summary>本阶段核验记录（{s.output.result.findings.length} 项）</summary><ul>{s.output.result.findings.map((f:Row,i:number)=><li key={i}>{f.message}</li>)}</ul></details>}</li>)}</ol>
     <div className="wa-actions"><button disabled={busy||session.status==='completed'||session.status==='cancelled'} onClick={()=>void act(()=>post(pid,`/writing-sessions/${sessionId}/cancel`))}>取消后续步骤</button><button disabled={busy||!['failed','budget_blocked'].includes(session.status)} onClick={()=>void act(()=>post(pid,`/writing-sessions/${sessionId}/resume`))}>恢复允许重试的步骤</button></div>

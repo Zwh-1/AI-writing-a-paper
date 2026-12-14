@@ -25,6 +25,9 @@ def seed(c, monkeypatch, statements=None):
     from app.source_payload import source_hash
     with_hash=db.one('SELECT s.*,f.sha256 AS file_sha256 FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=?',(source['id'],))
     db.execute('INSERT INTO rule_work_items(project_id,item_key,source_id,source_hash,part_start,part_end,version,state,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',(pid,db.uid(),source['id'],source_hash(with_hash),0,len(source['text']),'synthetic','completed_with_rules',db.now()))
+    from app.rule_extraction_coverage import VERSION as coverage_version
+    proof={'schema':coverage_version,'complete':True,'covered_unit_ids':[u['unit_id'] for u in rule_pipeline.extraction_units(source)],'missing_units':[],'dispositions':[],'semantic_satisfaction':False}
+    db.execute('UPDATE rule_work_items SET result=? WHERE project_id=?',(db.dumps({'coverage':proof}),pid))
     monkeypatch.setattr(security,'key_status',lambda *a,**k:{'configured':True})
     monkeypatch.setattr(provider,'get_key',lambda:'synthetic-autopilot-key')
     monkeypatch.setattr(rule_pipeline,'extract_ai',lambda *a,**k:{'complete':True})
@@ -75,9 +78,11 @@ def test_autopilot_classifies_confirmed_pending_rules_and_publishes_without_huma
     assert [item['stage'] for item in calls]==['materials','rules']
 
 
-def test_ratio_is_strictly_greater_than_95_and_never_uses_manual_confirmation_as_ai_evidence(client,monkeypatch):
+def test_target_is_full_coverage_and_never_uses_manual_confirmation_as_ai_evidence(client,monkeypatch):
     assert not auto.measured(20,19,19)['target_met']
-    assert auto.measured(21,20,20)['target_met']
+    assert not auto.measured(21,20,20)['target_met']
+    assert auto.measured(21,21,21)['target_met']
+    assert auto.measured(21,20,20)['minimum_for_target']==21
     assert auto.measured(20,19,19)['minimum_for_target']==20
     pid,f,ids=seed(client,monkeypatch)
     report=auto.report(pid)
@@ -122,7 +127,7 @@ def test_low_confidence_and_missing_evidence_do_not_count_as_automatic_completio
 
 
 def test_advisory_conflicts_are_decided_by_ai_and_kept_as_alternative_references(client,monkeypatch):
-    pid,f,ids=seed(client,monkeypatch,['参考文献至少10篇。','参考文献至少20篇。']);calls=[]
+    pid,f,ids=seed(client,monkeypatch,['正文必须不少于1000字。','正文必须不超过500字。']);calls=[]
     monkeypatch.setattr(tasks,'model_call',fake_model(calls))
     job=run(client,pid)
     assert all(item['stage']!='conflicts' for item in calls)  # Reuse the individually grounded AI decisions for equivalent policy handling.
@@ -220,10 +225,11 @@ def test_parallel_file_workers_are_bounded_and_share_the_parent_budget(client,mo
     for n in range(3):file(client,pid,f'第{n}份资料：论文必须列出来源。',role='rules')
     parent=tasks.enqueue(pid,auto.KIND,{'automatic':True,'budget_limit':5,'provider_profile':'primary'})
     p={**db.loads(parent['payload']),'review_existing_only':True};job_id=rule_pipeline.ensure_job(parent,p)
-    lock=threading.Lock();state={'active':0,'peak':0};seen=[]
+    lock=threading.Lock();state={'active':0,'peak':0};seen=[];barrier=threading.Barrier(3)
     def extract(child,payload):
-        with lock:state['active']+=1;state['peak']=max(state['peak'],state['active']);seen.append((child,payload))
-        time.sleep(.02)
+        with lock:
+            state['active']+=1;state['peak']=max(state['peak'],state['active']);seen.append((child,payload));ordinal=len(seen)
+        if ordinal<=3:barrier.wait(timeout=30)
         with lock:state['active']-=1
         return {'complete':True,'processed_source_units':len(payload['source_ids']),'unresolved_items':[]}
     monkeypatch.setattr(rule_pipeline,'extract_ai',extract)
@@ -262,3 +268,27 @@ def test_broad_context_citation_can_be_narrowed_only_to_the_unchanged_complete_c
     saved=auto.receipt(pid,'rule',ids[0])
     assert saved['quote']=='固定行距22pt。' and saved['context_quote']==source['text']
     assert db.one('SELECT statement FROM rules WHERE id=?',(ids[0],))['statement']=='固定行距22pt。'
+
+
+def test_compatible_course_minimums_are_not_fabricated_as_a_conflict(client,monkeypatch):
+    pid,f,ids=seed(client,monkeypatch,['参考文献至少10篇。','参考文献至少20篇。']);calls=[]
+    monkeypatch.setattr(tasks,'model_call',fake_model(calls))
+    run(client,pid)
+    assert all(db.one('SELECT state FROM rules WHERE id=?',(rid,))['state']=='machine_verified' for rid in ids)
+    from app import rules
+    assert not rules.conflicts(pid)
+
+
+def test_saved_material_statistics_are_checkpointed_before_rule_extraction(client,monkeypatch):
+    pid,f,ids=seed(client,monkeypatch);calls=[];seen=[]
+    monkeypatch.setattr(tasks,'model_call',fake_model(calls))
+    task=tasks.enqueue(pid,auto.KIND,{'budget_limit':5,'auto_publish':False})
+    db.execute("UPDATE tasks SET status='running',attempt=1 WHERE id=?",(task['id'],))
+    task=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
+    def extract(parent,payload,job_id,sources):
+        saved=db.loads(db.one('SELECT result FROM tasks WHERE id=?',(parent['id'],))['result'])
+        assert saved['materials']['automatic_completed']==1 and saved['materials']['total']==1
+        seen.append(True);return {'complete':True,'unresolved_items':[]}
+    monkeypatch.setattr(auto,'parallel_extract',extract)
+    auto._process(task,db.loads(task['payload']))
+    assert seen==[True]

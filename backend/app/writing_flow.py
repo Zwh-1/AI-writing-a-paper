@@ -419,6 +419,7 @@ def _cached_call_locked(task, system, context, manifest, *, stage, index=0):
     stable_context=stable_input(context)
     request_hash = digest([VERSION, system, stable_context, manifest.get('rule_package_id'),
                            provider.config(), stage, index,manifest.get('request_options')])
+    reuse_started=time.perf_counter()
     input_manifest=_cached_input_manifest(manifest)
     content_hash=digest(['writing.flow.request_content.v1',system,stable_context,
                          input_manifest,stage,index])
@@ -459,6 +460,8 @@ def _cached_call_locked(task, system, context, manifest, *, stage, index=0):
             # to pass current file, permission, source-version and rule gates.
             tasks._validate_model_source_inputs(task['project_id'],meta)
             tasks._validate_model_presend(task,meta)
+            from .ai_runtime.telemetry import record
+            record(task,stage,'response_reuse','completed',(time.perf_counter()-reuse_started)*1000,reused=True,run_id=run['id'],section_id=manifest.get('section_id'))
             db.audit(task['project_id'],'writing_response_cache_reused',{
                 'task_id':task['id'],'run_id':run['id'],'stage':stage,'index':index,'layout':layout,
                 'http_requests_avoided':1,'new_budget_reserved':0})
@@ -1568,7 +1571,7 @@ def _revision_patch_available_context(context, candidate, issues, iteration, pat
     retained = {'project', 'section', 'section_contract', 'thesis_core', 'operation', 'instruction',
                 'rule_applications',
                 'terminology', 'outline', 'scope', 'writing_brief', 'operation_goal',
-                'paper_plan', 'paper_revision', 'paper_writing_policy',
+                'paper_plan', 'citation_plan', 'reference_plan', 'paper_revision', 'paper_writing_policy',
                 'sources', 'project_evidence', 'knowledge_units', 'facts', 'document_readings',
                 'references', 'chapter_materials', 'available_visuals', 'candidate_to_repair', 'repair_findings', 'repair_iteration',
                 'repair_policy', 'revision_patch_contract', 'evidence_gaps'}

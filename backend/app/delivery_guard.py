@@ -464,7 +464,7 @@ def _isolate_frontmatter(doc):
             if level == 1 and text and not any(key in text for key in frontmatter_titles):
                 chapter_para = child
                 break
-        if chapter_para is not None:
+        if chapter_para is not None and chapter_para.getprevious() is not None:
             # Use python-docx's registered element classes: a plain lxml
             # w:sectPr is not a CT_SectPr and breaks doc.sections afterwards.
             from docx.oxml import OxmlElement

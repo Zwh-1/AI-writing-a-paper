@@ -10,7 +10,11 @@ def task_meaning(plan, identity):
     visuals=[v for v in plan['content']['visuals'] if v['id'] in task['visual_ids']]
     requirements.update(rid for v in visuals for rid in v['requirement_ids'])
     content=plan['content']
-    return digest({'task':task,'requirements':[r for r in content['requirements'] if r['id'] in requirements],
+    from .outline_binding import meaning
+    node=next(n for n in content['nodes'] if n['id']==task['node_id'])
+    bound=meaning(plan,node)
+    if bound:bound.update(heading=node['heading_node_id'],versions={e:plan['lineage'].get('evidence_versions',{}).get(e) for r in content['requirements'] if r['id'] in requirements for e in r['evidence_ids']})
+    return digest({**bound,'task':task,'requirements':[r for r in content['requirements'] if r['id'] in requirements],
         'visuals':visuals,'edges':[e for e in content['edges'] if e['consumer']==identity],
         'research_question':content['research_question'],'work_scope':content['work_scope'],'method':content['abstract_plan']['approach'],
         'terminology':content['terminology'],'rule_package_id':plan['basis']['rule_package_id']})

@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 W='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 
 def extra_blocks(data):
+    from .docx_structure import inline_text
     result=[]
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for name in archive.namelist():
@@ -12,13 +13,13 @@ def extra_blocks(data):
             root=ET.fromstring(archive.read(name));nodes=list(root) if kind in ('footnote','endnote','commentary') else [root]
             for node in nodes:
                 identity=node.get(W+'id','')
-                if identity and identity.lstrip('-').isdigit() and int(identity)<=0:continue
-                paragraphs=[''.join(t.text or '' for t in p.iter(W+'t')) for p in node.iter(W+'p')]
+                if kind in ('footnote','endnote') and (node.get(W+'type') in ('separator','continuationSeparator','continuationNotice') or identity.startswith('-')):continue
+                paragraphs=[inline_text(p) for p in node.iter(W+'p')]
                 text='\n'.join(p for p in paragraphs if p.strip())
                 if text:result.append({'text':text,'kind':kind,'part':name,'note_id':identity,'section_role':'annotation' if kind=='commentary' else kind})
         if 'word/document.xml' in archive.namelist():
             root=ET.fromstring(archive.read('word/document.xml'))
             for i,node in enumerate(root.iter(W+'txbxContent'),1):
-                text='\n'.join(''.join(t.text or '' for t in p.iter(W+'t')) for p in node.iter(W+'p'))
+                text='\n'.join(inline_text(p) for p in node.iter(W+'p'))
                 if text.strip():result.append({'text':text,'kind':'textbox','part':'word/document.xml','note_id':str(i),'section_role':'textbox'})
     return result

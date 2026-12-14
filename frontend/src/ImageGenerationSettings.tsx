@@ -76,7 +76,7 @@ export default function ImageGenerationSettings({
   const content = (
     <>
       <p className="muted mb">
-        图片生成和编辑固定使用 gpt-image-2。生图 key 单独通过 Windows DPAPI
+        默认优先使用 ChatGPT 图片 API（gpt-image-2），成功即停止。只有同一图片任务明确失败5次后，才允许使用设置的回退方式。超时或费用结果未知时暂停核对。生图 key 单独通过 Windows DPAPI
         加密保存；留空保存会保留原 key。
       </p>
       {error && (
@@ -98,6 +98,26 @@ export default function ImageGenerationSettings({
         >
           <fieldset className="settings-fieldset" disabled={busy}>
             <div className="form-grid">
+              <label className="field">
+                默认图片生成方式
+                <select aria-label="默认图片生成方式" value={cfg.default_method ?? "chatgpt"}
+                  onChange={(e) => setCfg({ ...cfg, default_method: e.target.value })}>
+                  <option value="chatgpt">ChatGPT 优先（默认）</option>
+                  <option value="structured">文字模型生成结构并绘图</option>
+                </select>
+              </label>
+              <label className="field">
+                ChatGPT 失败后处理
+                <select aria-label="ChatGPT 失败后处理" value={cfg.fallback_method ?? "structured"}
+                  onChange={(e) => setCfg({ ...cfg, fallback_method: e.target.value })}>
+                  <option value="structured">明确失败5次后使用结构绘图</option>
+                  <option value="none">停止并提示，不使用其他方式</option>
+                </select>
+              </label>
+              <label className="field">
+                ChatGPT 失败回退阈值
+                <input aria-label="ChatGPT 失败回退阈值" value="5次明确失败" readOnly />
+              </label>
               <label className="field">
                 生图 API 地址
                 <input
@@ -122,7 +142,7 @@ export default function ImageGenerationSettings({
                 />
               </label>
               <label className="field">
-                生图模型
+                ChatGPT 图片 API 模型
                 <input aria-label="生图模型" value="gpt-image-2" readOnly />
               </label>
               <label className="field">

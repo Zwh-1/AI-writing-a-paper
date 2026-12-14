@@ -28,7 +28,8 @@ def target_groups(section):
     return scoped | requested_groups
 
 
-def _core_fields(table, limit=10):
+def _core_fields(table, limit=None):
+    if limit is None:return list(table['fields'])
     required=set(table['primary_key'])
     for key in table['unique_keys']:required.update(key)
     for foreign in table['foreign_keys']:required.update(foreign['columns'])
@@ -81,19 +82,26 @@ def build(section,materials):
             if any(len(field['data_type'])>900 for field in fields):continue
             compound_pk=len(table['primary_key'])>1
             def constraints(field):
-                return ' / '.join({'PK':'联合主键成员' if compound_pk else '主键',
+                basic=' / '.join({'PK':'联合主键成员' if compound_pk else '主键',
                                    'FK':'外键','UNIQUE':'唯一','NOT NULL':'非空',
-                                   'AUTO_INCREMENT':'自增'}.get(c,c) for c in field['constraints']) or '—'
+                                   'AUTO_INCREMENT':'自增'}.get(c,c) for c in field['constraints'])
+                groups=[]
+                if compound_pk and field['name'] in table['primary_key']:groups.append('联合主键（'+', '.join(table['primary_key'])+'）')
+                groups.extend('联合唯一（'+', '.join(key)+'）' for key in table['unique_keys'] if len(key)>1 and field['name'] in key)
+                for fk in table['foreign_keys']:
+                    if field['name'] in fk['columns']:
+                        groups.append('外键（'+', '.join(fk['columns'])+'）引用 '+fk['target_table']+'（'+', '.join(fk['target_columns'])+'）')
+                return '；'.join([item for item in [basic,*groups] if item]) or '未声明'
             headers=['字段','数据类型','约束','默认值']
             if any(field.get('comment') for field in fields):headers.append('说明')
             rows=[]
             for field in fields:
-                row=[field['name'],field['data_type'],constraints(field),field.get('default') or '—']
-                if len(headers)==5:row.append(field.get('comment') or '—')
+                row=[field['name'],field['data_type'],constraints(field),str(field['default']) if field.get('default') not in (None,'') else '未声明']
+                if len(headers)==5:row.append(field.get('comment') or '未提供')
                 rows.append(row)
             note=_constraint_note(table)
             if len(fields)<len(table['fields']):note=('仅列关键字段，完整定义见建表源码。'+note)
-            spec={'kind':'three_line_table','title':table['name']+'表关键字段设计',
+            spec={'kind':'three_line_table','title':table['name']+'表字段设计',
                   'headers':headers,'rows':rows,'note':note}
             add('database',spec,[table],
                 '解释'+table['name']+'关键字段承担的业务信息、标识与约束选择；联合约束按字段组分析，不把成员当作单列唯一。',

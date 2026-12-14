@@ -10,10 +10,15 @@ router = APIRouter()
 GOALS = {'quick_write', 'full_article', 'research'}
 
 
+def _complete_record(record):
+    # Read compatibility must not rewrite a historical revision or frozen task.
+    return {**record, 'data':{'goal':'quick_write','section_id':None,'file_ids':[],**record['data']}}
+
+
 def get(pid, identity):
     if not isinstance(identity, str) or not identity:
         raise HTTPException(422, '调查会话标识无效')
-    return records.get(pid, identity, 'investigation')
+    return _complete_record(records.get(pid, identity, 'investigation'))
 
 
 def _validate(pid, data, remote=False):
@@ -39,7 +44,7 @@ def _validate(pid, data, remote=False):
 
 @router.get('/projects/{pid}/investigations')
 def list_sessions(pid: str):
-    return list(reversed(records.list_records(pid, 'investigation')))
+    return [_complete_record(record) for record in reversed(records.list_records(pid, 'investigation'))]
 
 
 @router.post('/projects/{pid}/investigations')

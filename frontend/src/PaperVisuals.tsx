@@ -17,6 +17,8 @@ import ImageGenerationSettings from "./ImageGenerationSettings";
 import FigureStandardsPanel from "./FigureStandardsPanel";
 import PythonFigures from './assets/PythonFigures';
 import "./paperVisuals.css";
+import VisualQualityReport from "./visuals/VisualQualityReport";
+import HistoricalVisualCheck from "./visuals/HistoricalVisualCheck";
 
 type Row = Record<string, any>;
 const defaultDelivery = { width_mm: 150, minimum_text_pt: 7, target_dpi: 300, unit: "", x_label: "", y_label: "", legend: "" };
@@ -98,6 +100,7 @@ function Studio({
   const [context, setContext] = useState<Row>({});
   const [task, setTask] = useState<Row | null>(null);
   const [candidateTask, setCandidateTask] = useState("");
+  const [candidateChecks, setCandidateChecks] = useState<Row | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -194,6 +197,7 @@ function Studio({
     instruction,
     missing,
     candidateTask,
+    candidateChecks,
     undoCode,
     imageTitle,
     explanation,
@@ -219,6 +223,7 @@ function Studio({
             instruction: draft.instruction,
             missing: draft.missing,
             candidateTask: draft.candidateTask,
+            candidateChecks: draft.candidateChecks,
             undoCode: draft.undoCode,
             imageTitle: draft.imageTitle,
             explanation: draft.explanation,
@@ -286,6 +291,7 @@ function Studio({
     setInstruction(draft?.instruction ?? "");
     setMissing(draft?.missing ?? []);
     setCandidateTask(draft?.candidateTask ?? "");
+    setCandidateChecks(draft?.candidateChecks ?? null);
     setUndoCode(draft?.undoCode ?? "");
     setImageTitle(draft?.imageTitle ?? "");
     setExplanation(draft?.explanation ?? assetMeta.explanation ?? "");
@@ -325,6 +331,7 @@ function Studio({
     instruction,
     missing,
     candidateTask,
+    candidateChecks,
     undoCode,
     imageTitle,
     explanation,
@@ -521,7 +528,7 @@ function Studio({
               ...rows.filter((a) => a.id !== asset.id),
             ]);
             setMessage(
-              "gpt-image-2 图片已生成，请对照目标段落、必需标签和图后说明核对后插入。",
+              candidate.image_fallback ? "ChatGPT 明确失败5次，已按设置使用结构绘图，请核对后插入。" : "gpt-image-2 图片已生成，请对照目标段落、必需标签和图后说明核对后插入。",
             );
             onSaved();
             return;
@@ -531,6 +538,7 @@ function Studio({
           setSaved(null);
           setSavedCode("");
           setMissing(candidate.missing_materials ?? []);
+          setCandidateChecks({spec:candidate.spec,checks:candidate.visual_checks});
           setPreview(null);
           mutation.current = true;
           setBusy(true);
@@ -1357,6 +1365,15 @@ function Studio({
                 </div>
               )}
             </div>
+            {savedCurrent && saved && <HistoricalVisualCheck pid={pid} asset={saved} sectionId={sectionId} />}
+            {savedCurrent && saved && <div className="pv-output-review">
+              <VisualQualityReport report={read(saved.metadata).visual_checks?.before} phase="before" />
+              <VisualQualityReport report={read(saved.metadata).visual_checks?.after} phase="after" />
+            </div>}
+            {!savedCurrent && candidateChecks?.checks && JSON.stringify(preview?.spec) === JSON.stringify(candidateChecks.spec) && <div className="pv-output-review">
+              <VisualQualityReport report={candidateChecks.checks.before} phase="before" />
+              <VisualQualityReport report={candidateChecks.checks.after} phase="after" />
+            </div>}
             {nativeImage && (
               <div className="pv-output-review">
                 <h4>图意与插入位置核对</h4>
@@ -1736,6 +1753,8 @@ function Studio({
               {briefPreview && (
                 <details className="pv-brief" open>
                   <summary>本次绘图要求与完整提示词</summary>
+                  <VisualQualityReport report={briefPreview.prompt_checks} phase="before" />
+                  <p>{briefPreview.review_request_count ? "生成后增加 1 次独立视觉审查请求，费用计入任务预算。" : "生成后执行本地检查；没有可用视觉通道时，图中文字与连线保留待核对状态。"}</p>
                   {briefPreview.brief.warnings?.map(
                     (warning: string, index: number) => (
                       <p className="pv-pending" key={index}>

@@ -130,7 +130,7 @@ export function BudgetDialog({
 export default function BudgetEntry() {
   const { pid, tick } = useApp();
   const [open, setOpen] = useState(false);
-  const { data } = useLoad(pid ? "/projects/" + pid + "/budget" : null, tick);
+  const { data } = useLoad(pid ? "/projects/" + pid + "/expense-budget" : null, tick);
   if (!pid) return null;
   const available = Number(data?.available ?? 0);
   const limit = Number(data?.limit ?? 0);

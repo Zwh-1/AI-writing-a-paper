@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.utils import is_body_allowed_for_status_code
 
 
-CAPACITIES = {'business': 16, 'status': 8, 'control': 4, 'health': 2, 'serialization': 4}
+CAPACITIES = {'business': 16, 'status': 8, 'control': 4, 'health': 2, 'serialization': 4, 'recovery': 2}
 _limiters = RunVar('paper_http_io_limiters')
 
 
@@ -92,7 +92,8 @@ def install(app):
         if inspect.iscoroutinefunction(original):coverage['async_routes']+=1;continue
         coverage['sync_routes']+=1
         path=route.path;lane='business'
-        if path.endswith(('/health','/session')):lane='health'
+        if path.endswith('/resume-preflight') and route.methods<={'GET','HEAD'}:lane='recovery'
+        elif path.endswith(('/health','/session')):lane='health'
         elif path.endswith(('/cancel','/stop','/oauth/callback')) or path=='/api/v1/runtime/drain':lane='control'
         elif route.methods<={'GET','HEAD'} and (path=='/api/v1/tasks' or path.startswith('/api/v1/tasks/') or path.startswith('/api/v1/runtime/')):lane='status'
 

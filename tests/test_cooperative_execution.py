@@ -154,7 +154,7 @@ def test_summary_chunks_overlap_then_merge_once(client,monkeypatch):
     configured(monkeypatch);pid=project(client);f=file(client,pid,'第一段说明检索策略，第二段要求核对原文。')
     task=tasks.enqueue(pid,'material_summary',{'file_id':f['id']});db.execute("UPDATE tasks SET status='running',attempt=1 WHERE id=?",(task['id'],));task=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
     barrier=threading.Barrier(2);calls=[]
-    monkeypatch.setattr(summary,'bounded_page_chunks',lambda *a:[[{'page':1,'text':'第一段说明检索策略，'}],[{'page':1,'text':'第二段要求核对原文。','char_start':10}]])
+    monkeypatch.setattr(summary,'bounded_page_chunks',lambda *a,**kw:[[{'page':1,'text':'第一段说明检索策略，'}],[{'page':1,'text':'第二段要求核对原文。','char_start':10}]])
     def model(task,system,user,manifest,*args,**kwargs):
         content=json.loads(user);calls.append(content)
         if 'material_pages' in content:barrier.wait(timeout=4)
@@ -282,7 +282,7 @@ def test_multi_document_summary_shares_leaf_limit_and_updates_file_status(client
     task=db.one('SELECT * FROM tasks WHERE id=?',(result['task_ids'][0],));assert task['kind']=='material_summary_batch'
     assert summary.status(first['id'])['task']['id']==task['id']
     db.execute("UPDATE tasks SET status='running',attempt=1 WHERE id=?",(task['id'],));task=db.one('SELECT * FROM tasks WHERE id=?',(task['id'],))
-    monkeypatch.setattr(summary,'bounded_page_chunks',lambda *a:[[{'page':1,'text':'相同片段一'}],[{'page':1,'text':'相同片段二'}]])
+    monkeypatch.setattr(summary,'bounded_page_chunks',lambda *a,**kw:[[{'page':1,'text':'相同片段一'}],[{'page':1,'text':'相同片段二'}]])
     barrier=threading.Barrier(3);lock=threading.Lock();counts={'active':0,'peak':0,'chunks':0,'total':0}
     def model(task,system,user,manifest,**kwargs):
         content=json.loads(user)

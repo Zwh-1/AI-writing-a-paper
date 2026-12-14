@@ -68,6 +68,9 @@ def export_project(pid,options,tid=None,prepared=None):
     from .export_checks import freeze,check_docx,markdown_document
     writing_report=prepared['writing_report']
     frozen=prepared['snapshot']
+    if not prepared.get('attempt_id') and (submission_ready or options.get('mode') in ('strict','final')):
+        from .citation_audit import validate_frozen
+        validate_frozen(pid,frozen)
     figure_delivery_results=[]
     from .bibliography_format import render as render_reference
     bibliography_version=frozen['settings']['academic_standards:'+pid]['bibliography_version']
@@ -84,12 +87,34 @@ def export_project(pid,options,tid=None,prepared=None):
     # Reapplying them here would silently override mandatory typography.
     bibliography_hyphenation=component_styles.get('references_body',{}).get('auto_hyphenation') is True
     snapshots=[];refs={};artifacts=frozen['artifacts'];numbering={};md=['# '+p['title'],''];package=frozen['package']
+    table_note_changes=[]
+    visual_check_reports=[]
+    reuse_reports=[]
     for s in sections:
         rev=frozen['revisions'].get(s['id'])
         if rev:
             from .citation_placement import normalize_document_citations
-            doc=normalize_document_citations(db.loads(rev['document'],{}));snapshots.append({'section':s,'revision':rev,'document':doc})
+            doc=normalize_document_citations(db.loads(rev['document'],{}))
+            from .export_visuals import normalize_notes
+            doc,note_changes=normalize_notes(doc,bind_ancestors(s,sections=sections),package,p,artifacts)
+            table_note_changes.extend(note_changes)
+            snapshots.append({'section':s,'revision':rev,'document':doc})
             for n in documents.nodes(doc):
+                if n['type'] in ('figure','table'):
+                    attr=n.get('attrs',{});art=artifacts.get(attr.get('assetVersionId') or attr.get('artifactId'))
+                    if art:
+                        meta=db.loads(art.get('metadata'),{}) if isinstance(art.get('metadata'),str) else art.get('metadata',{}) or {}
+                        from .visual_reuse import inspect as inspect_reuse
+                        reuse_check=frozen['visual_reuse'][s['id']+':'+attr['nodeId']] if 'visual_reuse' in frozen else inspect_reuse(pid,art['id'],attr.get('assetVersionId'),s['id'])
+                        reuse_reports.append({'node_id':attr.get('nodeId'),**reuse_check})
+                        if options.get('mode')=='strict' and reuse_check['state']=='failed':
+                            raise ValueError('历史图表复用检查未通过：'+art['name'])
+                        checks=meta.get('visual_checks')
+                        visual_check_reports.append({'section_id':s['id'],'node_id':attr.get('nodeId'),'asset_id':art['id'],
+                            'asset_version_id':attr.get('assetVersionId'),'checks':checks,'state':(checks or {}).get('after',{}).get('state','not_run')})
+                        if options.get('mode')=='strict':
+                            from .visual_quality import assert_adoptable
+                            assert_adoptable(meta,art.get('sha256'))
                 if n['type']=='citation':
                     rid=n.get('attrs',{}).get('citationId')
                     if rid not in refs:
@@ -103,10 +128,13 @@ def export_project(pid,options,tid=None,prepared=None):
     figure_policy['_format_hash']=hashlib.sha256(db.dumps({'format':frozen['settings'].get('format:'+pid) or {},'template':frozen['settings'].get('template:'+pid)}).encode()).hexdigest()
     figure_rows=inventory(pid,figure_policy,snapshots,artifacts,section_plan=sections)
     figure_lookup={(r['section_id'],r['node_id']):r for r in figure_rows}
-    figure_report=evaluate_figures(pid,snapshots,artifacts,figure_policy)
+    figure_report=frozen['figure_report'] if 'figure_report' in frozen else evaluate_figures(pid,snapshots,artifacts,figure_policy)
     if options.get('mode')=='strict' and any(x['result'] in ('fail','unknown') for x in figure_report['items']):
         raise ValueError('正式导出前需完成图文说明、配图政策、真实来源和交叉引用核对；请查看论文图表规范检查')
-    export_id=db.uid();folder=DATA/'exports'/export_id;folder.mkdir(parents=True)
+    from .delivery_release import export_paths
+    export_id,folder=export_paths(prepared)
+    if options.get('section_ids'):
+        snapshots=[item for item in snapshots if item['section']['id'] in options['section_ids']]
     # A bibliography that is registered but never cited used to pass silently:
     # refs only contains books actually referenced by the text, so the exported
     # reference list shrank to a handful of entries. Make that measurable and
@@ -116,7 +144,9 @@ def export_project(pid,options,tid=None,prepared=None):
     coverage=coverage_report(bibliography_rows,list(refs.keys()))
     (folder/'文献覆盖报告.json').write_text(db.dumps(coverage),encoding='utf-8')
     min_coverage=float(options.get('min_bibliography_coverage',0.8))
-    if (submission_ready and coverage['coverage_ratio']<min_coverage
+    if frozen.get('citation_audit'):
+        (folder/'引用审查报告.json').write_text(db.dumps(frozen['citation_audit']),encoding='utf-8')
+    if (submission_ready and not frozen.get('citation_audit') and coverage['coverage_ratio']<min_coverage
             and not options.get('allow_partial_bibliography')):
         raise ValueError('正式导出前需覆盖项目书目：正文仅引用 %d/%d 篇，未引用 %d 篇。'
                          '请重新生成相关章节，或显式设置 allow_partial_bibliography；'
@@ -137,8 +167,8 @@ def export_project(pid,options,tid=None,prepared=None):
     if writing_report:
         (folder/'句子—论断—证据映射.json').write_text(db.dumps(writing_report['sentence_mapping']),encoding='utf-8')
         (folder/'论证覆盖与未决项.json').write_text(db.dumps(writing_report),encoding='utf-8')
-        state_row=db.one('SELECT * FROM writing_project_state WHERE project_id=?',(pid,))
-        source_list=db.rows('SELECT id,kind,origin_type,origin_id,origin_version,locator_json,payload_hash,validity FROM evidence_items WHERE project_id=?',(pid,))
+        state_row=next(iter(frozen['research_trace'].get('writing_project_state',[])),None)
+        source_list=frozen['research_trace'].get('evidence_items',[])
         (folder/'源码与资料版本清单.json').write_text(db.dumps({'selected_state':state_row,'evidence':source_list,'statement':'冻结基线，不代表活动工作目录同一瞬间的状态'}),encoding='utf-8')
     template=frozen['settings'].get('template:'+pid)
     from .paper_frontmatter import resolve as resolve_frontmatter, selected as selected_frontmatter
@@ -411,6 +441,11 @@ def export_project(pid,options,tid=None,prepared=None):
             for index,child in enumerate(children):block(child,'List Number' if typ=='orderedList' else 'List Bullet',index<len(children)-1)
         elif typ=='listItem':
             for child in node.get('content',[]):block(child,list_style,keep_next)
+        elif typ=='codeBlock':
+            para=doc.add_paragraph()
+            para.paragraph_format.first_line_indent=Pt(0)
+            run=para.add_run(documents.plain(node))
+            run.font.name='Consolas';run.font.size=Pt(10)
         elif typ=='blockquote':
             for child in node.get('content',[]):
                 if child['type']=='paragraph':
@@ -429,16 +464,16 @@ def export_project(pid,options,tid=None,prepared=None):
             if typ=='heading':apply_component(para,'heading_'+str(heading_level))
             if list_style:para.paragraph_format.keep_with_next=keep_next
         elif typ=='table':
-            from .paper_tables import style_three_line,add_caption,unindent
-            from .paper_tables import table_column_weights
+            from .paper_tables import style_three_line,add_caption,unindent,header_row_count
+            from .paper_tables import table_column_widths
             table_count+=1
             figure_caption(node,'【表题待补】')
             rows=node.get('content',[]);cols=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1);table=doc.add_table(rows=len(rows),cols=cols);table.style='Normal Table'
             from docx.enum.table import WD_TABLE_ALIGNMENT,WD_CELL_VERTICAL_ALIGNMENT
             table.alignment=WD_TABLE_ALIGNMENT.CENTER;table.autofit=False
             available_width_mm=210-float(fmt['margin_left'])-float(fmt['margin_right'])
-            weights=table_column_weights(rows,cols,attrs.get('columnWidths'))
-            widths_mm=[available_width_mm*x/sum(weights) for x in weights]
+            widths_mm=table_column_widths(rows,cols,available_width_mm,attrs.get('columnWidths'),
+                float(attrs.get('fontSize') or component_styles.get('table_body',{}).get('font_size') or fmt['font_size']))
             for col,col_width in zip(table.columns,widths_mm):col.width=Mm(col_width)
             for table_row in table.rows:
                 for cell,col_width in zip(table_row.cells,widths_mm):cell.width=Mm(col_width)
@@ -469,11 +504,17 @@ def export_project(pid,options,tid=None,prepared=None):
             # grid is only kept when a node explicitly asks for it. The old
             # default produced fully gridded tables in the delivered docx.
             if attrs.get('tableStyle')!='grid':
-                style_three_line(table,table_format.get('outer_rule_points',1.5),table_format.get('header_rule_points',.75))
+                style_three_line(table,table_format.get('outer_rule_points',1.5),table_format.get('header_rule_points',.75),
+                    header_rows=header_row_count(rows),
+                    font_size=float(attrs.get('fontSize') or table_format.get('font_size') or 10.5),
+                    page_height_mm=297-float(fmt['margin_top'])-float(fmt['margin_bottom']))
             for row_index,table_row in enumerate(table.rows):
-                for table_cell in table_row.cells:
+                for column_index,table_cell in enumerate(table_row.cells):
                     for paragraph in table_cell.paragraphs:
                         apply_component(paragraph,'table_body')
+                        from .paper_tables import wrap_technical_cell
+                        wrap_technical_cell(paragraph,float(table_cell.width)/36000,
+                            float(attrs.get('fontSize') or table_format.get('font_size') or fmt['font_size']))
                         if attrs.get('fontSize'):
                             for run in paragraph_runs(paragraph):run.font.size=Pt(float(attrs['fontSize']))
                         if attrs.get('bodyAlignment') and row_index>0:paragraph.alignment={'left':0,'center':1,'right':2,'justify':3}[attrs['bodyAlignment']]
@@ -499,20 +540,33 @@ def export_project(pid,options,tid=None,prepared=None):
             if not artifact or not artifact['sha256']: raise ValueError('图片资源缺失')
             try:
                 from PIL import Image
-                with Image.open(safe_object(artifact['sha256'])) as image:iw,ih=image.size
+                from .export_visuals import representation,placed_width
+                generated=representation(artifact,attrs)
                 metadata=db.loads(artifact.get('metadata'),{}) if isinstance(artifact.get('metadata'),str) else artifact.get('metadata',{}) or {}
-                desired=metadata.get('delivery_spec',{}).get('width_mm',145)
+                if generated:
+                    metadata=generated['metadata'];image_input=io.BytesIO(generated['png'])
+                    (folder/('图-'+str(attrs.get('assetVersionId') or aid)+'.png')).write_bytes(generated['png'])
+                else:image_input=safe_object(artifact['sha256'])
+                with Image.open(image_input) as image:iw,ih=image.size
+                if generated:
+                    image_input.seek(0)
+                    from .visual_quality import output_check
+                    export_check=output_check(metadata,generated['png'])
+                    visual_check_reports.append({'section_id':active_sid,'asset_id':artifact['id'],
+                        'scope':'export_representation','state':export_check['state'],'checks':{'after':export_check}})
+                    if options.get('mode')=='strict' and export_check['state']=='failed':
+                        raise ValueError('导出图片的生成后检查未通过')
                 image_height=297-float(fmt['margin_top'])-float(fmt['margin_bottom'])-20
-                width=min(desired,210-float(fmt['margin_left'])-float(fmt['margin_right']),image_height*iw/ih)
+                width=placed_width(metadata,(iw,ih),210-float(fmt['margin_left'])-float(fmt['margin_right']),image_height)
                 from .visual_delivery import quality as measure_figure
                 figure_delivery_results.append({'artifact_id':artifact['id'],'section_id':active_sid,
-                    **measure_figure({**metadata,'width':iw},width)})
-                shape=doc.add_picture(str(safe_object(artifact['sha256'])),width=Mm(width))
-                metadata=db.loads(artifact.get('metadata'),{}) if isinstance(artifact.get('metadata'),str) else artifact.get('metadata',{}) or {}
+                    **measure_figure({**metadata,'width':iw},width),
+                    **({'representation':generated['provenance']} if generated else {})})
+                shape=doc.add_picture(image_input if generated else str(image_input),width=Mm(width))
                 svg_hash=attrs.get('svgSha256') or metadata.get('svg_sha256')
-                if svg_hash:
+                if generated or svg_hash:
                     from .docx_vector import attach_svg
-                    attach_svg(doc,shape,safe_object(svg_hash).read_bytes())
+                    attach_svg(doc,shape,generated['svg'] if generated else safe_object(svg_hash).read_bytes())
                 from .paper_tables import unindent
                 picture=doc.paragraphs[-1];picture.alignment=1;unindent(picture);picture.paragraph_format.keep_with_next=True
                 from docx.enum.text import WD_LINE_SPACING
@@ -641,6 +695,9 @@ def export_project(pid,options,tid=None,prepared=None):
     if cover_supervisor is not None:
         report['frontmatter']['export_metadata_overrides']={'supervisor':cover_supervisor}
     report['figure_delivery']=figure_delivery_results
+    report['visual_quality_checks']=visual_check_reports
+    report['historical_visual_checks']=reuse_reports
+    report['table_note_policy']={'suppressed':table_note_changes,'original_revisions_unchanged':True}
     report['layout_overrides']={key:options[key] for key in ('cover_title_lines','chinese_keyword_terms_per_line') if key in options}
     report['effective_component_styles']=component_styles;report['effective_document_policy']=document_policy
     pdf=False;tool=renderer()
@@ -716,8 +773,8 @@ def export_project(pid,options,tid=None,prepared=None):
             sizes=tuple(component_styles.get('heading_'+str(level),{}).get('font_size',size) for level,size in ((1,16),(2,14),(3,12))),
             frontmatter_pages=frontmatter_report['section_count'],formatting_plan=format_resolution)
         guard_report['generated']=True
-        guard_report['applied_to_primary']=not submission_ready
-        if not submission_ready:
+        guard_report['applied_to_primary']=not submission_ready or bool(prepared.get('attempt_id'))
+        if guard_report['applied_to_primary']:
             # The file the reviewer downloads must carry the repaired structure,
             # so the preview replaces the raw render rather than shadowing it.
             (folder/filename).write_bytes(guard_target.read_bytes())
@@ -733,18 +790,22 @@ def export_project(pid,options,tid=None,prepared=None):
     if pdf and report.get('pdf_status')=='generated' and guard_report.get('applied_to_primary'):
         from .rule_export_validation import refresh_pdf
         pdf=refresh_pdf(final_path,folder/'论文.pdf',tool,report)
+    if prepared.get('attempt_id') and submission_ready:
+        report['reference_navigation']=navigation_report(final_path,expected_citations,len(refs))
+        report['academic_standard_checks']=check_academic_docx(final_path,frozen['settings']['academic_standards:'+pid])
     report['artifact_hashes']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in [final_path,guard_target,folder/'论文.pdf'] if p.is_file()}
     from .rule_compliance import output_capabilities
     report['rule_output_capabilities']=output_capabilities('docx',format_resolution,package)
     report['rule_compliance']=prepared.get('checks',{}).get('rules')
     from .rule_rendered_checks import check as check_rendered_rules
     report['rendered_rule_checks']=check_rendered_rules(folder/'论文.pdf' if pdf else None,final_path,package,sections,format_resolution)
-    if options.get('mode')=='strict' and (report['docx_property_checks']['fail'] or report['rendered_rule_checks']['strict_blockers']):
+    report['table_content_quality']=report['docx_property_checks']['table_content_quality']
+    if options.get('mode')=='strict' and (report['docx_property_checks']['fail'] or report['rendered_rule_checks']['strict_blockers'] or report['table_content_quality']['failed_tables']):
         (folder/'规则交付失败.json').write_text(db.dumps(report),encoding='utf-8')
-        blocked={'mode':'strict','status':'blocked','snapshot_at':frozen['created_at'],'docx_property_checks':report['docx_property_checks'],'formatting_plan':report['formatting_plan'],'rendered_rule_checks':report['rendered_rule_checks']}
+        blocked={'mode':'strict','status':'blocked','snapshot_at':frozen['created_at'],'table_content_quality':report['table_content_quality'],'docx_property_checks':report['docx_property_checks'],'formatting_plan':report['formatting_plan'],'rendered_rule_checks':report['rendered_rule_checks']}
         db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(export_id,pid,db.dumps(blocked),filename,'blocked',db.now()))
         db.audit(pid,'rule_delivery_blocked',{'export_id':export_id,'report':'规则交付失败.json','artifact_hashes':report['artifact_hashes']})
-        raise ValueError('最终DOCX属性违反要求或强制页数缺少有效分页依据，已保留检查报告，不计为合格交付')
+        raise ValueError('最终DOCX属性、表格内容质量违反要求或强制页数缺少有效分页依据，已保留检查报告，不计为合格交付')
     (folder/'交付守卫报告.json').write_text(db.dumps(guard_report),encoding='utf-8')
     if options.get('include_submission_copy',True):
         from .export_submission import write_submission
@@ -759,6 +820,10 @@ def export_project(pid,options,tid=None,prepared=None):
     manifest['academic_standards']=frozen['settings']['academic_standards:'+pid]
     manifest['frontmatter']=report['frontmatter']
     manifest['layout_overrides']=report['layout_overrides']
+    if 'word_budget' in prepared['checks']:
+        report['word_budget']=prepared['checks']['word_budget']
+        manifest['budget_revision_id']=report['word_budget']['budget_revision_id']
+        (folder/'篇幅预算核对.json').write_text(db.dumps(report['word_budget']),encoding='utf-8')
     report['bibliography']=prepared['checks']['bibliography']
     (folder/'参考文献格式核对.json').write_text(db.dumps(report['bibliography']),encoding='utf-8')
     (folder/'版本清单.json').write_text(db.dumps(manifest),encoding='utf-8')
@@ -784,7 +849,7 @@ def export_project(pid,options,tid=None,prepared=None):
     with zipfile.ZipFile(bundle,'w',zipfile.ZIP_DEFLATED) as z:
         for path in folder.iterdir():
             if path.is_file() and path!=bundle and not path.name.endswith('.pending.pdf'): z.write(path,path.name)
-    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(export_id,pid,db.dumps(manifest),filename,'ready',db.now()))
+    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(export_id,pid,db.dumps(manifest),filename,'staging' if prepared.get('attempt_id') else 'ready',db.now()))
     return {'export_id':export_id,'files':[f.name for f in folder.iterdir() if f.is_file() and not f.name.endswith('.pending.pdf')],'pdf':pdf,'visual_check':'not_run','findings_summary':findings['summary']}
 
 def backup():
@@ -821,6 +886,21 @@ def backup():
         try:source.backup(target)
         finally:target.close();source.close()
         entries['ai-graph-checkpoints.sqlite3']=graph_snapshot
+    # Back up only registered output files. Plugins and abandoned staging paths
+    # must not become downloadable merely by restoring a backup.
+    with sqlite3.connect(tmp) as snapshot_db:
+        for eid,raw in snapshot_db.execute('SELECT id,manifest FROM exports'):
+            directory=DATA/'exports'/eid
+            if not re.fullmatch('[a-zA-Z0-9_-]+',eid) or directory.is_symlink():continue
+            from .delivery_release import artifact_folder
+            directory=artifact_folder(directory,db.loads(raw,{}))
+            if directory.is_symlink():raise ValueError('无效的发布目录')
+            for name,expected in db.loads(raw,{}).get('allowed_files',{}).items():
+                path=directory/name
+                if name!=Path(name).name or ':' in name or path.is_symlink() or not path.is_file():continue
+                if hashlib.sha256(path.read_bytes()).hexdigest()!=expected:raise ValueError('备份发现导出文件校验失败 '+name)
+                entries[path.relative_to(DATA).as_posix()]=path
+    snapshot_db.close()
     resource_roots={}
     check=sqlite3.connect(tmp);check.row_factory=sqlite3.Row
     try:

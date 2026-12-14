@@ -360,3 +360,77 @@ def test_cached_stage_budgets_and_hashes_the_effective_skill_prompt(client,monke
     assert len(captured)==1 and '技能 academic-expression' in captured[0][0]
     assert captured[0][1]['writing_flow_request_hash']==expected
     assert captured[0][1]['skills_usage']
+
+
+def test_manuscript_navigation_shares_exact_text_without_merging_revision_scopes():
+    text='当前章完整原文；结论尚未验证，不可提升证据强度。'*350
+    excerpt=text[35:1800]
+    context={'rules':'完整保留适用条件。','existing_text':text,
+        'current_section_context':{'section_id':'current','revision_id':'current-v2',
+            'text':text,'scope':'full_manuscript_section','partial':False},
+        'section_catalogue':[
+            {'section_id':sid,'revision_id':revision,'evidence':False,
+             'scope':'catalogue_and_selected_paragraphs',
+             'navigation':{'paragraphs':[{'node_id':node,'text':excerpt}],
+                           'literal':{'_wtr':[0,1,2]}}}
+            for sid,revision,node in [('a','a-v1','node-a'),('b','b-v3','node-b')]],
+        'manuscript_anchor_index':{'evidence':False,'entries':[
+            {'section_id':'a','revision_id':'a-v1','node_id':'node-a','text':excerpt},
+            {'section_id':'b','revision_id':'b-v3','node_id':'node-b','text':excerpt}]}}
+    before=deepcopy(context)
+    wire=compact_model_context(context)
+    assert context==before and expand_model_context(wire)==before
+    assert wire['existing_text']==text
+    assert wire['current_section_context']==before['current_section_context']
+    assert len(db.dumps(wire).encode())<len(db.dumps(before).encode())
+    for row,original in zip(wire['section_catalogue'],before['section_catalogue']):
+        assert row['section_id']==original['section_id']
+        assert row['revision_id']==original['revision_id'] and row['evidence'] is False
+    corrupted=deepcopy(wire);corrupted['existing_text']+='改变限定条件'
+    with pytest.raises(ValueError):expand_model_context(corrupted)
+
+
+def test_navigation_aliases_fit_with_full_originals_and_unchanged_followup_reserve():
+    text='原始论文当前章全文，未验证内容仍需核对。'*2200
+    context={'rules':'保留全部原文。','existing_text':text,
+        'current_section_context':{'section_id':'current','revision_id':'v1','text':text},
+        'section_catalogue':[{'section_id':'prior','revision_id':'p1','evidence':False,
+            'navigation':{'first':text[:9000],'last':text[-9000:]}}],
+        'sources':[],'knowledge_units':[],'document_readings':[],
+        'references':[],'evidence_gaps':[],'paper_context':{'complete':True}}
+    knowledge={'sources':[],'knowledge_units':[],'document_readings':[],
+               'selected_unit_ids':[],'knowledge_refs':[],'gaps':[]}
+    before=deepcopy(context);reserve=165888;output=12048
+    limit=len(db.dumps(compact_model_context(context)).encode())+reserve+output+4096
+    assert len(db.dumps(context).encode())+reserve+output>limit
+    report=pack(context,knowledge,'写作约束',{'context_limit':limit,
+        'max_output_tokens':output,'reserved_followup_input':reserve})
+    assert report['reserved_followup_input']==reserve
+    assert report['input_upper_bound']+reserve+output<=limit
+    for key in ('existing_text','current_section_context','section_catalogue'):
+        assert context[key]==before[key]
+    assert expand_model_context(compact_model_context(context))==context
+
+
+def test_plan_and_project_aliases_preserve_task_dependencies_conditions_and_gaps():
+    text='仅根据本次实际读取的原文描述机制，静态代码不能证明部署验收成功。'*90
+    context={'instruction':text,'rules':'适用条件、例外和强度完整保留。',
+        'existing_text':'已有正文不作为新证据。',
+        'project':{'title':'author-approved-title','brief':{'description':text}},
+        'thesis_core':{'question':text,'status':'author_confirmed'},
+        'writing_brief':{'points':[{'id':'point','text':text,'required':True}]},
+        'argument_plan':{'paragraphs':[{'id':'paragraph','claim':text,'status':'unverified'}]},
+        'paper_plan':{'revision_id':'accepted','tasks':[{'id':'task','question':text}],
+            'requirements':[{'id':'req','text':text,'condition':{'only':'implementation'},
+                             'exception':'literature','required':True}],
+            'visuals':[{'id':'visual','requirement_ids':['req']}],
+            'dependencies':[{'producer':'req','consumer':'task'}]},
+        'project_input_gaps':[{'id':'gap','reason':text,'status':'missing'}],
+        'guidance_gaps':[{'id':'guidance','reason':text,'resolved':False}]}
+    before=deepcopy(context);wire=compact_model_context(context)
+    assert context==before and expand_model_context(wire)==before
+    assert wire['instruction']==text and wire['rules']==before['rules']
+    assert len(db.dumps(wire).encode())<len(db.dumps(before).encode())*.5
+    modified=deepcopy(wire)
+    modified['instruction']+='条件已改变'
+    with pytest.raises(ValueError):expand_model_context(modified)

@@ -1,6 +1,5 @@
 """Local metadata only. Observability cannot change request or budget outcomes."""
 from contextlib import contextmanager
-import sqlite3
 import time
 import math
 from .. import db
@@ -13,12 +12,14 @@ def record(task, stage, kind, status, duration_ms, **metadata):
             return
         # No prompts, source text, URLs, credentials or exception text are logged.
         allowed = {'run_id', 'action_id', 'reused', 'engine', 'operation', 'error_type',
-                   'input_characters', 'output_characters', 'graph_version', 'node_count'}
+                   'input_characters', 'output_characters', 'graph_version', 'node_count', 'attempt_id', 'intent_id',
+                   'section_id', 'model', 'protocol', 'streamed', 'pool_scope', 'client_hit', 'error_phase', 'input_tokens', 'output_tokens', 'usage_source', 'stream_fallback'}
+        metadata.setdefault('attempt_id', f"{task['id']}:{task.get('attempt', 0)}")
         metadata = {k: v for k, v in metadata.items() if k in allowed}
         db.execute('INSERT INTO ai_runtime_events(project_id,task_id,execution_epoch,stage,event_kind,status,duration_ms,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
                    (task['project_id'], task['id'], task.get('attempt', 0), str(stage)[:100],
                     kind, status, max(0., float(duration_ms)), db.dumps(metadata), db.now()))
-    except (sqlite3.Error, OSError, ValueError):
+    except Exception:
         # A missing/stale observer never masks a completed billable request.
         return
 
@@ -72,3 +73,20 @@ def summary(pid, task_id=None, *, limit=10000):
     return {'stages': output, 'events': len(rows), 'total_events': total, 'truncated': total > len(rows),
             'window_limit': limit, 'scope': 'latest_local_observed_events',
             'note': '最多展示最近10000条事件；P50/P95仅统计成功且实际执行的样本，失败与复用另列分布。阶段耗时可重叠，不能相加作为任务总耗时。'}
+
+
+def attempts(pid,tid,limit=250):
+    """Bounded, non-content trace for pairing socket, send, headers and first prose times."""
+    from .. import security
+    events=db.rows("""SELECT execution_epoch,stage,event_kind,status,duration_ms,metadata,created_at
+        FROM ai_runtime_events WHERE project_id=? AND task_id=? AND json_valid(metadata)
+        AND json_extract(metadata,'$.attempt_id') IS NOT NULL ORDER BY id DESC LIMIT ?""",(pid,tid,limit+1))
+    output=[]
+    with security.redaction_session():
+        for e in reversed(events[:limit]):
+            meta=db.loads(e.pop('metadata'),{})
+            e.update({k:meta[k] for k in ('run_id','intent_id','attempt_id','section_id','model','protocol','streamed',
+                      'pool_scope','client_hit','error_phase','output_characters','input_tokens','output_tokens',
+                      'usage_source','stream_fallback') if meta.get(k) is not None})
+            output.append({k:security.redact_text(v) if isinstance(v,str) else v for k,v in e.items()})
+    return {'events':output,'truncated':len(events)>limit}

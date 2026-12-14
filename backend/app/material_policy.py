@@ -7,10 +7,13 @@ PRIMARY={'research':'research','example':'example','rules':'writing_guidance'}
 SOURCE_KINDS={'research_publication','course_guidance','grading_criteria','writing_sample','unclassified'}
 
 
-def research_sql(alias='f'):
+def research_sql(alias='f', *, inventory=False):
     if alias not in ('f','files'):
         raise ValueError('Invalid internal file alias')
-    return f"(({alias}.role='research' OR EXISTS(SELECT 1 FROM file_usage_additions fu WHERE fu.file_id={alias}.id AND fu.usage='research')) AND NOT EXISTS(SELECT 1 FROM file_source_profiles sp WHERE sp.file_id={alias}.id AND sp.kind!='research_publication'))"
+    live = '' if inventory else f""" AND (NOT EXISTS (SELECT 1 FROM literature_libraries ll WHERE ll.project_id={alias}.project_id AND ll.enabled=1) OR
+        (EXISTS(SELECT 1 FROM knowledge_heads ph JOIN literature_parse_reviews pr ON pr.parse_id=ph.parse_id WHERE ph.file_id={alias}.id AND pr.state='published')
+        AND NOT EXISTS(SELECT 1 FROM literature_file_versions lv WHERE lv.file_id={alias}.id AND lv.state='historical' AND NOT EXISTS(SELECT 1 FROM bibliography cb WHERE cb.file_id={alias}.id))))"""
+    return f"(({alias}.role='research' OR EXISTS(SELECT 1 FROM file_usage_additions fu WHERE fu.file_id={alias}.id AND fu.usage='research')) AND NOT EXISTS(SELECT 1 FROM file_source_profiles sp WHERE sp.file_id={alias}.id AND sp.kind!='research_publication'){live})"
 
 
 def source_kind(original):
@@ -37,6 +40,8 @@ def source_context(original,intent='research'):
     genre=source_kind(original)
     if intent not in ('research','guidance'):raise HTTPException(422,'阅读用途无效')
     allowed='research' in uses and genre=='research_publication' if intent=='research' else bool(set(uses)&{'example','writing_guidance','grading'})
+    if allowed and intent=='research':
+        allowed=bool(db.one('SELECT f.id FROM files f WHERE f.id=? AND '+research_sql(),(original['id'],)))
     from .writing_isolation import enabled as independent_writing
     if original.get('role')=='draft' and independent_writing(project_id=original.get('project_id')):allowed=False
     if intent=='research':purpose='research_literature'

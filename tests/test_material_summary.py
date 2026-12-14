@@ -85,10 +85,18 @@ def test_real_provider_request_uses_deepseek_and_caches(client,monkeypatch):
     assert summary.status(f['id'])['stale']
 
 def test_long_deck_covers_all_pages_and_reuses_parts(client,monkeypatch):
-    configured(monkeypatch);p=project(client);f=file(client,p);calls=[]
+    configured(monkeypatch);p=project(client);calls=[]
+    import io,zipfile
+    from app import parsers
+    stream=io.BytesIO()
+    with zipfile.ZipFile(stream,'w') as archive:
+        ids=''.join(f'<p:sldId id="{256+i}" r:id="s{i}"/>' for i in range(7))
+        archive.writestr('ppt/presentation.xml','<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>'+ids+'</p:sldIdLst></p:presentation>')
+        archive.writestr('ppt/_rels/presentation.xml.rels','<Relationships>'+''.join(f'<Relationship Id="s{i}" Target="slides/slide{i}.xml" Type="slide"/>' for i in range(7))+'</Relationships>')
+        for i in range(7):archive.writestr(f'ppt/slides/slide{i}.xml','<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>'+('检索策略与证据要求。'*600)+'</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+    f,_=parsers.register_file(p,'完整七页课件.pptx',stream.getvalue(),role='research')
+    parsers.parse_file(f['id'])
     db.execute('UPDATE projects SET budget=200 WHERE id=?',(p,))
-    db.execute('DELETE FROM sources WHERE file_id=?',(f['id'],));db.execute('DELETE FROM pages WHERE file_id=?',(f['id'],))
-    for n in range(1,8):db.execute('INSERT INTO pages(id,file_id,page_number,text) VALUES(?,?,?,?)',(db.uid(),f['id'],n,'检索策略与证据要求。'*600))
     def fake(task,system,user,manifest,images=None):
         calls.append(manifest);return {'text':json.dumps(value(manifest['pages']),ensure_ascii=False)}
     monkeypatch.setattr(tasks,'model_call',fake)

@@ -124,6 +124,8 @@ def run(task,project,section,payload,package):
     system+='\n'+expression_guidance()
     system+=' rules中的modality、conditions和applies_to保留原强弱及局部条件；polish_action=preserve_existing_or_report的内容仅保留已有内容或报告问题，不能据此增加实验、章节或新主张。'
     system+=' polish_brief是本次语言任务书：targets是必须达到的语言目标，terminology是中英文术语对照，length_band是篇幅参考，forbidden列出不得改变的内容。'
+    from .writing_task_context import attach as attach_context_snapshot
+    attach_context_snapshot(task,context,continuity_manifest)
     user=db.dumps(context)
     cfg=provider.config()
     if token_upper_bound(system,user)+int(cfg.get('max_output_tokens',8192))>int(cfg.get('context_limit',100000)):

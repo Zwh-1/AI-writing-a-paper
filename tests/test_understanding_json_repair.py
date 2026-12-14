@@ -8,6 +8,9 @@ from app import db,provider,tasks,project_understanding as understanding
 
 @pytest.mark.parametrize('always_invalid',[False,True])
 def test_returned_invalid_json_uses_only_the_bounded_understanding_repair(env,monkeypatch,always_invalid):
+    # Exercise repair behavior after capacity preflight, using only this
+    # isolated synthetic provider. Production limits and repair caps stay intact.
+    db.set_setting('provider',{**provider.config(),'context_limit':64000})
     calls=[]
     def transport(system,user,images=None):
         payload=db.loads(user);calls.append(payload)
@@ -55,3 +58,14 @@ def test_understanding_parser_never_converts_uncertain_provider_failures(monkeyp
     with pytest.raises(provider.ProviderError) as raised:
         understanding.parse('text',{'questions':[]},[])
     assert raised.value is error
+
+
+def test_insufficient_context_capacity_stops_before_any_model_request(env,monkeypatch):
+    db.set_setting('provider',{**provider.config(),'context_limit':12000})
+    monkeypatch.setattr(provider,'generate',lambda *a,**kw:pytest.fail('capacity rejection must precede provider calls'))
+    before=db.rows('SELECT * FROM generation_runs')
+    task=tasks.enqueue(env['pid'],'write',{'section_id':env['sid'],'base_revision_id':None,'operation':'generate'})
+    assert tasks.run_one()
+    result=db.one('SELECT status,error FROM tasks WHERE id=?',(task['id'],))
+    assert result['status']=='failed' and 'WRITING_CONTEXT_BUDGET_EXCEEDED' in result['error']
+    assert db.rows('SELECT * FROM generation_runs')==before

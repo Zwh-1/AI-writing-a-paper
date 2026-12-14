@@ -139,4 +139,5 @@ def restore(pid,merge_id):
 
 def source_duplicate(pid,source_id,statement):
     key=normalize_statement(statement)
-    return any(normalize_statement(r['statement'])==key for r in db.rows('SELECT statement FROM rules WHERE project_id=? AND source_id=?',(pid,source_id)))
+    rows=db.rows("SELECT r.statement FROM rules r WHERE r.project_id=? AND r.source_id=? AND (r.state IN ('confirmed','rejected') OR r.id NOT IN (SELECT retired.value FROM settings cfg,json_each(cfg.value) retired WHERE cfg.key=? AND retired.value IS NOT NULL))",(pid,source_id,'retired_rule_ids:'+pid))
+    return any(normalize_statement(r['statement'])==key for r in rows)

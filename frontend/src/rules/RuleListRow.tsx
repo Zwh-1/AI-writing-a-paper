@@ -59,6 +59,11 @@ export default function RuleListRow({
             {purpose}
           </span>
           <span className="badge">{stateLabels[rule.state] ?? rule.state}</span>
+          {rule.human_review && (
+            <span className="badge" title={String(rule.human_review.checked_at ?? "")}>
+              已人工核对
+            </span>
+          )}
           <small>
             {ruleScopeLabel(rule)} · {category}
           </small>
@@ -164,8 +169,39 @@ export default function RuleListRow({
               此条作为示例参考保留，可用于理解写作方式。
             </small>
           )}
+        {rule.human_review && rule.adoption && !rule.adoption.publishable && (
+          <div className="rule-purpose-next">
+            <strong>已人工核对，但尚未进入规则包</strong>
+            <p>
+              人工核对只保存修改与依据；要用于写作，需把状态改为“已确认”，且性质为“强制要求 /
+              建议”。
+            </p>
+          </div>
+        )}
       </div>
       <div className="rule-row-actions">
+        {rule.adoption?.modality_ok &&
+          !rule.adoption?.state_ok &&
+          ["candidate", "reference_only"].includes(rule.state) && (
+            <button
+              className="btn primary"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  rule.id,
+                  () =>
+                    send(
+                      `/rules/${rule.id}`,
+                      { state: "confirmed", edit_revision: rule.edit_revision },
+                      "PATCH",
+                    ),
+                  "已确认采用；规则包发布后用于写作与检查",
+                )
+              }
+            >
+              确认采用
+            </button>
+          )}
         <button className="btn" disabled={busy} onClick={() => onEdit(rule)}>
           核对与编辑
         </button>

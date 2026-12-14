@@ -85,6 +85,11 @@ def test_page_manual_transcript_persists(client):
 def test_rule_conflict_blocks(client):
     p=project(client)
     for val in (10,20):client.post(f'/api/v1/projects/{p}/rules',json={'statement':f'参考文献至少{val}篇','checker':'reference_min','rule_key':'reference_min','value':val})
+    # Two minima coexist. Disjoint permitted ranges must still block publication.
+    assert not rules.conflicts(p)
+    for val in (100,300):
+        response=client.post(f'/api/v1/projects/{p}/rules',json={'statement':f'摘要字数{val}-{val+50}字','scope':'abstract','checker':'word_range','value':{'min':val,'max':val+50}})
+        assert response.status_code==200,response.text
     assert len(rules.conflicts(p))==1;assert client.post(f'/api/v1/projects/{p}/rule-packages').status_code==422
 
 def test_package_is_immutable_snapshot(client):
@@ -135,9 +140,14 @@ def test_worker_recovery_does_not_resend_sent_request(client):
     p=project(client);t=tasks.enqueue(p,'review',{});db.execute("UPDATE tasks SET status='running',lease_until=0 WHERE id=?",(t['id'],));db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,model,protocol,manifest,created_at) VALUES(?,?,?,?,?,?,?,?)',(db.uid(),t['id'],p,'sent','test','openai','{}',db.now()));tasks.recover();assert db.one('SELECT status FROM tasks WHERE id=?',(t['id'],))['status']=='outcome_unknown'
 
 def test_writing_manifest_and_candidate_accept(client,monkeypatch):
+    monkeypatch.setenv('PAPER_API_KEY','synthetic-writing-credential')
     p=project(client);manual_package(client,p);s=section(client,p);cfg=provider.config();cfg['model']='test-model';db.set_setting('provider',cfg);seen={}
     def fake(system,user,images=None):
         context=db.loads(user)
+        if 'messages' in context:
+            assert 'JSON动作模式' in system
+            envelope={'agent_transport':True,'text':db.dumps({'action':'done','summary':'未发现可证明测试结果的资料。'}),'tool_calls':[],'message':None,'items':[],'finish':'stop','reported_model':'test-model'}
+            return {'text':db.dumps(envelope),'usage':{'input_tokens':50,'output_tokens':25},'cost':0,'remote_id':'investigate','request_hash':'investigate-hash'}
         if context.get('operation')=='review_candidate_discourse':
             review={'coverage_complete':True,'findings':[],'rule_reviews':[
                 {'rule_id':rule['id'],'status':'satisfied','paragraph_indices':[0],

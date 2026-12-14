@@ -36,6 +36,9 @@ def task_scope(task):
 
 def reconcile(now=None):
     now=time.time() if now is None else now
+    # A completed local coordinator does not consume remote capacity. Its unit
+    # and request checkpoints still guard replay; only remote leases retain unknown holds.
+    db.execute("UPDATE runtime_resource_leases SET state='released',updated_at=? WHERE state='unknown' AND attempt_id IS NULL AND (resource_key='global:work' OR resource_key GLOB 'project:*:work')",(now,))
     # A dead local worker cannot turn a sent/unknown remote request into spare capacity.
     db.execute("UPDATE runtime_resource_leases SET state='unknown',updated_at=? WHERE state='active' AND expires_at<? AND attempt_id IN (SELECT id FROM provider_attempts WHERE state IN ('send_started','outcome_unknown'))",(now,now))
     db.execute("UPDATE runtime_resource_leases SET state='unknown',updated_at=? WHERE state='active' AND expires_at<? AND lease_id IN (SELECT lease_id FROM runtime_resource_leases WHERE resource_key LIKE 'parse-job:%')",(now,now))
@@ -111,6 +114,8 @@ def release(grant,*,unknown=False,elapsed_ms=0,failed=False):
     now=time.time()
     with db.transaction():
         db.execute("UPDATE runtime_resource_leases SET state=?,updated_at=? WHERE lease_id=? AND state='active'",('unknown' if unknown else 'released',now,grant.identity))
+        if unknown:
+            db.execute("UPDATE runtime_resource_leases SET state='released',updated_at=? WHERE lease_id=? AND state='unknown' AND attempt_id IS NULL AND (resource_key='global:work' OR resource_key GLOB 'project:*:work')",(now,grant.identity))
         for key in grant.keys:
             db.execute('INSERT INTO runtime_resource_metrics(resource_key,completed,failed,latency_ms,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(resource_key) DO UPDATE SET completed=completed+excluded.completed,failed=failed+excluded.failed,latency_ms=CASE WHEN latency_ms=0 THEN excluded.latency_ms ELSE .8*latency_ms+.2*excluded.latency_ms END,updated_at=excluded.updated_at',(key,int(not failed),int(failed),elapsed_ms,now))
 

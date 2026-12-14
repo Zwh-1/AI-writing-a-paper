@@ -130,6 +130,25 @@ def _read_request_ranges(pid,snapshot_id,requests):
     return ranges
 
 
+def _stage_originals(context,grounding,manifest):
+    """Keep accepted-plan originals in both fresh and restored stage requests."""
+    available_ids={row['evidence_id'] for row in grounding['readings']}
+    available_ids.update(grounding.get('document_evidence_ids',[]))
+    for materials in (grounding.get('chapter_materials',{}),context.get('chapter_materials',{})):
+        available_ids.update((materials or {}).get('required_evidence_ids',[]))
+    available_ids.update(manifest.get('task_scoped_recovery_evidence_ids',[]))
+    required=set((manifest.get('paper_plan') or {}).get('required_evidence_ids',[]))
+    available_ids.update(required)
+    originals=[row for row in context.get('project_evidence',[]) if row['id'] in available_ids]
+    provided={row['id'] for row in originals if isinstance(row.get('payload'),dict)}
+    if required-provided:
+        from fastapi import HTTPException
+        raise HTTPException(409,{'code':'PLAN_CONTEXT_INCOMPLETE',
+            'message':'实际请求缺少计划所要求的原始依据，不能仅按目录写作',
+            'missing_evidence_ids':sorted(required-provided)})
+    return originals
+
+
 def _base_request(task,section,context,grounding,originals):
     instruction=context.get('instruction','')
     revision=context.get('paper_revision')
@@ -151,6 +170,10 @@ def _base_request(task,section,context,grounding,originals):
             'project_evidence':deepcopy(originals),'question_map':deepcopy(grounding['questions']),
             'candidate_files':grounding.get('candidate_files',[]),
             'read_scope':grounding['coverage']}
+    # Every model stage must carry the accepted scope and actual upstream
+    # prose that its frozen manifest says it consumes.
+    for key in ('paper_plan','paper_plan_upstream'):
+        if context.get(key):request[key]=deepcopy(context[key])
     request['project_memory']=deepcopy(context.get('project_memory',{'items':[],'evidence':False}))
     request['terminology']=deepcopy(context.get('terminology',[]))
     request['section_evidence_policy']=context.get('section_evidence_policy',{})
@@ -293,11 +316,7 @@ def _restore_packet(task,section,context,manifest,grounding,base_key,base_eviden
     manifest['project_grounding_hash']=restored_grounding.get('hash')
     from . import writing_flow
     writing_flow.sync_manifest(task['project_id'],context,manifest)
-    available_ids={row['evidence_id'] for row in restored_grounding['readings']}
-    available_ids.update(restored_grounding.get('document_evidence_ids',[]))
-    available_ids.update(restored_grounding.get('chapter_materials',{}).get('required_evidence_ids',[]))
-    available_ids.update(manifest.get('task_scoped_recovery_evidence_ids',[]))
-    originals=[row for row in context.get('project_evidence',[]) if row['id'] in available_ids]
+    originals=_stage_originals(context,restored_grounding,manifest)
     return {'packet':packet,'grounding':restored_grounding,'originals':originals,
             'run_ids':list(run_ids),
             'next_iteration':next_iteration,
@@ -356,11 +375,7 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
     from .paper_writing import assert_preparation_deadline
     from .project_retrieval import config as retrieval_config
     retrieval_policy=retrieval_config(task['project_id']);round_limit=retrieval_policy['max_read_rounds']
-    available_ids={row['evidence_id'] for row in grounding['readings']}
-    available_ids.update(grounding.get('document_evidence_ids',[]))
-    available_ids.update(context.get('chapter_materials',{}).get('required_evidence_ids',[]))
-    available_ids.update(manifest.get('task_scoped_recovery_evidence_ids',[]))
-    originals=[row for row in context.get('project_evidence',[]) if row['id'] in available_ids]
+    originals=_stage_originals(context,grounding,manifest)
     if not originals:
         documents=literature_originals(context,grounding)
         originals=documents if not evidence_policy['code_required'] else []
@@ -413,12 +428,14 @@ def prepare(task,section,context,manifest,writer_system,*,include_chapter_readin
     no_progress=0
     for iteration in iterations:
         assert_preparation_deadline(task,section['id'])
-        from .project_fact_memory import scope as fact_scope
-        manifest['project_fact_scope_hash']=digest(fact_scope(task,context,grounding))
-        unresolved=db.one("SELECT id,task_id,status FROM generation_runs WHERE project_id=? AND task_id!=? "
+        from .project_fact_memory import request_scope_hashes
+        scope_hashes=request_scope_hashes(task,context,grounding)
+        manifest['project_fact_scope_hash']=scope_hashes[0]
+        unresolved=db.one("SELECT id,task_id,status FROM generation_runs WHERE project_id=? AND (task_id IS NULL OR task_id!=?) "
             "AND status IN ('sent','pending','outcome_unknown') "
-            "AND json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END,'$.project_fact_scope_hash')=? ORDER BY created_at DESC LIMIT 1",
-            (task['project_id'],task['id'],manifest['project_fact_scope_hash']))
+            "AND json_extract(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END,'$.project_fact_scope_hash') "
+            "IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 1",
+            (task['project_id'],task['id'],db.dumps(scope_hashes)))
         if unresolved:
             raise HTTPException(409,{'code':'PROJECT_UNDERSTANDING_REQUEST_UNRESOLVED','stage':'project_understanding',
                 'message':'相同项目理解仍有远端结果未核实的请求，已保留阅读记录，未另发收费请求。',

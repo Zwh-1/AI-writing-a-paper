@@ -1,0 +1,40 @@
+/* Load with the editor, independently of the optional visual assistant. */
+.paper-editor table[data-table-style="three-line"] {
+  border-top: 2.25pt solid #111;
+  border-bottom: 2.25pt solid #111;
+  font-family: "Times New Roman", "宋体", SimSun, serif;
+  font-size: 10.5pt;
+  line-height: 1.15;
+}
+.paper-editor table[data-table-style="three-line"] td,
+.paper-editor table[data-table-style="three-line"] th {
+  border: 0;
+  background: white;
+  text-align: left;
+  vertical-align: middle;
+}
+.paper-editor table[data-table-style="three-line"] th { text-align: center; }
+.paper-editor table[data-table-style="three-line"] tr[data-header-row="true"]:not(:has(+ tr[data-header-row="true"])) {
+  border-bottom: 1pt solid #111;
+}
+.paper-editor table[data-caption]:not([data-caption=""])::before {
+  display: table-caption;
+  caption-side: top;
+  content: attr(data-caption);
+  text-align: center;
+  padding: 9px;
+  color: #222;
+  font-size: 14px;
+}
+.paper-editor table[data-note]:not([data-note=""])::after {
+  display: table-caption;
+  caption-side: bottom;
+  content: "注：" attr(data-note);
+  text-align: left;
+  padding: 7px;
+  color: #444;
+  font-size: 12px;
+}
+
+.paper-editor table[data-table-style="three-line"] td p,
+.paper-editor table[data-table-style="three-line"] th p { margin: 0; line-height: 1.15; }

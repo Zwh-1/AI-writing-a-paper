@@ -23,6 +23,8 @@ def invoke(task, system, user, manifest, images, execute):
     from ..ai_contracts import digest
     position={k:manifest[k] for k in ('writing_stage','stage','operation','writing_unit_index','batch_key','section_id','agent_slot_key') if k in manifest}
     system,manifest=shared_context(task,manifest,system,digest([system,user,images,position]))
+    from ..writing_task_context import stage as record_stage
+    manifest=record_stage(task,system,user,manifest)
     manifest={**manifest,'ai_execution_engine':config['engine'],'ai_quality_protocol':config['quality']}
     stage = manifest.get('writing_stage') or manifest.get('stage') or manifest.get('operation') or task['kind']
     def invoke_assigned(assigned):

@@ -157,7 +157,7 @@ def seal(task,prepared,manifest,attempt_id,prepared_blob=None):
         if not existing:
             db.execute('INSERT INTO context_bundles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                        (identity,task['project_id'],task['id'],stage,parent,memory.get('watermark',0),stamp,packet_blob,blob,prepared.wire_hash,'prepared',db.now()))
-    delivery={'bundle_id':identity,'parent_bundle_id':parent,'attempt_id':attempt_id,
+    delivery={'stage_snapshot_id':manifest.get('stage_snapshot_id'),'context_snapshot_id':manifest.get('context_snapshot_id'),'bundle_id':identity,'parent_bundle_id':parent,'attempt_id':attempt_id,
               'provided_memory_ids':list(dict.fromkeys([*provided,*[ref['id'] for ref in dynamic]])),'provided_dynamic_memory':dynamic,'omitted_memory_ids':omitted,'wire_hash':prepared.wire_hash,
               'memory_watermark':memory.get('watermark',0),'model_adherence':'not_assessed'}
     from .context_receipts import save

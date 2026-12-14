@@ -51,10 +51,15 @@ def entries(pid):
     revision_sources=source_contexts(pid,items)
     adoptions={r['key'].rsplit(':',1)[-1]:db.loads(r['value'],{}) for r in db.rows('SELECT key,value FROM settings WHERE key LIKE ?',('rule_semantic_override:'+pid+':%',))}
     rebase_ids={r['rule_id'] for r in db.setting('rule_rebuild_overlays:'+pid,{}).get('unresolved',[])}
+    overlays={r['key'].rsplit(':',1)[-1]:db.loads(r['value'],{}) for r in db.rows('SELECT key,value FROM settings WHERE key LIKE ?',('rule_human_overlay:'+pid+':%',))}
     for r in items:
         r['human_rebase_required']=r['id'] in rebase_ids
         r['edit_revision']=revision(r,r['conditions'],adoption=adoptions.get(r['id']),authorities=source_authorities,file_policy=source_policy,source=revision_sources.get(r.get('source_id')))
         r.pop('_revision_source',None)
+        overlay=overlays.get(r['id'])
+        r['human_review']={'checked_at':overlay.get('created_at'),'origin':overlay.get('origin'),'stale':overlay.get('revision')!=r['edit_revision']} if overlay else None
+        r['adoption']={'publishable':r['state'] in ('confirmed','machine_verified') and r['modality'] in ('mandatory','recommended'),
+                       'state_ok':r['state'] in ('confirmed','machine_verified'),'modality_ok':r['modality'] in ('mandatory','recommended')}
         r['source_context_hash']=revision_sources.get(r.get('source_id'),{}).get('context_hash')
         r['classification_purpose']=(r.get('comparison_context') or {}).get('purpose')
         r['adopted_semantics']=adoptions.get(r['id'])
@@ -66,6 +71,7 @@ def entries(pid):
     return items
 
 @db.read_session()
+@read_snapshot()
 def diagnostics(pid,items=None,*,approved_source_retirements=()):
     from . import rules
     items=entries(pid) if items is None else items
@@ -133,6 +139,7 @@ def diagnostics(pid,items=None,*,approved_source_retirements=()):
     return {'files':files,'pending_pages':pending_pages,'blockers':blockers,'can_publish':not blockers,'dirty':dirty,'publishable_count':len(publishable),'counts':{state:sum(r['state']==state for r in items) for state in STATES},'package_rule_count':len(db.loads(package['rules'],[])) if package else 0}
 
 @db.read_session()
+@read_snapshot()
 def workspace(pid):
     from . import rules,rule_engine,rule_duplicates
     items=entries(pid);duplicates=rule_duplicates.detect(items);merges=rule_duplicates.history(pid)

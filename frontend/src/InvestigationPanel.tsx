@@ -3,6 +3,7 @@ import { api, send } from "./client";
 import { openInvestigationMode, selectInvestigation, useInvestigation } from "./investigationContext";
 import { PaperWritingButton } from "./paper/PaperWriting";
 import type { Row, WorkspaceAction } from "./workspace/types";
+import { normalizeInvestigation } from "./investigationSession";
 import "./investigationPanel.css";
 
 const kinds: Record<string, string> = { write: "普通写作", write_paper: "整篇写作", studio: "研究助手" };
@@ -23,7 +24,7 @@ export default function InvestigationPanel({ pid, act, onChanged, onTaskOpen }: 
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    api(`/projects/${pid}/investigations`).then(rows => { if (active) setSessions(rows); }).catch(e => { if (active) setError(e.message); });
+    api(`/projects/${pid}/investigations`).then(rows => { if (active) setSessions(rows.map(normalizeInvestigation)); }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [pid, investigation.id, investigation.session?.revision]);
   useEffect(() => {
@@ -62,7 +63,7 @@ export default function InvestigationPanel({ pid, act, onChanged, onTaskOpen }: 
   }
   const session = investigation.session;
   return <details className="investigation-panel" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary><strong>当前研究主题</strong><span>{session?.data.topic || "主题、资料、会话与任务历史"}</span><small>{session ? `${session.data.file_ids.length} 份资料 · ${session.tasks?.length || 0} 个任务` : "首次生成或发送时自动建立会话"}</small></summary>
+    <summary><strong>当前研究主题</strong><span>{session?.data.topic || "主题、资料、会话与任务历史"}</span><small>{session ? `${session.data.file_ids?.length ?? 0} 份资料 · ${session.tasks?.length || 0} 个任务` : "首次生成或发送时自动建立会话"}</small></summary>
     <section className="investigation-panel-body" aria-label="共享调查与任务历史">
       {(error || investigation.error) && <p role="alert">{error || investigation.error}</p>}
       <div className="investigation-panel-controls">

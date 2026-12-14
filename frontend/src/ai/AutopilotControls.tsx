@@ -1,3 +1,4 @@
+import AutopilotLiveOutput from "./AutopilotLiveOutput";
 import { LoaderCircle, Sparkles } from "lucide-react";
 import { useAIAutopilot, taskStatusLabels } from "./useAIAutopilot";
 
@@ -5,7 +6,7 @@ export default function AutopilotControls() {
   const c = useAIAutopilot(),
     { data, active, pending } = c;
   if (!data) return null;
-  const latest = data.tasks[0],
+  const latest = active ?? data.tasks[0],
     disabled = !!pending || !!active;
   const currency = data.budget.currency ?? data.pricing?.currency ?? "USD";
   return (
@@ -67,7 +68,9 @@ export default function AutopilotControls() {
             ? "正在提交…"
             : active
               ? "AI 正在托管处理"
-              : "AI 接管资料与规则（计费）"}
+              : latest && ["incomplete", "failed", "budget_blocked", "outcome_unknown"].includes(latest.status)
+                ? "继续未完成的资料与规则（计费）"
+                : "AI 接管资料与规则（计费）"}
         </button>
       </div>
       {c.billingGate.reason && (
@@ -123,19 +126,28 @@ export default function AutopilotControls() {
           </span>
         )}
       </div>
+      {!!data.completion_gaps?.original_comparison_rules && <section className="autopilot-result-summary" aria-label="原图核对与修复">
+        <strong>对照原图，修复 OCR 与规则候选</strong>
+        <p>实际读取图片并保留修改前后的依据，之后仍须通过规则用途校验。核图上限计入现有项目预算。</p>
+        <label className="field"><span>本轮原图核对上限（{currency}）</span><input type="number" min={0.01} step={0.01} max={c.available} aria-label="原图核对预算上限" value={c.originalReviewBudget} disabled={disabled} onChange={event => c.setOriginalReviewBudget(Number(event.target.value))} /></label>
+        <button className="btn" disabled={disabled || c.billingGate.blocked || !data.original_review?.configured || !Number.isFinite(c.originalReviewBudget) || c.originalReviewBudget <= 0 || c.originalReviewBudget > c.available} onClick={c.reviewOriginals}>{pending === "originals" ? "正在核对接口与原件…" : "核对原图并修复候选（计费）"}</button>
+        {data.original_review?.probe?.reason && <p role="status">{data.original_review.probe.reason}</p>}
+        {data.original_review && !data.original_review.pricing_ready && <p>当前核图接口尚缺完整图像计价依据，生成请求会在发送前停止。</p>}
+      </section>}
       {c.message && (
         <p className="autopilot-budget" role="status">
           {c.message}
         </p>
       )}
       {latest && (
-        <div className="autopilot-job" role="status">
-          <strong>{taskStatusLabels[latest.status] ?? latest.status}</strong>
+        <div className={`autopilot-job autopilot-job-${latest.status}`} role="status">
+          <strong>{latest.result?.pause_kind === "runtime_update" ? "等待运行版本更新" : taskStatusLabels[latest.status] ?? latest.status}</strong>
           <span>
             {active
-              ? active.phase
+              ? (c.live.snapshot?.waiting_message || c.live.snapshot?.task.phase || active.phase)
               : latest.result?.pause_reason ||
                 latest.error ||
+                latest.result?.summary?.message ||
                 `自动处理记录已保存，${data.exception_count} 项例外可继续核对。`}
           </span>
           {active && (
@@ -152,6 +164,13 @@ export default function AutopilotControls() {
           )}
         </div>
       )}
+      {latest?.result?.summary && !active && <div className="autopilot-result-summary" role="status">
+        <strong>本轮处理结果</strong>
+        <p>{latest.result.summary.message}</p>
+        {!!latest.result.summary.reasons?.length && <ul>{latest.result.summary.reasons.map((item: { reason: string; count: number }) => <li key={item.reason}>{item.reason}：{item.count} 项</li>)}</ul>}
+        {data.exception_count > 0 && <p>可在本页例外清单查看对应资料、条款和原文依据；继续按钮会复用已保存结果。</p>}
+      </div>}
+      <AutopilotLiveOutput />
       {data.policy.enabled && !active && (
         <div className="autopilot-follow">
           <span>新资料解析完成后，将按现有预算继续托管。</span>

@@ -146,7 +146,7 @@ def _literature_data(pid):
             row=db.one('SELECT * FROM material_summaries WHERE file_id=?',(original['id'],))
             current=False;unavailable_reason=None
             if row:
-                fingerprint=material_summary.source(original['id'])[2]
+                fingerprint=material_summary.source(original['id'],refresh=False)[2]
                 try:current=material_summary.current_summary(row,fingerprint)
                 except HTTPException as error:
                     # A removed provider configuration does not authorize a

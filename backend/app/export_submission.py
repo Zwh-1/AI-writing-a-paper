@@ -12,6 +12,8 @@ from .figure_standards import resolve_reference
 def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifacts,figure_rows,fmt,citation_style,bibliography_text):
     from .citation_placement import normalize_document_citations
     snapshots=[{**item,'document':normalize_document_citations(item['document'])} for item in snapshots]
+    from .paper_format import resolve as resolve_format
+    table_format=resolve_format(project['id'])['components'].get('table_body',{}) if project.get('id') else {}
     doc=Document();section=doc.sections[0]
     section.page_width=Mm(210);section.page_height=Mm(297)
     section.top_margin=section.bottom_margin=Mm(25)
@@ -107,11 +109,13 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
             lines.append(caption);rows=node.get('content',[])
             columns=max((sum(max(1,int(c.get('attrs',{}).get('colspan',1))) for c in r.get('content',[])) for r in rows),default=1)
             table=doc.add_table(rows=len(rows),cols=columns);table.style='Normal Table';table.autofit=False
-            from .paper_tables import table_column_weights
-            weights=table_column_weights(rows,columns,attrs.get('columnWidths'))
+            from .paper_tables import table_column_widths
             available=section.page_width-section.left_margin-section.right_margin
-            widths=[int(available*weight/sum(weights)) for weight in weights]
+            size=float(attrs.get('fontSize') or table_format.get('font_size',10.5))
+            widths=[int(value*36000) for value in table_column_widths(rows,columns,available/36000,attrs.get('columnWidths'),size)]
             for column,width in zip(table.columns,widths):column.width=width
+            for word_row in table.rows:
+                for cell,width in zip(word_row.cells,widths):cell.width=width
             occupied=set()
             for i,row_node in enumerate(rows):
                 row_properties=table.rows[i]._tr.get_or_add_trPr()
@@ -138,18 +142,23 @@ def write_submission(folder,project,snapshots,refs,numbering,year_labels,artifac
                         paragraph.paragraph_format.first_line_indent=Pt(0)
                         paragraph.paragraph_format.line_spacing=1.2
                         for run in paragraph_runs(paragraph):
-                            run.font.size=Pt(11)
+                            run.font.size=Pt(size)
+                            run.font.name=table_format.get('latin_font','Times New Roman')
+                            run._r.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'),table_format.get('font','宋体'))
                             if cell_node.get('type')=='tableHeader':run.bold=True
                     if cell_node.get('type')=='tableHeader':
                         shading=OxmlElement('w:shd');shading.set(qn('w:fill'),'F2F2F2');cell._tc.get_or_add_tcPr().append(shading)
                     j+=span
                 lines.append('\t'.join(values))
-            from .paper_tables import style_three_line
-            style_three_line(table)
+            from .paper_tables import style_three_line,header_row_count,wrap_technical_cell
+            style_three_line(table,table_format.get('outer_rule_points',1.5),table_format.get('header_rule_points',.75),header_rows=header_row_count(rows),font_size=size)
+            for word_row in table.rows:
+                for cell in word_row.cells:
+                    for paragraph in cell.paragraphs:wrap_technical_cell(paragraph,cell.width/36000,size)
             from .table_continuation import continuation_breaks,split_word
             breaks=continuation_breaks(rows,[width/36000 for width in widths],attrs.get('pageBreakRows'),
                 page_height_mm=section.page_height.mm,top_margin_mm=section.top_margin.mm,
-                bottom_margin_mm=section.bottom_margin.mm,font_size=11,line_spacing=1.2,three_line=True)
+                bottom_margin_mm=section.bottom_margin.mm,font_size=size,line_spacing=1.2,three_line=True)
             if breaks:table=split_word(doc,table,rows,breaks,caption)
             if attrs.get('note'):
                 note='注：'+documents.normalize_workflow_terms(attrs['note']);doc.add_paragraph(note);lines.append(note)

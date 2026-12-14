@@ -1,7 +1,13 @@
-param([int]$Port=8765,[string]$DataDirectory='')
+param([int]$Port=8765,[string]$DataDirectory='',[switch]$AllowQueued,[switch]$CheckpointLocalParsers)
 if ($PSVersionTable.PSVersion -le [version]'7.6.0' -or $PSVersionTable.PSEdition -ne 'Core') { throw 'Requires PowerShell > 7.6.0 Core' }
 $ErrorActionPreference='Stop'
 $taskRoot=Split-Path -Parent $PSScriptRoot
+$taskReloadIdentity=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($taskRoot+'|'+$Port).ToUpperInvariant())))
+$taskReloadMutex=[Threading.Mutex]::new($false,('Local\PaperWorkbenchLaunch-'+$taskReloadIdentity))
+$taskReloadOwned=$false
+try {
+    try { $taskReloadOwned=$taskReloadMutex.WaitOne([TimeSpan]::FromSeconds(90)) } catch [Threading.AbandonedMutexException] { $taskReloadOwned=$true }
+    if (-not $taskReloadOwned) { throw 'Another runtime update is still in progress; no processes were stopped.' }
 $taskPython=Join-Path $taskRoot '.runtime\python\python.exe'
 $taskGuard=Join-Path $PSScriptRoot 'runtime_reload_guard.py'
 $taskRunner=Join-Path $taskRoot 'runner.py'
@@ -9,7 +15,10 @@ $taskSession=Get-Content -LiteralPath (Join-Path $taskRoot ('.runtime\session-'+
 if (-not $DataDirectory) { $DataDirectory=$taskSession.data_directory }
 $taskData=[System.IO.Path]::GetFullPath($DataDirectory)
 $taskReceipt=Join-Path $taskRoot ('.runtime\safe-reload-'+$Port+'-'+(Get-Date -Format 'yyyyMMdd-HHmmssfff')+'.json')
-$taskSnapshotText=& $taskPython -X utf8 $taskGuard snapshot --port $Port --data $taskData --receipt $taskReceipt
+$taskQueueArgs=@()
+if ($AllowQueued) { $taskQueueArgs+=@('--allow-queued') }
+if ($CheckpointLocalParsers) { $taskQueueArgs+=@('--checkpoint-local-parsers') }
+$taskSnapshotText=& $taskPython -X utf8 $taskGuard snapshot @taskQueueArgs --port $Port --data $taskData --receipt $taskReceipt
 if ($LASTEXITCODE -ne 0) { throw '更新预检未通过，未停止任何进程。' }
 $taskSnapshot=$taskSnapshotText | ConvertFrom-Json
 $taskRegistered=Get-Content -LiteralPath (Join-Path $taskRoot ('.runtime\processes-'+$Port+'.json')) -Raw | ConvertFrom-Json
@@ -29,6 +38,10 @@ try {
     foreach ($taskOldIdentity in @($taskWorker.ProcessId)+@($taskChildren | ForEach-Object ProcessId)) {
         $taskHeartbeat=Join-Path $taskData ('tmp\runtime-workers\'+$taskOldIdentity+'.json')
         if (Test-Path -LiteralPath $taskHeartbeat) { Remove-Item -LiteralPath $taskHeartbeat }
+    }
+    if ($CheckpointLocalParsers) {
+        & $taskPython -X utf8 $taskGuard checkpoint-parsers --port $Port --data $taskData --receipt $taskReceipt | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw '解析检查点保存失败，已保留排空状态；未停止服务端。' }
     }
     Stop-Process -Id $taskServer.ProcessId -Force
     $env:PAPER_PORT=[string]$Port
@@ -57,4 +70,9 @@ try {
     if (-not $taskStopped) {
         & $taskPython -X utf8 $taskGuard restore-drain --port $Port --data $taskData --receipt $taskReceipt | Out-Null
     }
+}
+
+} finally {
+    if ($taskReloadOwned) { $taskReloadMutex.ReleaseMutex() }
+    $taskReloadMutex.Dispose()
 }

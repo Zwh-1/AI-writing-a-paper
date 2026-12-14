@@ -6,7 +6,7 @@ from . import evidence
 
 @db.read_session()
 @validation_scope(fresh=True)
-def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation='generate'):
+def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation='generate',selection=None):
     p=security.require_project(pid);s=section(sid,pid);head=state(pid);contract=owned('contract',contract_id,pid);c=db.loads(contract['content_json'],{})
     if contract['section_id']!=sid:fail('INVALID_CONTRACT','任务不属于当前章节')
     if not head['core_version_id']:fail('PROJECT_NOT_READY','请先发布论文核心')
@@ -56,7 +56,10 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
         synced=evidence.sync_artifact(pid,aid)
         if remote and not evidence.allowed_remote(pid,synced['id']):fail('SOURCE_ACCESS_REVOKED','研究产物或其来源禁止外发',403)
         artifact_evidence_ids.append(synced['id'])
-    ids=list(dict.fromkeys([*c.get('evidence_ids',[]),*fact_evidence_ids,*artifact_evidence_ids,*(evidence_ids or []),*intent_ids]))
+    from ..citation_writing import packet,apply as apply_citations
+    citation_plan=packet(pid,sid,remote=remote,operation=operation)
+    planned_ids=citation_plan['evidence_ids'] if citation_plan else []
+    ids=list(dict.fromkeys([*c.get('evidence_ids',[]),*fact_evidence_ids,*artifact_evidence_ids,*(evidence_ids or []),*intent_ids,*planned_ids]))
     if len(ids)>80:fail('CONTEXT_BUDGET_EXCEEDED','本单元证据过多，请缩小范围')
     ee=[evidence.get(pid,eid,remote) for eid in ids]
     if s['kind']=='results':
@@ -101,15 +104,28 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
     from ..literature_allocation import allocate,annotate
     all_reference_rows=db.rows('SELECT * FROM bibliography WHERE project_id=? ORDER BY created_at,id',(pid,))
     all_sections=db.rows('SELECT id,title,kind FROM sections WHERE project_id=?',(pid,))
-    reference_plan=allocate(all_sections,all_reference_rows)
+    if citation_plan:
+        all_reference_rows=[r for r in all_reference_rows if r['id'] in citation_plan['reference_ids']]
+    reference_plan={sid:citation_plan['reference_ids']} if citation_plan else allocate(all_sections,all_reference_rows)
     section_plan_ids=list(reference_plan.get(sid,[]))
     references=annotate(all_reference_rows,reference_sources,reference_units,reference_readings,section_plan_ids)
     for e in ee:
         if not e['version_current'] or e['validity'] not in ('current','historical'):fail('INPUT_VERSION_CHANGED','证据已过期',409)
     from ..writing_continuity import collect
-    continuity,continuity_manifest,continuity_files=collect(pid,sid,c.get('depends_on_sections',[]),remote)
+    from ..writing_task_context import local_continuity,scope
+    from ..writing_continuity import outline
+    selected=(selection or {}).get('target_node_ids')
+    doc=db.loads(current['document'],{}) if current else {}
+    if selected and selection.get('reading_scope')=='selected_only':
+        continuity,continuity_manifest,continuity_files=local_continuity(pid,sid,doc,selected,'revise',outline(pid),remote=remote)
+        continuity_manifest['selection_scope']=continuity['selection_scope']
+        payload_selection=continuity['selection_context']
+        current={**current,'document':db.dumps({'type':'doc','content':[n for n in doc.get('content',[]) if n.get('attrs',{}).get('nodeId') in selected]})}
+    else:
+        continuity,continuity_manifest,continuity_files=collect(pid,sid,c.get('depends_on_sections',[]),remote,mode='full_manuscript' if (selection or {}).get('reading_scope')=='full_manuscript' else None)
+        if selected:continuity_manifest['selection_scope']=scope(doc,selected)
     related=continuity['related_sections'];versions=continuity_manifest['related_revisions'];file_ids.update(continuity_files)
-    payload={'project':{'title':p['title'],'brief':db.loads(p['brief'],{})},'thesis_core':core_content,'section':{'id':sid,'title':s['title'],'kind':s['kind'],'goal':s['goal']},'contract':c,'rules':[{'id':r['id'],'statement':r['statement'],'modality':r['modality'],'scope':r['scope'],'conditions':r.get('conditions',{})} for r in rr],'evidence':[{'id':e['id'],'kind':e['kind'],'conditions':e['conditions'],'payload':e['payload']} for e in ee],'facts':facts,'existing_document':db.loads(current['document'],{}) if current else None,'related_sections':related,'terminology':db.rows('SELECT zh,en FROM terms WHERE project_id=?',(pid,))}
+    payload={'project':{'title':p['title'],'brief':db.loads(p['brief'],{})},'thesis_core':core_content,'section':{'id':sid,'title':s['title'],'kind':s['kind'],'goal':s['goal']},'contract':c,'rules':[{'id':r['id'],'statement':r['statement'],'modality':r['modality'],'scope':r['scope'],'conditions':r.get('conditions',{})} for r in rr],'evidence':[{'id':e['id'],'kind':e['kind'],'conditions':e['conditions'],'payload':e['payload']} for e in ee],'facts':facts,'existing_document':db.loads(current['document'],{}) if current else None,'selection_context':payload_selection if selected and selection.get('reading_scope')=='selected_only' else None,'related_sections':related,'terminology':db.rows('SELECT zh,en FROM terms WHERE project_id=?',(pid,))}
     from ..writing_rule_use import for_context as rule_applications
     payload['rule_applications']=rule_applications(rr,include_statement=True)
     payload['rules']=payload['rule_applications']
@@ -121,7 +137,7 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
     if payload['section_evidence_assessment']['status']=='needs_material':
         fail('EVIDENCE_INSUFFICIENT','当前章节的必要主张缺少适用原文，已保留现有资料；请补充指定来源或限定主张。',
             assessment=payload['section_evidence_assessment'])
-    manifest={'project_id':pid,'section_id':sid,'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],'target_snapshot_id':head['target_snapshot_id'],'contract_version_id':contract_id,'rule_package_id':p['rule_package_id'],'evidence_versions':{e['id']:e['origin_version'] for e in ee},'fact_versions':{f['id']:f['revision'] for f in facts},'related_revisions':versions,'base_revision_id':s['current_revision_id'],'rule_ids':[r['id'] for r in rr],'file_ids':sorted(file_ids),'remote':remote,'profile_fingerprint':profile['route_fingerprint'],'prompt_version':'agent.v1','schema_version':'agent.v1','permissions_hash':digest([(e['id'],evidence.allowed_remote(pid,e['id'])) for e in ee])}
+    manifest={'project_id':pid,'section_id':sid,'project_state_revision':head['revision'],'core_version_id':head['core_version_id'],'target_snapshot_id':head['target_snapshot_id'],'contract_version_id':contract_id,'rule_package_id':p['rule_package_id'],'evidence_versions':{e['id']:e['origin_version'] for e in ee},'fact_versions':{f['id']:f['revision'] for f in facts},'related_revisions':versions,'base_revision_id':s['current_revision_id'],'rule_ids':[r['id'] for r in rr],'file_ids':sorted(set(file_ids)|set(continuity_files)),'remote':remote,'profile_fingerprint':profile['route_fingerprint'],'prompt_version':'agent.v1','schema_version':'agent.v1','permissions_hash':digest([(e['id'],evidence.allowed_remote(pid,e['id'])) for e in ee])}
     manifest['section_evidence_policy_hash']=digest(payload['section_evidence_policy'])
     manifest['reference_plan_hash']=digest(section_plan_ids)
     manifest['bibliography_total']=len(all_reference_rows)
@@ -196,6 +212,7 @@ def assemble(pid,sid,contract_id,profile,remote=True,evidence_ids=None,operation
     from ..paper_plan_runtime import attach_agent_context
     attach_agent_context(pid,sid,payload,manifest)
     if manifest.get('paper_plan'):manifest['paper_plan']['project_id']=pid
+    apply_citations(pid,sid,payload,manifest,citation_plan,remote,agent=True)
     return payload,manifest
 
 @db.read_session()

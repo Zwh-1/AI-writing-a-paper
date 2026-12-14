@@ -3,6 +3,8 @@ import { api, send } from "./client";
 import type { Row } from "./workspace/types";
 import { navigateWorkspace } from "./workspace/WorkspaceContext";
 
+import { normalizeInvestigation } from "./investigationSession";
+
 export type InvestigationGoal = "quick_write" | "full_article" | "research";
 const eventName = "paper-investigation-changed";
 const key = (pid: string) => `paper-investigation:${pid}`;
@@ -20,7 +22,7 @@ export function investigationRequest(session: Row) {
   return { investigation_id: session.id, investigation_revision: session.revision };
 }
 export function openInvestigationMode(pid: string, goal: InvestigationGoal, session: Row) {
-  const sid = session.data.section_id;
+  const sid = normalizeInvestigation(session).data.section_id;
   if (sid) localStorage.setItem("paper_section", sid);
   navigateWorkspace(pid, { page: goal === "research" ? "studio" : "editor",
     ...(sid ? { sectionId: sid } : {}), ...(goal === "research" ? { view: "chat" } : {}) });
@@ -30,15 +32,15 @@ export function openInvestigationMode(pid: string, goal: InvestigationGoal, sess
 export async function ensureInvestigation(pid: string, defaults: Row, preferredId?: string): Promise<Row> {
   const id = preferredId || activeInvestigation(pid);
   if (id) {
-    const session = await api(`/projects/${pid}/investigations/${encodeURIComponent(id)}`);
+    const session = normalizeInvestigation(await api(`/projects/${pid}/investigations/${encodeURIComponent(id)}`));
     if (activeInvestigation(pid) !== id) selectInvestigation(pid, id);
     return session;
   }
   if (pending.has(pid)) return pending.get(pid)!;
   const request = (async () => {
-    const session = await send(`/projects/${pid}/investigations`, {
+    const session = normalizeInvestigation(await send(`/projects/${pid}/investigations`, {
       ...defaults, topic: (String(defaults.topic || "").trim() || "继续当前项目的研究与写作").slice(0, 6000),
-    });
+    }));
     selectInvestigation(pid, session.id);
     return session;
   })();
@@ -67,7 +69,7 @@ export function useInvestigation(pid: string) {
     let active = true;
     setResult(previous => ({ pid, id, session: previous.pid === pid && previous.id === id ? previous.session : null, error: "", loading: Boolean(id) }));
     if (id) api(`/projects/${pid}/investigations/${encodeURIComponent(id)}`)
-      .then(session => { if (active) setResult({ pid, id, session, error: "", loading: false }); })
+      .then(session => { if (active) setResult({ pid, id, session: normalizeInvestigation(session), error: "", loading: false }); })
       .catch(failure => { if (active) setResult({ pid, id, session: null, error: failure.message, loading: false }); });
     return () => { active = false; };
   }, [pid, id, epoch]);

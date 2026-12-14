@@ -7,11 +7,18 @@ from .common import digest
 VERSION='whole_source_retrieval.v1'
 
 def for_transport(payload,system):
-    """Reference continuity guidance already supplied verbatim in the system."""
+    """Use one exact model view for capacity checks and actual transport."""
     continuity=payload.get('continuity') or {}
     policy=continuity.get('policy')
-    if not isinstance(policy,str) or not policy.strip() or policy not in system:return payload
-    return {**payload,'continuity':{**{k:v for k,v in continuity.items() if k!='policy'},'policy_in_system':True}}
+    view=payload
+    if isinstance(policy,str) and policy.strip() and policy in system:
+        view={**view,'continuity':{**{k:v for k,v in continuity.items() if k!='policy'},'policy_in_system':True}}
+    # Budgeting and sending must use the same exact model view. Keep every
+    # condition and source ID; collapse only whole, identical rule collections.
+    if (view.get('rule_applications') and view['rule_applications']==view.get('rules')
+            and digest(view['rule_applications'])==digest(view.get('rules'))):
+        view={key:value for key,value in view.items() if key!='rule_applications'}
+    return view
 
 
 def frame(payload,manifest,system,cfg):
@@ -30,8 +37,6 @@ def frame(payload,manifest,system,cfg):
         catalog=investigation_catalog(native=cfg.get('tool_mode')=='native',include_knowledge=bool(manifest.get('knowledge_refs')),include_code=bool(manifest.get('target_snapshot_id')))
         native=cfg.get('tool_mode')=='native'
         return investigation_system(system,manifest.get('target_snapshot_id')),{'messages':[{'role':'user','content':db.dumps({'context':payload} if native else {'context':payload,'available_tools':catalog})}],'tools':catalog if native else []}
-    if payload.get('rule_applications')==payload.get('rules') and payload.get('rule_applications'):
-        payload={key:value for key,value in payload.items() if key!='rule_applications'}
     from .identifiers import encode
     from .provider_adapter import ALIAS_NOTE,JSON_REPAIR_NOTE
     encoded,aliases=encode(payload,manifest)

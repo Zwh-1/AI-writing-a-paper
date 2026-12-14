@@ -1,5 +1,5 @@
 """Local neural/keyword retrieval with explicit candidate and rerank evaluation."""
-import hashlib, math, os, threading, time
+import hashlib, json, math, os, threading, time
 from collections import OrderedDict
 from . import db
 from .config import ROOT
@@ -84,7 +84,7 @@ def build_index(pid,progress=None,knowledge=False):
     from .document_observations import current_source_sql
     scope=__import__('app.reference_knowledge',fromlist=['scope_sql']).scope_sql() if knowledge else ''
     scope+=' AND '+current_source_sql()
-    cfg=config(pid);namespace=model_key(cfg['model']);sources=db.rows('SELECT s.*,f.name,f.extension,p.page_number,p.title AS page_title FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 '+scope,(pid,));changed=[s for s in sources if not db.one('SELECT source_id FROM neural_vectors WHERE source_id=? AND model=? AND text_hash=?',(s['id'],namespace,hashlib.sha256(embedding_text(s).encode()).hexdigest()))]
+    cfg=config(pid);namespace=model_key(cfg['model']);namespaces=db.dumps(compatible_model_keys(cfg['model']));sources=db.rows('SELECT s.*,f.name,f.extension,p.page_number,p.title AS page_title FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 '+scope,(pid,));changed=[s for s in sources if not db.one('SELECT source_id FROM neural_vectors WHERE source_id=? AND model IN (SELECT value FROM json_each(?)) AND text_hash=?',(s['id'],namespaces,hashlib.sha256(embedding_text(s).encode()).hexdigest()))]
     for start in range(0,len(changed),16):
         if progress:progress(start,len(changed))
         batch=changed[start:start+16];vectors=embed([embedding_text(s) for s in batch],cfg['model'])
@@ -325,6 +325,10 @@ def unit_dense_hits(pid,namespace,rows,query_vector,*,cache_enabled=True,limit=1
 def hybrid(pid,query,kind='research',limit=12,remote=False,force=False,knowledge=False,rerank_override=None,file_ids=None):
     from .parsers import keyword_search
     from .security import file_allows_remote
+    from .search_query import validate,file_scope
+    query=validate(query,limit)
+    file_ids=file_scope(pid,file_ids)
+    if file_ids==[]:return {'items':[],'candidates':[],'mode':'no_eligible_materials','warnings':[]}
     started=time.perf_counter();cfg=config(pid);limit=min(100,max(1,int(limit)))
     if knowledge:
         policy=db.setting('reference_knowledge:'+pid,{})
@@ -340,7 +344,14 @@ def hybrid(pid,query,kind='research',limit=12,remote=False,force=False,knowledge
         return {'items':keyword[:limit],'candidates':keyword,'mode':'keyword','warnings':[],'pipeline':pipeline,'timings_ms':timings}
     from .document_observations import current_source_sql
     scope=__import__('app.reference_knowledge',fromlist=['scope_sql']).scope_sql() if knowledge else ''
-    scope+=' AND '+current_source_sql()
+    scope+=' AND '+current_source_sql()+" AND (p.review_state IS NULL OR p.review_state!='not_applicable')"
+    from .document_observations import original_search_scope
+    original_filter,original_args=original_search_scope(pid)
+    scope+=' AND '+original_filter
+    scope_args=tuple(original_args)
+    if file_ids is not None:
+        scope+=' AND f.id IN (SELECT value FROM json_each(?))'
+        scope_args=(*scope_args,db.dumps(file_ids))
     permissions={}
     def eligible_source(source):
         if kind=='research' and not knowledge and source['kind']!='evidence':return False
@@ -350,15 +361,19 @@ def hybrid(pid,query,kind='research',limit=12,remote=False,force=False,knowledge
             if fid not in permissions:permissions[fid]=file_allows_remote(fid,pid)
             if not permissions[fid]:return False
         return True
-    eligible=db.rows('SELECT s.id,s.file_id,s.kind,f.egress FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 '+scope,(pid,))
+    eligible=db.rows('SELECT s.id,s.file_id,s.kind,f.egress FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 '+scope,(pid,*scope_args))
     eligible=[source for source in eligible if eligible_source(source) and (not file_ids or source['file_id'] in file_ids)]
     if not eligible:
         return {'items':[],'candidates':[],'mode':'no_eligible_materials','warnings':['没有当前范围内可用的资料，需补充材料或核对外发权限'],'coverage':{'indexed':0,'eligible':0},'pipeline':pipeline,'timings_ms':timings}
     import numpy as np
     stage_start=time.perf_counter();query_vector=query_embedding(query,cfg['model']);namespace=model_key(cfg['model'])
-    vector_rows=db.rows('SELECT s.*,f.name,f.role,f.egress,f.extension,f.active,p.page_number,p.title AS page_title,p.review_state,v.vector,v.dimension,v.text_hash FROM neural_vectors v JOIN sources s ON s.id=v.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 AND v.model=? '+scope,(pid,namespace))
+    vector_rows=db.rows('SELECT s.*,f.name,f.role,f.egress,f.extension,f.active,p.page_number,p.title AS page_title,p.review_state,v.vector,v.dimension,v.text_hash,v.model AS vector_model FROM neural_vectors v JOIN sources s ON s.id=v.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 AND v.model IN (SELECT value FROM json_each(?)) '+scope+' ORDER BY (v.model=?) DESC',(pid,db.dumps(compatible_model_keys(cfg['model'])),*scope_args,namespace))
     allowed={row['id'] for row in eligible}
-    vector_rows=[row for row in vector_rows if row['id'] in allowed]
+    unique_vectors={}
+    for row in vector_rows:
+        if row['id'] in allowed and row['text_hash']==hashlib.sha256(embedding_text(row).encode()).hexdigest():
+            unique_vectors.setdefault(row['id'],row)
+    vector_rows=list(unique_vectors.values())
     matrix_start=time.perf_counter()
     semantic,matrix,matrix_cache_hit=_normalized_matrix(pid,namespace,vector_rows,len(query_vector))
     timings['dense_matrix']=round((time.perf_counter()-matrix_start)*1000,3)
@@ -414,6 +429,24 @@ def model_key(model):
     value=status(model)
     if not value['ready']:raise ValueError('请先安装并校验本地模型')
     return model+':'+value['fingerprint']+':v2-metadata'
+
+def compatible_model_keys(model):
+    """Reuse legacy indexes only after verifying the exact model file hashes.
+
+    Model instances and inference caches keep the current installation identity.
+    An older index used the digest of manifest.files, before the verification
+    receipt included manifest metadata. Both describe the same vector space.
+    """
+    current=model_key(model)
+    from .model_install import status
+    value=status(model);manifest=value.get('manifest') or {}
+    keys=[current]
+    if value.get('verified_on_disk') and manifest.get('files'):
+        legacy=hashlib.sha256(json.dumps(manifest['files'],sort_keys=True).encode()).hexdigest()[:20]
+        key=model+':'+legacy+':v2-metadata'
+        if key not in keys:keys.append(key)
+    return keys
+
 
 def metrics(ids,relevance,k):
     ids=ids[:k];gold={sid:float(gain) for sid,gain in relevance.items() if float(gain)>0};hits=set(ids)&set(gold);seen=set();dcg=0

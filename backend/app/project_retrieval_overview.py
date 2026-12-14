@@ -12,7 +12,12 @@ def chapter_preflight(pid,section,snapshot_id):
     contract=db.loads(contract['content_json'],{}) if contract else {}
     items=[];blocked=[]
     for identity in dict.fromkeys([*contract.get('evidence_ids',[]),*contract.get('required_evidence_ids',[])]):
-        try:items.append(evidence.get(pid,identity,remote=True))
+        try:
+            item=evidence.get(pid,identity,remote=True)
+            if not item['version_current'] or item['validity']!='current':
+                blocked.append({'evidence_id':identity,'reason':{'code':'EVIDENCE_STALE',
+                    'message':'指定证据已不是当前有效观察，请重新读取并核对'}})
+            else:items.append(item)
         except __import__('fastapi').HTTPException as error:
             blocked.append({'evidence_id':identity,'reason':error.detail})
     policy=resolve(section,contract)

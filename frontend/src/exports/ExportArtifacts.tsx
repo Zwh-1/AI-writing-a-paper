@@ -1,3 +1,4 @@
+import {DeliveryReview,queueExport,statusLabel} from "./DeliveryReview";
 import { useState } from "react";
 import { apiUrl, send } from "../api/client";
 import { useCommand } from "../tasks/useCommand";
@@ -14,7 +15,7 @@ export function ExportFiles({ item }: { item: Row }) {
             string
           >
         )[item.format] || "历史导出"}{" "}
-        · {item.mode === "strict" ? "正式" : "草稿"}
+        · {statusLabel(item)}
       </span>
       {(item.artifacts || []).some((file: Row) =>
         file.name === "论文_检测提交版.docx",
@@ -24,7 +25,7 @@ export function ExportFiles({ item }: { item: Row }) {
           该副本保留正文、图表和参考文献，采用连续排版。
         </p>
       )}
-      {(item.artifacts || []).map((file: Row) => (
+      {(item.artifacts || []).filter((x:Row)=>x.role!=="page").map((file: Row) => (
         <a
           className={"btn " + (file.role === "archive" ? "primary" : "")}
           key={file.name}
@@ -34,7 +35,8 @@ export function ExportFiles({ item }: { item: Row }) {
           {file.name}
         </a>
       ))}
-      {!item.artifacts?.length && (
+      {item.id&&<DeliveryReview key={item.id} item={item}/> }
+      {!item.artifacts?.length && !item.error && (
         <span role="status">文件已移除，请重新生成</span>
       )}
     </>
@@ -91,7 +93,7 @@ export function ExportActions({
           onClick={() =>
             void command
               .run(() =>
-                send(`/projects/${pid}/exports`, { format, language, mode }),
+                queueExport(pid, { format, language, mode }),
               )
               .then((value) => value && setResult(value))
           }

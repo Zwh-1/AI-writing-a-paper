@@ -8,7 +8,7 @@ router = APIRouter(prefix='/projects/{pid}/evidence-knowledge')
 
 @router.post('/search')
 def search_api(pid: str, body: dict):
-    return service.search(pid, body.get('query', ''), units.integer(body,'limit',10,1,30), collection=body.get('collection', 'all'),file_ids=body.get('file_ids'))
+    return service.search(pid, body.get('query', ''), units.integer(body,'limit',10,1,30), collection=body.get('collection', 'all'),file_ids=body.get('file_ids'),state=body.get('state','all'))
 
 
 @router.post('/evaluation-samples')
@@ -133,6 +133,8 @@ def queue_citation_check(pid: str, cid: str):
 @router.post('/citations/{cid}/human-review')
 @db.atomic
 def review_citation(pid: str,cid: str,body: dict):
+    from .citation_sources import head as citation_head
+    if citation_head(pid)['revision_id']:raise HTTPException(409,'请从引用规划核对实际表述和原文')
     citation=next((r for r in citation_map(pid) if r['id']==cid),None)
     if not citation:raise HTTPException(404,'当前正文引用不存在')
     note,reviewer=units.identity_note(body)

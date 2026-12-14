@@ -390,6 +390,30 @@ export function MaterialSummary({
             : "资料内容或总结配置已变化，以下为旧版总结，请更新后核对。"}
         </p>
       )}
+          {!!data?.source_point_recovery?.point_count && (
+            <details>
+              <summary>历史分段原文回查（{data.source_point_recovery.point_count} 项）</summary>
+              <p className="muted">已按当前原文重新定位历史引句；综合总结和语义判断仍需核对。</p>
+              {data.source_point_recovery.points.map((point: Row, i: number) => (
+                <article key={i}><p>{point.text}{refs(point.pages ?? [])}</p>
+                  {point.claim_review_required && <small className="summary-warning">{point.evidence_note || "要点与原文依据待核对"}</small>}
+                  {point.historical_source && <small className="muted">历史来源：{point.historical_source.file_name}（相同原件，采用结论未转移）</small>}
+                  <blockquote>{point.quote}</blockquote>
+                </article>
+              ))}
+            </details>
+          )}
+      {!!data?.source_point_recovery?.guidance_clue_count && <details>
+        <summary>原文规范线索，待分类（{data.source_point_recovery.guidance_clue_count} 项）</summary>
+        <p className="muted">完整保留原文表达与条件，核对后再决定作为要求、建议、示例或参考。</p>
+        {data.source_point_recovery.original_guidance_clues.map((clue: Row, i: number) => <article key={i}>
+          <blockquote>{clue.quote}</blockquote>{refs(clue.pages)}
+          {clue.original_image_review_required && <small className="summary-warning">需对照原图核对</small>}
+        </article>)}
+      </details>}
+      {!summary && (data?.source_point_recovery?.point_count > 0 || data?.source_point_recovery?.guidance_clue_count > 0) && (
+        <a className="btn" href={apiUrl("/files/" + file.id + "/summary/markdown")}>导出原文回查明细</a>
+      )}
       {summary ? (
         <div className="summary-result">
           {file.project_id && <ProductLink pid={file.project_id} kind="summary" identity={file.id} label="复用这份总结"/>}
@@ -401,13 +425,13 @@ export function MaterialSummary({
           </a>
           <h4>整体概括</h4>
           <p>{summary.overview}</p>
-          {summary.research_cards && <details><summary>原文证据卡（{summary.research_cards.items.length} 条）</summary>
+          {summary.research_cards && <details><summary>原文证据卡（{(summary.research_cards.items ?? []).length} 条）</summary>
             <p className="muted">按研究问题、方法、数据、结果与局限定位，使用前仍需核对具体主张和条件。</p>
-            {summary.research_cards.items.map((card: Row) => <article key={card.id}><strong>{({ question: '研究问题', method: '方法', dataset: '数据与样本', result: '结果', limitation: '局限与条件' } as Record<string,string>)[card.kind]}</strong>
+            {(summary.research_cards.items ?? []).map((card: Row) => <article key={card.id}><strong>{({ question: '研究问题', method: '方法', dataset: '数据与样本', result: '结果', limitation: '局限与条件' } as Record<string,string>)[card.kind]}</strong>
               <blockquote>{card.quote}</blockquote>{refs([card.page])}
-              {!!card.conditions.length && <p>条件：{card.conditions.join('；')}</p>}
+              {!!card.conditions?.length && <p>条件：{card.conditions.join('；')}</p>}
             </article>)}
-            {summary.research_cards.gaps.map((gap: Row, i: number) => <p key={i}>{gap.reason}</p>)}
+            {(summary.research_cards.gaps ?? []).map((gap: Row, i: number) => <p key={i}>{gap.reason}</p>)}
           </details>}
           {!!summary.reading_gaps?.length && (
             <details className="summary-warning">
@@ -419,14 +443,34 @@ export function MaterialSummary({
               ))}
             </details>
           )}
+          {!!summary.source_review_gaps?.length && (
+            <details>
+              <summary>片段中仍待核对的依据（{summary.source_review_gaps.length} 项）</summary>
+              {summary.source_review_gaps.map((gap: Row, i: number) => (
+                <p key={i}>{gap.text}{refs(gap.pages ?? [])} · {gap.reason}</p>
+              ))}
+            </details>
+          )}
+          {!!summary.source_points?.length && (
+            <details>
+              <summary>全部分段要点与原文（{summary.source_points.length} 项）</summary>
+              <p className="muted">完整保留分段整理结果，便于核对综合摘要省略的条件、限制与例外；使用前仍需检查依据。</p>
+              {summary.source_points.map((point: Row, i: number) => (
+                <article key={i}><p>{point.text}{refs(point.pages ?? [])}</p>
+                  {point.claim_review_required && <small className="summary-warning">要点与原文依据待核对</small>}
+                  {point.quote && <blockquote>{point.quote}</blockquote>}
+                </article>
+              ))}
+            </details>
+          )}
           <h4>核心要点</h4>
           <ol>
             {summary.key_points.map((point: Row, i: number) => (
               <li key={i}>
                 {point.text}
                 {refs(point.pages)}
-                {point.evidence_status === "needs_review" && (
-                  <small className="summary-warning">原文引句待核对</small>
+                {(point.evidence_status === "needs_review" || point.claim_review_required) && (
+                  <small className="summary-warning">要点与原文依据待核对</small>
                 )}
                 {point.quote && (
                   <details>
@@ -447,9 +491,9 @@ export function MaterialSummary({
                     <li key={j}>
                       {point.text}
                       {refs(point.pages)}
-                      {point.evidence_status === "needs_review" && (
+                      {(point.evidence_status === "needs_review" || point.claim_review_required) && (
                         <small className="summary-warning">
-                          原文引句待核对
+                          要点与原文依据待核对
                         </small>
                       )}
                       {point.quote && (
@@ -465,11 +509,11 @@ export function MaterialSummary({
             ))}
           </div>
           <p className="muted">
-            模型 {summary.model} · 已整理 {summary.covered_pages.length}/
+            模型 {summary.model} · 已整理 {(summary.covered_pages ?? []).length}/
             {summary.total_pages} 页 ·{" "}
             {new Date(summary.created_at).toLocaleString("zh-CN")}
           </p>
-          {!!summary.empty_pages.length && (
+          {!!summary.empty_pages?.length && (
             <p className="summary-warning">
               第 {summary.empty_pages.join("、")}{" "}
               页无可用文字，未纳入总结，请核对原件或补充识别。

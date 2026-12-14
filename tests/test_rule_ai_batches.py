@@ -34,7 +34,7 @@ def test_partial_failure_keeps_completed_batches_and_retry_only_sends_remaining(
     failed=client.get('/api/v1/tasks/'+t['id']).json()
     assert failed['status']=='outcome_unknown' and failed['result']['completed_batches']==1
     assert failed['result']['processed_source_units']==4 and len(db.rows('SELECT * FROM rules'))==4
-    assert seen==[0,1]
+    assert sorted(seen)==[0,1]
     monkeypatch.setattr(tasks,'model_call',lambda task,system,user,manifest,**kwargs:(seen.append(manifest['batch']) or response(user)))
     r=client.post('/api/v1/tasks/'+t['id']+'/retry',json={'acknowledge_possible_duplicate_charge':True});assert r.status_code==200
     assert tasks.run_one()
@@ -42,7 +42,7 @@ def test_partial_failure_keeps_completed_batches_and_retry_only_sends_remaining(
     assert completed['status']=='succeeded',completed['error']
     assert completed['result']['processed_source_units']==9 and completed['result']['reused_batches']==1
     assert completed['result']['added_this_attempt']==5 and completed['result']['added']==9
-    assert seen==[0,1,1,2] and len(db.rows('SELECT * FROM rules'))==9
+    assert sorted(seen)==[0,1,1,2] and len(db.rows('SELECT * FROM rules'))==9
 
 
 def test_missing_rules_field_is_an_error_not_false_success(client,monkeypatch):
@@ -64,7 +64,8 @@ def test_reasoning_exhaustion_repairs_each_batch_without_sticky_gpt(client,monke
     t=enqueue(client,pid,f);assert tasks.run_one()
     saved=client.get('/api/v1/tasks/'+t['id']).json()
     assert saved['status']=='succeeded',saved['error']
-    assert calls==[(0,False),(0,True),(1,False),(1,True),(2,False),(2,True)]
+    assert sorted(calls)==[(0,False),(0,True),(1,False),(1,True),(2,False),(2,True)]
+    assert all(calls.index((batch,False))<calls.index((batch,True)) for batch in range(3))
     assert saved['result']['models_used']==['gpt-6.1-sol'] and saved['result']['processed_source_units']==9
 
 

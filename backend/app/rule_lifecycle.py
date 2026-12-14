@@ -34,6 +34,17 @@ def protected(pid,items):
 
 def retain_generation(pid,old,batches):
     keep=protected(pid,old);unresolved=[]
+    uncertain_pages=set()
+    for batch in batches:
+        lookup={u['id']:u for u in batch.get('units',[])}
+        for item in batch.get('items',[]):
+            if item.get('purpose')=='uncertain' and item.get('unit_id') in lookup:
+                uncertain_pages.add((batch['file_id'],lookup[item['unit_id']].get('locator',{}).get('page',1)))
+    retained={r['id'] for r in keep}
+    for rule in old:
+        if rule['id'] in retained or rule.get('state')!='machine_verified' or not rule.get('source_id'):continue
+        source=db.one('SELECT s.file_id,p.page_number FROM sources s LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=?',(rule['source_id'],))
+        if source and (source['file_id'],source.get('page_number')) in uncertain_pages:keep.append(rule);retained.add(rule['id'])
     units=[(b['file_id'],u) for b in batches for u in b.get('units',[])]
     for rule in keep:
         source=db.one('SELECT file_id,page_id FROM sources WHERE id=?',(rule['source_id'],))

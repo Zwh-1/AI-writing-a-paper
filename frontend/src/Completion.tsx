@@ -209,15 +209,7 @@ export function OutlineManager({ pid, tick, act }: Props) {
               </label>
               <label className="field">
                 <span>目标字数</span>
-                <input
-                  aria-label="目标字数"
-                  type="number"
-                  value={s.target_words}
-                  min={0}
-                  onChange={(e) =>
-                    update(s.id, "target_words", Number(e.target.value))
-                  }
-                />
+                <output>{s.target_words} 字 · 在提纲的篇幅预算中调整</output>
               </label>
               <div className="field">
                 <span>前置章节（可选多个，程序拒绝循环依赖）</span>

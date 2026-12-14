@@ -1,14 +1,20 @@
+import {ContextTrace} from '../writing/WritingContext';
+import WritingPreview from '../writing/WritingPreview';
 import { Button, Badge, Modal, JsonDetail } from "../ui/WorkbenchControls";
 import { useApp } from "../core/WorkbenchContext";
 import { Row, parse } from "../core/presentation";
 import { useTask } from "./useCommand";
 import TaskAgentPanel from "./TaskAgentPanel";
+import TaskExecutionTimeline from "./TaskExecutionTimeline";
+import "./taskRecovery.css";
 import DocumentPreview from "../paper/DocumentPreview";
 import EvidenceTrace from "../writing/EvidenceTrace";
 import { CandidateMerge } from "../Completion";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Download, CheckCircle2 } from "lucide-react";
 import { apiUrl, api, send } from "../client";
+import { navigateWorkspace } from "../workspace/WorkspaceContext";
+import { roles as materialRoleLabels } from "../work-assistant/shared";
 
 export default function TaskDetail({ task, onClose }: { task: Row; onClose: () => void }) {
   const { pid, act, refresh, notify } = useApp();
@@ -16,7 +22,30 @@ export default function TaskDetail({ task, onClose }: { task: Row; onClose: () =
     [selected, setSelected] = useState<string[]>([]);
   const result = t.result ?? {};
   const observed=useTask(["running","queued"].includes(t.status)?t.id:'');
-  useEffect(()=>{if(observed.task)setT({...observed.task,result:typeof observed.task.result==='string'?JSON.parse(observed.task.result):observed.task.result});},[observed.task]);
+  useEffect(()=>{if(observed.task && observed.task.id === t.id)setT({...observed.task,result:typeof observed.task.result==='string'?JSON.parse(observed.task.result):observed.task.result});},[observed.task]);
+  const [recovering, setRecovering] = useState(false);
+  const recoveryPending = useRef(false);
+  const showRecoveryTask = async (next: Row) => {
+    const detail: Row = {
+      ...next,
+      payload: typeof next.payload === "string" ? parse(next.payload) : next.payload,
+      result: typeof next.result === "string" ? parse(next.result) : next.result,
+    };
+    setT(detail);
+    const url = new URL(window.location.href);
+    url.searchParams.set("task", detail.id);
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  };
+  useEffect(() => {
+    if (!["materials_rules_autopilot", "autopilot_exception_repair"].includes(t.kind)) return;
+    const nextId = t.recovery?.task?.id;
+    if (!nextId || nextId === t.id || ["queued", "running"].includes(t.status)) return;
+    let current = true;
+    api("/tasks/" + nextId).then(next => {
+      if (current) void showRecoveryTask(next);
+    }).catch(error => { if (current) notify(error.message, true); });
+    return () => { current = false; };
+  }, [t.id, t.recovery?.task?.id, t.status]);
   const [before, setBefore] = useState("");
   useEffect(() => {
     if (result.section_id)
@@ -39,6 +68,19 @@ export default function TaskDetail({ task, onClose }: { task: Row; onClose: () =
       onClose();
     }
   };
+  if (t.kind === "work_assistant_classify") {
+    return <Modal title="资料用途分类" wide onClose={onClose}>
+      <TaskAgentPanel task={t}/>
+      <div className="inline"><Badge value={t.status}/><strong>{t.phase || "根据资料内容整理用途建议"}</strong></div>
+      {t.error && <div className="alert">{t.error}</div>}
+      <p>分类结果保存为待确认建议，可在智能收件箱调整用途和关联章节。</p>
+      {(result.items || []).map((item: Row) => <section className="panel" key={item.file_id}>
+        <strong>{item.name || "项目原件"} · {materialRoleLabels[item.role] || "待核对用途"}</strong>
+        <p>{item.reason}</p>{item.fallback_reason && <p className="muted">{item.fallback_reason}</p>}
+      </section>)}
+      <Button variant="primary" onClick={() => {navigateWorkspace(pid,{page:"overview",view:"assistant",productType:"inbox"});onClose();}}>返回收件箱确认用途</Button>
+    </Modal>;
+  }
   if (t.kind === "material_summary_batch") {
     return <Modal title="批量资料总结" wide onClose={onClose}><TaskAgentPanel task={t}/>
       <div className="inline"><Badge value={t.status}/><strong>{t.phase || '多文献协同整理'}</strong></div>
@@ -62,22 +104,51 @@ export default function TaskDetail({ task, onClose }: { task: Row; onClose: () =
   if (t.kind === "materials_rules_autopilot" || t.kind === "autopilot_exception_repair") {
     const materials = result.materials ?? {};
     const rules = result.rules ?? {};
-    const budget = result.budget ?? {};
-    const recover = () => act(
-      () => send("/tasks/" + t.id + "/retry", { acknowledge_possible_duplicate_charge: true }),
-      "已保存当前结果，并重新排队恢复未完成范围",
-    );
+    const budget = t.recovery?.budget ?? result.budget ?? {};
+    const active = ["queued", "running"].includes(t.status);
+    const recovery = t.recovery ?? {};
+    const target = recovery.task?.id !== t.id ? recovery.task : null;
+    const liveReserved = recovery.blockers?.filter((blocker: Row) => blocker.kind === "expense_evidence").reduce((total: number, blocker: Row) => total + Number(blocker.reserved || 0), 0);
+    const recover = async (reconcileBilling = false) => {
+      if (recoveryPending.current || active) return;
+      recoveryPending.current = true;
+      setRecovering(true);
+      try {
+        const next = await act(async () => {
+          const resumed = await (reconcileBilling ? api("/tasks/" + t.id + "/retry", { method: "POST", body: JSON.stringify({ reconcile_billing: true }), timeout: 120000 }) : send("/tasks/" + t.id + "/retry", {}));
+          if (!resumed?.id) throw new Error("恢复接口未返回有效任务，请刷新任务状态后重试");
+          await showRecoveryTask(resumed);
+          return resumed;
+        }, "");
+        if (next) {
+          if (next.status === "budget_blocked") notify(reconcileBilling ? (next.recovery?.billing_check?.message || "核对未完成，费用预留保持不变") : (next.error || "已保留结果，恢复任务等待费用核实"), true);
+          else notify(next.status === "running" ? "已打开正在执行的恢复任务" : "已打开恢复任务，排队状态将在此更新");
+        }
+      } finally {
+        recoveryPending.current = false;
+        setRecovering(false);
+      }
+    };
     return <Modal title="任务结果与托管恢复" wide onClose={onClose}>
       <TaskAgentPanel task={t} />
       <div className="inline"><Badge value={t.status} /><strong>{t.phase || "资料与规则 AI 托管"}</strong></div>
-      {t.error && <div className="alert">{t.error}</div>}
+      {t.error && !recovery.blockers?.some((blocker: Row) => blocker.message === t.error) && <div className="alert">{t.error}</div>}
+      {observed.error && <div className="alert" role="alert">{observed.error}</div>}
+      {active && <p role="status">{t.status === "queued" ? "恢复任务已排队，正在等待执行；进度会自动更新。" : "正在恢复未完成范围；进度会自动更新。"}</p>}
+      {recovery.blockers?.map((blocker: Row) => <div className="alert compact" role="alert" key={blocker.kind}>{blocker.message} 待核实预留 {Number(blocker.reserved ?? 0).toFixed(6)}。</div>)}
+      {!!recovery.requests?.length && <details><summary>查看阻塞请求与处理方法（{recovery.blockers?.[0]?.request_count ?? recovery.requests.length} 笔）</summary>
+        {recovery.requests.map((request: Row) => <article key={request.id}><p>{request.material_name || "历史模型请求"} · {request.stage || "待核实"}</p><p>模型 {request.model || "未记录"} · 预留 {Number(request.reserved || 0).toFixed(6)} {request.currency || ""}</p><p>请求编号：<code>{request.id}</code> · {request.remote_response_id_available ? "已保存远端响应编号" : "没有保存远端响应编号"}</p></article>)}
+        <p>可以导入匹配的逐请求账单；确实无法取得账单时，可在费用与账单中由你填写原因并登记结转。结转金额和依据需要你明确选择。</p>
+      </details>}
+      {recovery.billing_check && !!recovery.blockers?.length && <section className="alert compact task-recovery-billing" aria-label="账单核对结果"><strong>{recovery.billing_check.message}</strong><p>最近核对：{new Date(recovery.billing_check.checked_at).toLocaleString("zh-CN")}</p><ul>{recovery.billing_check.attempts?.map((item: Row, index: number) => <li key={index}>{item.kind === "receipt" ? "逐请求回执" : "账号账单"}：{item.reason || (item.recovered || item.reconciled ? "已取得匹配证据" : "未取得匹配证据")}</li>)}</ul><p>已保存的预留和历史请求保持可追溯；未重复发送未知请求。</p></section>}
+      {target && <div className="alert compact"><p>这份历史任务已有恢复记录，状态：<Badge value={target.status} />。{target.error || target.phase}</p><Button disabled={recovering} onClick={() => void act(async () => { await showRecoveryTask(await api("/tasks/" + target.id)); }, "")}>查看恢复任务</Button></div>}
       <div className="task-recovery-summary">
-        <div><strong>资料</strong><span>{materials.automatic_completed ?? 0}/{materials.total ?? 0} 已完成</span><small>AI 覆盖 {materials.ai_percent ?? 0}%</small></div>
-        <div><strong>规则</strong><span>{rules.automatic_completed ?? 0}/{rules.total ?? 0} 已完成</span><small>AI 覆盖 {rules.ai_percent ?? 0}%</small></div>
-        <div><strong>预算</strong><span>预算占用 {Number(budget.used ?? 0).toFixed(2)}</span><small>待核实预留 {Number(budget.unknown_reserved ?? 0).toFixed(2)}</small></div>
+        <div><strong>资料 · 当前版本核验</strong><span>{materials.automatic_completed ?? 0}/{materials.total ?? 0} 已完成</span><small>当前 AI 覆盖 {materials.ai_percent ?? 0}%</small>{recovery.preserved_results && <small>已保存 {recovery.preserved_results.saved_summaries} 份历史总结、{recovery.preserved_results.saved_part_files} 份资料的分段结果；历史内容保留，当前核验数不包含待更新记录。</small>}</div>
+        <div><strong>规则 · 当前版本核验</strong><span>{rules.automatic_completed ?? 0}/{rules.total ?? 0} 已完成</span><small>当前 AI 覆盖 {rules.ai_percent ?? 0}%</small>{recovery.preserved_results && <small>已有 {recovery.preserved_results.existing_rule_decisions} 条历史判定；当前计数仅包含与现有原文、适用范围一致的复核结果。</small>}</div>
+        <div><strong>预算</strong><span>预算占用 {Number(budget.used ?? 0).toFixed(2)}</span><small>待核实预留 {Number(liveReserved ?? budget.unknown_reserved ?? 0).toFixed(6)}</small>{Number(budget.pending_bill_reserved || 0) > 0 && <small>执行中预留 {Number(budget.pending_bill_reserved).toFixed(6)}（随响应结算）</small>}</div>
       </div>
-      <div className="alert compact">已保存的资料总结、规则判定和原文依据会被复用。恢复操作只处理尚未完成的范围；远端未知请求不会自动重复发送。</div>
-      {t.status !== "acknowledged" && !result.complete && <div className="actions"><Button variant="primary" onClick={recover}>恢复未完成范围</Button><Button onClick={() => onClose()}>稍后处理</Button></div>}
+      <p className="muted">已保存的资料总结、规则判定和原文依据会被复用。恢复只处理未完成范围，远端未知请求不会自动重复发送。</p>
+      {!active && t.status !== "acknowledged" && !result.complete && <div className="actions"><Button variant="primary" disabled={recovering} onClick={() => void recover(!!recovery.blockers?.length)}>{recovering ? (recovery.blockers?.length ? "正在核对账单…" : "正在恢复…") : recovery.blockers?.length ? "核对账单并继续" : "恢复未完成范围"}</Button>{!!recovery.blockers?.length && <Button disabled={recovering} onClick={() => { onClose(); navigateWorkspace(t.project_id || pid, { page: "settings", view: "expenses" }); }}>前往费用与账单</Button>}<Button disabled={recovering} onClick={() => onClose()}>稍后处理</Button></div>}
       <details><summary>查看原始托管结果</summary><pre className="source-content">{JSON.stringify(result,null,2)}</pre></details>
       <details><summary>查看任务输入</summary><pre className="source-content">{JSON.stringify(t.payload??{},null,2)}</pre></details>
     </Modal>;
@@ -115,7 +186,10 @@ export default function TaskDetail({ task, onClose }: { task: Row; onClose: () =
   }
   return (
     <Modal title="任务结果与候选审阅" wide onClose={onClose}>
+      {['write','write_paper','write_paper_review','outline_ai','paper_plan','agent_step','agent_paper_review','agent_joint_review'].includes(t.kind)&&<ContextTrace key={t.id} pid={pid} task={t}/>}
+      {["write","write_paper","write_paper_review","agent_step"].includes(t.kind)&&<WritingPreview key={t.id} pid={pid} tid={t.id}/>}
       <TaskAgentPanel task={t} />
+      <TaskExecutionTimeline pid={pid} taskId={t.id} />
       <div className="inline">
         <Badge value={t.status} />
         <span>{t.phase}</span>

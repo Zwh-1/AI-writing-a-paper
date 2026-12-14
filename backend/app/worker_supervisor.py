@@ -111,7 +111,10 @@ def run_child():
         with exclusive_lock(data_directory() / '.worker-execution.lock'):
             from .tasks import run_forever
             from .runtime_identity import worker_heartbeat
-            with worker_heartbeat():run_forever()
+            from .transport_pool import process_clients
+            try:
+                with worker_heartbeat():run_forever()
+            finally:process_clients.close()
     except WorkerAlreadyRunning:
         return 75
     return 0

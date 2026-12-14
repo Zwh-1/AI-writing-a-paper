@@ -8,6 +8,10 @@ INDIRECT={'pages':('file_id','files'),'sources':('file_id','files'),'fact_revisi
 ORDER=('advanced_runs','files','file_derivations','pages','sources','artifacts','facts','fact_revisions','bibliography','bibliography_revisions','rules','rule_packages','sections','revisions','citations','dependencies','terms','mentor_tasks','project_formats','manual_rule_reviews','section_reviews','section_archives','rule_conditions','locks','project_revisions','retrieval_evaluations')
 IMMUTABLE={'pages','sources','fact_revisions','bibliography_revisions','rule_packages','revisions','citations','dependencies','project_revisions','manual_rule_reviews','section_reviews','retrieval_evaluations'}
 
+# Source revisions travel with the project. Publication authority remains local.
+INDIRECT['revision_markdown']=('revision_id','revisions')
+ORDER=(*ORDER,'revision_markdown')
+IMMUTABLE.add('revision_markdown')
 MUTABLE={'projects','sections','files','pages','sources','artifacts','facts','bibliography','rules','terms','mentor_tasks','project_formats','locks','rule_conditions'}
 SKIP={'projects':{'updated_at','created_at','outline_revision'},'sections':{'current_revision_id','stale','stale_reason','state'},'facts':{'updated_at','created_at'}}
 def preserve_version_history(table,old,remote,pid):
@@ -120,6 +124,12 @@ def validate(packet):
             if table=='artifacts':
                 origin=db.loads(row.get('metadata'),{}).get('source_file_id')
                 if origin and origin not in ids.get('files',set()):raise ValueError('产物依据包含外部原件')
+            if table=='revision_markdown':
+                from . import manuscript_markdown as md
+                revision=rows_by_id['revisions'][row['revision_id']]
+                doc=db.loads(revision['document'],{})
+                if row.get('syntax')!=md.SYNTAX or row.get('structure_hash')!=md.digest(doc) or row.get('source')!=md.serialize(doc):
+                    raise ValueError('Markdown 编辑稿与结构化修订不一致')
             if table=='revisions':
                 if row.get('parent_id'):
                     parent=rows_by_id.get('revisions',{}).get(row['parent_id'])

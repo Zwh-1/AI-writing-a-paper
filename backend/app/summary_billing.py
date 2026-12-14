@@ -64,7 +64,7 @@ def budget(pid,reservation=0):
     return {'limit':project['budget'],'used':used,'currency':budget_currency(pid),'used_basis':'budget_occupation_including_estimates_and_holds','available':max(0,project['budget']-used),'unknown_calls':unknown['n'],'unknown_reserved':unknown['amount'],'reconciled_amount':groups['amount'],'reconciled_amount_basis':'conservative_bill_upper_bound_not_verified_net_debit','reconciled_groups':groups['n'],'pending_bill_calls':pending['n'],'pending_bill_reserved':pending['amount'],'unresolved_calls':unresolved['n'],'unresolved_reserved':unresolved['amount'],'estimated_cost':estimated['amount'],'reservation':reservation,'can_call':used+reservation<=project['budget']}
 
 
-def request_reservation(cfg,system,user):
+def request_reservation(cfg,system,user,images=None):
     from .source_payload import token_upper_bound
     ceiling=float(cfg.get('max_request_cost',2))
     prices=[cfg.get('input_price'),cfg.get('output_price')]
@@ -80,8 +80,10 @@ def request_reservation(cfg,system,user):
     upper=measurement.input_budget_value if measurement else input_estimate(system,user,cfg)
     output=int(cfg.get('max_output_tokens',8192))
     amount=(upper*prices[0]+output*prices[1])/1_000_000
+    image_hold=len(images or [])*float(cfg.get('image_input_price_upper_bound',0))
+    amount+=image_hold
     if amount>ceiling:raise BudgetExceeded('本次请求的保守费用上界超过单次费用上限；请缩小请求或调整明确的单次上限')
-    return amount,{'method':measurement.method if measurement else 'utf8_bytes_upper_bound','wire_hash':measurement.wire_hash if measurement else None,'input_token_upper_bound':upper,'output_token_limit':output,'input_price':prices[0],'output_price':prices[1],'currency':cfg.get('currency'),'prices_known':True,'cost_basis':'configured_price_estimate'}
+    return amount,{'method':measurement.method if measurement else 'utf8_bytes_upper_bound','wire_hash':measurement.wire_hash if measurement else None,'input_token_upper_bound':upper,'output_token_limit':output,'input_price':prices[0],'output_price':prices[1],'currency':cfg.get('currency'),'prices_known':True,'cost_basis':'configured_price_estimate','image_input_count':len(images or []),'image_input_upper_reservation':image_hold}
 
 
 def job_charge(job_id,route=None):
@@ -94,6 +96,8 @@ def job_charge(job_id,route=None):
 def finite(value):return not isinstance(value,bool) and isinstance(value,(float,int)) and math.isfinite(value) and value>=0
 
 def reconcile(pid,profile='material-summary'):
+    from .ai_autopilot_billing import deferred
+    if deferred(pid):return {'reconciled':False,'deferred':True,'reason':'本轮工作尚未结束，费用核对将在全部工作结束后统一执行','budget':budget(pid)}
     from . import material_summary as summary
     if profile=='gpt-fallback':
         from . import model_routing
@@ -124,7 +128,8 @@ def reconcile(pid,profile='material-summary'):
         # Older runs can be attributed only if this DPAPI key predates every run.
         credential=security.DATA/('credential.dpapi' if profile=='primary' else profile+'.dpapi');key_env='PAPER_GPT_API_KEY' if profile=='gpt-fallback' else 'PAPER_IMAGE_API_KEY' if profile=='image-generation' else 'PAPER_API_KEY' if profile=='primary' else 'PAPER_SUMMARY_API_KEY';legacy_after=credential.stat().st_mtime if credential.exists() and not os.environ.get(key_env) else None
         candidates=[]
-        for run in db.rows('SELECT g.*,t.kind FROM generation_runs g JOIN tasks t ON t.id=g.task_id ORDER BY g.created_at'):
+        from .expense_ledger_read import account_runs
+        for run in account_runs():
             identity_projection=provider_identity.effective(run)
             snap=identity_projection['effective']
             if snap['model']!=model or snap['protocol']!=cfg.get('protocol'):continue

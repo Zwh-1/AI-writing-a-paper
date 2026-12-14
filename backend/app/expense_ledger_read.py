@@ -26,7 +26,7 @@ def source(cfg, credential, resolve):
     if cache is None:
         return resolve(cfg, credential)
     key = db.dumps([credential, 'image_price' in cfg, {k: cfg.get(k) for k in (
-        'base_url', 'model', 'currency', 'input_price', 'output_price', 'image_price',
+        'base_url', 'model', 'currency', 'input_price', 'output_price', 'image_price','image_input_price_upper_bound',
         'expense_pricing_basis', 'pricing_evidence')}])
     if key not in cache['sources']:
         cache['sources'][key] = resolve(cfg, credential)
@@ -109,3 +109,21 @@ def grouped(rows):
         group['statuses'][row['status']] = group['statuses'].get(row['status'], 0) + 1
     return [{**g, 'budget_occupation': float(g['budget_occupation']),
              'known_amount': float(g['known_amount'])} for g in groups.values()]
+
+
+def account_runs():
+    """Compare account-wide request scope without loading stored prompts/bodies."""
+    from . import expense_ledger_cache as cache
+    values,presence=cache.expressions('g.manifest');join=''
+    if cache.available():
+        join=f'LEFT JOIN {cache.TABLE} c ON c.run_id=g.id'
+        values=f'CASE WHEN c.run_id IS NOT NULL THEN c.billing_values ELSE {values} END'
+        presence=f'CASE WHEN c.run_id IS NOT NULL THEN c.billing_presence ELSE {presence} END'
+    rows=db.rows(f"""SELECT g.id,g.task_id,g.project_id,g.status,g.model,g.protocol,
+        g.usage,g.cost,g.reserved,g.remote_id,g.error,g.created_at,t.kind,
+        {values} AS billing_values,{presence} AS billing_presence
+        FROM generation_runs g JOIN tasks t ON t.id=g.task_id {join} ORDER BY g.created_at""")
+    for row in rows:
+        values=db.loads(row.pop('billing_values'),[]);present=db.loads(row.pop('billing_presence'),[])
+        row['manifest']={name:value for name,value,kind in zip(FIELDS,values,present) if kind is not None}
+        yield row

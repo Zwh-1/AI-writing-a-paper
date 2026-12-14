@@ -88,7 +88,10 @@ def test_continuity_policy_is_supplied_once_without_changing_the_local_context()
 
 def test_large_ocr_and_many_advisories_complete_all_stages_in_a_small_context(env,monkeypatch):
     calls=fake_model(monkeypatch)
-    db.set_setting('provider',{**provider.config(),'context_limit':16000,'max_output_tokens':2048})
+    # Whole pinned evidence, current native prompts and repair reserves need
+    # more than 32k at later stages. 64k remains far below the megabyte-scale
+    # OCR/advisory fixture; every recorded request must still obey that cap.
+    db.set_setting('provider',{**provider.config(),'context_limit':64000,'max_output_tokens':2048})
     source_ids=[]
     for i in range(3):
         f,_=parsers.register_file(env['pid'],f'文献-{i}.txt',((f'第{i+1}份资料。'+'完整资料：发行方且启用时允许，非运行结果。'*140).encode()),'research')
@@ -239,3 +242,20 @@ def test_extended_identifier_aliases_round_trip_without_rewriting_prose():
     assert encoded['references'][0]['source_ids']==['D1'] and encoded['rules'][0]['id']=='L1'
     assert encoded['rules'][0]['statement']==payload['rules'][0]['statement']
     assert decode(encoded,aliases)==payload
+
+
+@pytest.mark.parametrize('distinct',[False,True,'scalar_type'])
+def test_transport_projection_matches_rule_budget_view_without_losing_conditions(distinct):
+    from app.writing_agent.packing import for_transport,frame
+    rules=[{'id':'mandatory','statement':'保留条件与否定。','conditions':{'only':'当前章节'},'modality':'mandatory'}]
+    applications=deepcopy(rules)
+    if distinct=='scalar_type':
+        rules[0]['conditions']={'enabled':True};applications[0]['conditions']={'enabled':1}
+    elif distinct:applications[0]['conditions']={'only':'其他章节'}
+    payload={'rules':rules,'rule_applications':applications};original=deepcopy(payload)
+    view=for_transport(payload,'系统')
+    if distinct:assert view['rule_applications']==applications
+    else:assert 'rule_applications' not in view
+    assert view['rules']==rules and payload==original
+    _,wire=frame(payload,{'stage':'judgment','evidence_versions':{}},'系统',{})
+    assert ('rule_applications' in db.loads(wire['messages'][0]['content'])) is bool(distinct)

@@ -24,6 +24,13 @@ def workspace(pid):
         'states':['extracted','interpretation_pending','identity_pending','adoption_pending','compiled','published','delivered','satisfaction_checked'],
         'coverage_is_not_satisfaction':True,'provider_calls':0}
 
+
+@router.get('/projects/{pid}/rules/source-accounting')
+def source_accounting(pid:str,offset:int=0,limit:int=20,only_pending:bool=True):
+    if offset<0 or not 1<=limit<=100:raise HTTPException(422,'分页范围无效')
+    from .rule_source_accounting import report
+    return report(pid,offset,limit,only_pending)
+
 @router.put('/projects/{pid}/files/{fid}/rule-profile')
 @db.atomic
 def save_profile(pid,fid,body:dict):
@@ -217,7 +224,10 @@ def verify_original(rid,body:dict):
     page=db.one('SELECT * FROM pages WHERE id=?',(source['page_id'],));file=file_row(rule['project_id'],source['file_id'])
     if not page or page['review_state']=='not_applicable' or not file['active']:raise HTTPException(409,'原件已撤回')
     sha=body.get('image_sha256');locator=db.loads(source['locator'],{})
-    if sha!=locator.get('evidence_asset_sha256') or sha not in {x.get('sha256') for x in db.loads(page['images'],[])}:raise HTTPException(422,'所核对图像不属于此摘录')
+    excerpt_images={locator.get('evidence_asset_sha256'),locator.get('asset_sha256')}-{None}
+    page_images={x.get('sha256') for x in db.loads(page['images'],[]) if isinstance(x,dict)}
+    if sha not in excerpt_images or sha not in page_images:
+        raise HTTPException(422,'所核对图像不属于此摘录' + ('：本摘录登记的原图为 ' + '、'.join(sorted(excerpt_images)) if excerpt_images else '：该摘录尚未登记原图指纹，请重新导入或改用原文核对'))
     if body.get('original_compared') is not True or body.get('quote')!=rule['statement'] or len(str(body.get('reason','')).strip())<8:raise HTTPException(422,'请对照原图逐字核对当前原句并记录依据')
     sid=db.uid();new_locator={**locator,'extraction_origin':'manual','transcription_scope':'listed_passages_only','review_basis':'explicit_original_image_comparison','previous_source_id':source['id']}
     db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,source['file_id'],source['page_id'],db.dumps(new_locator),rule['statement'],rule['statement'],'rule_candidate','manual',1))

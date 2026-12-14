@@ -131,7 +131,8 @@ def latex_project(pid,body,prepared=None):
     point=preamble.index('\\begin{document}')
     preamble[point:point]=preamble_for_plan(formatting,language)
     source='\n'.join(preamble+sections+(['\\begin{thebibliography}{99}',*bibliography,'\\end{thebibliography}'] if bibliography else [])+['\\end{document}',''])
-    identity=db.uid();folder=DATA/'exports'/identity;folder.mkdir(parents=True,exist_ok=True)
+    from .delivery_release import export_paths
+    identity,folder=export_paths(prepared)
     guide='# LaTeX 工程\n\n'+('中文模板：使用 XeLaTeX 和已安装的 CTeX 字体。\n\n```\nxelatex -interaction=nonstopmode main.tex\nxelatex -interaction=nonstopmode main.tex\n```' if language=='zh' else '英文模板：使用 pdfLaTeX 或 XeLaTeX。\n\n```\npdflatex -interaction=nonstopmode main.tex\npdflatex -interaction=nonstopmode main.tex\n```')+'\n\n参考文献已嵌入 main.tex；references.bib 供后续改用 BibTeX 使用。目录中的图片使用相对路径。请检查 warnings.json 和原件；生成工程不代表已编译或人工验收。\n'
     files={'main.tex':source.encode(),'references.bib':'\n\n'.join(bib).encode(),'document.md':'\n'.join(markdown).encode(),'HOW_TO_COMPILE.md':guide.encode(),'warnings.json':db.dumps(warnings).encode(),**image_files}
     files['research-trace.json']=db.dumps(frozen.get('research_trace',{})).encode()
@@ -145,7 +146,7 @@ def latex_project(pid,body,prepared=None):
     files['manifest.json']=db.dumps(manifest).encode();archive=folder/'latex-project.zip'
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as handle:
         for name,raw in files.items():handle.writestr(name,raw)
-    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(identity,pid,db.dumps(manifest),archive.name,'ready',db.now()))
+    db.execute('INSERT INTO exports VALUES(?,?,?,?,?,?)',(identity,pid,db.dumps(manifest),archive.name,'staging' if prepared.get('attempt_id') else 'ready',db.now()))
     return {'export_id':identity,'download':f'/api/v1/exports/{identity}/files/latex-project.zip','warnings':warnings,'compiled':False}
 
 def deletion_preview(pid,rids):

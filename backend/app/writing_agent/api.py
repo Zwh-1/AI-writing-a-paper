@@ -173,6 +173,66 @@ def snapshot_task(pid,rid,body:dict):owned('repository',rid,pid);return tasks.en
 def snapshots(pid):security.require_project(pid);return db.rows('SELECT * FROM repository_snapshots WHERE project_id=? ORDER BY created_at DESC',(pid,))
 @router.get('/snapshots/{sid}')
 def snapshot(pid,sid):return repository.get_snapshot(pid,sid)
+@router.get('/source-scope/{sid}')
+def source_scope_review(pid,sid):
+    from .. import project_evidence_governance as governance
+    return governance.scope_preview(pid,sid)
+
+@router.post('/source-scope/{sid}/decisions')
+def source_scope_decisions(pid,sid,body:dict):
+    from .. import project_evidence_governance as governance
+    return governance.save_scope_decisions(pid,sid,body)
+
+@router.get('/project-evidence/overview')
+def project_evidence_overview(pid,snapshot_id:str=''):
+    from .. import project_evidence_governance as governance
+    return governance.overview(pid,snapshot_id)
+
+@router.get('/project-evidence/facts')
+def project_evidence_facts(pid,snapshot_id:str='',card_kind:str=''):
+    from .. import project_evidence_governance as governance
+    return governance.cards(pid,snapshot_id,card_kind)
+
+@router.post('/project-evidence/facts')
+def project_evidence_fact(pid,body:dict):
+    from .. import project_evidence_governance as governance
+    return governance.save_card(pid,body)
+
+@router.patch('/project-evidence/facts/{card_id}/review')
+def project_evidence_fact_review(pid,card_id,body:dict):
+    from .. import project_evidence_governance as governance
+    return governance.review_card(pid,card_id,body)
+
+@router.get('/project-evidence/runtime')
+def project_runtime_list(pid,run_id:str=''):
+    from .. import project_evidence_governance as governance
+    return governance.runtime_list(pid,run_id)
+
+@router.post('/project-evidence/runtime')
+def project_runtime_create(pid,body:dict):
+    from .. import project_evidence_governance as governance
+    return governance.register_runtime(pid,body)
+
+@router.get('/project-evidence/claims/{claim_id}')
+def project_claim_evidence_status(pid,claim_id):
+    from .. import project_evidence_governance as governance
+    return governance.claim_status(pid,claim_id)
+
+@router.patch('/project-evidence/claims/{claim_id}/review')
+def project_claim_evidence_review(pid,claim_id,body:dict):
+    from .. import project_evidence_governance as governance
+    return governance.review_claim(pid,claim_id,body)
+
+@router.get('/project-evidence/impact')
+def project_evidence_impact(pid,base_snapshot_id:str='',target_snapshot_id:str=''):
+    from . import impact
+    return impact.source_impact_report(pid,base_snapshot_id or None,target_snapshot_id or None)
+
+@router.get('/project-evidence/consistency')
+def project_evidence_consistency(pid,snapshot_id:str='',base_snapshot_id:str=''):
+    from . import impact
+    return impact.consistency_report(pid,snapshot_id or None,base_snapshot_id or None)
+
 @router.get('/snapshots/{sid}/content')
 def source_content(pid,sid,path:str,line_start:int=1,line_end:int=150):return repository.read(pid,sid,path,line_start,line_end)
 @router.get('/snapshots/{sid}/search')

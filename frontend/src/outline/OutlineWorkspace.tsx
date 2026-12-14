@@ -1,3 +1,6 @@
+import CitationPlanning from "../citations/CitationPlanning";
+import {RecentWriting} from '../writing/WritingPreview';
+import {submitWriting} from '../writing/submission';
 import SectionTabs from "../ui/SectionTabs";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -17,6 +20,8 @@ import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
 import "./outlineWorkspace.css";
 import { PaperWritingButton } from "../paper/PaperWriting";
 import PaperPlanWorkspace from "./PaperPlanWorkspace";
+import BudgetWorkspace from "./BudgetWorkspace";
+import OutlineAuthoringPanel from "./OutlineAuthoringPanel";
 
 type Section = {
   plan_revision?: string;
@@ -113,7 +118,7 @@ function SectionPlanDialog({
     await onSave({
       title: String(form.get("title")).trim(),
       kind: form.get("kind"),
-      target_words: Number(form.get("target_words")),
+      target_words: section.target_words ?? 0,
       position: Number(form.get("position")),
       goal: String(form.get("goal")).trim(),
       dependencies: form.getAll("dependencies"),
@@ -151,18 +156,7 @@ function SectionPlanDialog({
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>目标字数</span>
-              <input
-                name="target_words"
-                type="number"
-                required
-                min={0}
-                max={300000}
-                step={1}
-                defaultValue={section.target_words ?? 1500}
-              />
-            </label>
+            <div className="field"><span>章节目标字数</span><output>{section.target_words ?? 0} 字 · 请在“篇幅预算”中统一调整</output></div>
             <label className="field">
               <span>目录排序</span>
               <input
@@ -367,6 +361,7 @@ export default function OutlineWorkspace({
           </button>
         </div>
       </header>
+      <RecentWriting pid={pid}/>
 
       {navigation}
 
@@ -376,11 +371,18 @@ export default function OutlineWorkspace({
         value={view}
         onChange={setView}
         tabs={[
-          { id: "chapters", label: "章节提纲" },
+          { id: "chapters", label: "章节正文" },
+          { id: "authoring", label: "作者提纲" },
           { id: "plan", label: "全文方案" },
+          { id: "citations", label: "引用规划" },
           { id: "dependencies", label: "层级与依赖" },
+          { id: "budget", label: "篇幅预算" },
         ]}
       />
+      {view === "citations" && <section role="tabpanel" id="outline-panel-citations" aria-labelledby="outline-tab-citations"><CitationPlanning key={pid} pid={pid} /></section>}
+      <section role="tabpanel" id="outline-panel-authoring" aria-labelledby="outline-tab-authoring" hidden={view !== "authoring"}>
+        <OutlineAuthoringPanel pid={pid} tick={tick} act={act} />
+      </section>
       <section
         role="tabpanel"
         id="outline-panel-plan"
@@ -402,6 +404,14 @@ export default function OutlineWorkspace({
         hidden={view !== "dependencies"}
       >
         <OutlineManager pid={pid} tick={tick} act={act} />
+      </section>
+      <section
+        role="tabpanel"
+        id="outline-panel-budget"
+        aria-labelledby="outline-tab-budget"
+        hidden={view !== "budget"}
+      >
+        <BudgetWorkspace pid={pid} tick={tick} />
       </section>
       <section
         role="tabpanel"
@@ -518,7 +528,7 @@ export default function OutlineWorkspace({
                         void run(
                           "translate:" + section.id,
                           () =>
-                            send("/sections/" + section.id + "/writing-tasks", {
+                            submitWriting(pid,section.id,{
                               operation: "translate",
                               base_revision_id: section.current_revision_id,
                               translation_source_section_id: chineseAbstractFor(

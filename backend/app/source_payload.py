@@ -21,6 +21,9 @@ def source_hash(source):
 
 def outgoing(source):
     result={'source_id':source['id'],'text':source['text'],'locator':compact_locator(source.get('locator'))}
+    result['method']=source.get('method')
+    result['source_kind']=source.get('source_kind')
+    result['unverified_image_observation']=source.get('method') in ('windows_ocr','ocr_complete','unverified_image_transcript') or result['locator'].get('extraction_origin') in ('windows_ocr','unverified_image_transcript')
     if source.get('part_start') is not None:
         result['part_start']=source['part_start'];result['part_end']=source['part_end']
     return result

@@ -76,6 +76,8 @@ def commit_document(pid,s,doc,manifest,body,analysis=None,kind='agent_accepted',
     from ..section_materials import validate as validate_materials
     validate_materials(pid,manifest.get('section_materials'))
     current=documents.current(s);old_doc=db.loads(current['document'],{}) if current else None;merged=merge_document(old_doc,doc,body)
+    from ..writing_task_context import validate_write
+    validate_write(pid,s,old_doc,merged,manifest)
     partial=digest(merged)!=digest(doc)
     from ..paper_plan_runtime import validate_coverage
     validate_coverage(pid,merged,manifest)
@@ -131,6 +133,8 @@ def adopt(pid,cid,body,key,_checked=None):
         if old['request_hash']!=request_hash:fail('IDEMPOTENCY_CONFLICT','同一幂等标识不能用于不同请求',409)
         return {'adoption_id':old['id'],'revision_ids':db.loads(old['result_revision_ids_json'],[]),'idempotent_replay':True}
     c,session,s,doc,manifest,analysis=_checked or inspect(pid,cid,body)
+    if owned('session',session['id'],pid)['status'] in ('cancelled','queued','running','outcome_unknown'):
+        fail('SESSION_NOT_READY','会话状态已变化，无法采用当前候选',409)
     result,fresh_analysis,partial=commit_document(pid,s,doc,manifest,body,analysis)
     receipt_id=db.uid();db.execute('INSERT INTO writing_adoptions VALUES(?,?,?,?,?,?,?,?,?)',(receipt_id,pid,key,request_hash,cid,db.dumps(body.get('selected_node_ids',[])),db.dumps([result['id']]),blob({'manifest':manifest,'source_analysis_id':analysis['id'] if analysis else None,'new_analysis_id':fresh_analysis['id'],'partial':partial,'policy':body.get('accept_policy','draft')}),db.now()))
     db.execute("UPDATE writing_sessions SET status='completed',updated_at=? WHERE id=?",(db.now(),session['id']));db.audit(pid,'writing_adopted',{'candidate_id':cid,'revision_id':result['id'],'partial':partial,'policy':body.get('accept_policy','draft')})
@@ -150,7 +154,7 @@ def adopt_legacy(sid,body,key=''):
     if policy=='strict':fail('VERIFICATION_UNRESOLVED','旧候选没有当前逐句核验，请在有据写作中核验后严格采用',409)
     task=db.one("SELECT * FROM tasks WHERE id=? AND kind='write' AND project_id=?",(body.get('task_id'),pid))
     if not task:fail('NOT_FOUND','候选任务不存在',404)
-    if task['status']!='succeeded':
+    if task['cancel_requested'] or task['status']!='succeeded':
         rejected=db.loads(task['result'],{}) or {}
         if rejected.get('validation_error') and not rejected.get('document'):
             fail('INVALID_CANDIDATE','候选未通过校验：'+str(rejected['validation_error']),422)
@@ -179,6 +183,7 @@ def adopt_legacy(sid,body,key=''):
     adapted={'base_revision_id':body.get('base_revision_id'),'accept_policy':'draft','placement':'replace_section'}
     if 'node_ids' in body:adapted.update(placement=body.get('mode','append'),selected_node_ids=body['node_ids'],source_node_ids=body.get('source_node_ids',[]))
     tracked={**manifest.get('writing_state',{}),'fact_versions':manifest.get('fact_revisions',{}),'rule_package_id':p['rule_package_id'],'resource_refs':manifest.get('resource_refs',[]),'section_materials':manifest.get('section_materials'),'evidence_bundle':manifest.get('evidence_bundle'),'writing_quality_blockers':manifest.get('writing_quality_blockers',[])}
+    tracked.update({k:manifest[k] for k in ('selection_scope','base_revision_id','mentor_id','mentor_stamp','context_snapshot_id') if k in manifest})
     result,analysis,partial=commit_document(pid,s,output['document'],tracked,adapted,kind='accepted',task_id=task['id'],citation_proposals=output.get('citation_proposals',[]))
     for source in manifest.get('source_ids',[]):db.execute('INSERT INTO dependencies VALUES(?,?,?,?,?,?,?)',(db.uid(),pid,'source',source,source,sid,result['id']))
     for fid,version in manifest.get('fact_revisions',{}).items():db.execute('INSERT INTO dependencies VALUES(?,?,?,?,?,?,?)',(db.uid(),pid,'fact',fid,str(version),sid,result['id']))

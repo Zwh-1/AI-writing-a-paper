@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { get, post, label, parse, useResource, Row } from "./writingShared";
 import ProjectRetrievalPanel from "./writing/ProjectRetrievalPanel";
 import { useRetrievalScope } from "./writing/useRetrievalScope";
+import ProjectEvidenceGovernance from "./ProjectEvidenceGovernance";
 
 export default function RepositoryEvidence({
   pid,
@@ -64,6 +65,7 @@ export default function RepositoryEvidence({
   }
   return (
     <div className="wa-stack">
+      <ProjectEvidenceGovernance pid={pid} snapshotId={sid} onError={onError} />
       <ProjectRetrievalPanel
         pid={pid}
         epoch={epoch}

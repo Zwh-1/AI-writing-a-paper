@@ -5,6 +5,7 @@ import { RichTextEditor as NoteEditor } from "../editor/ResearchTextEditor";
 import { researchApi } from "../api/research";
 import {useWorkspaceLocation} from '../workspace/WorkspaceContext';
 import VisualAssistant from '../visuals/VisualAssistant';
+import HistoricalVisualCheck from '../visuals/HistoricalVisualCheck';
 export default function StudioAssets({
   pid,
   onRefresh,
@@ -152,6 +153,7 @@ export default function StudioAssets({
         ) : (
           <>
             <h3>{selected.name}</h3>
+            <HistoricalVisualCheck key={"reuse:" + selected.id} pid={pid} asset={selected} sectionId={workspace.location.sectionId} />
             <p>
               类型：{selected.kind} · 版本 {selected.revision || 1}
             </p>

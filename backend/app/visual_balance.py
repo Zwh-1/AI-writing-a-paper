@@ -341,7 +341,7 @@ def node_balance_findings(rows, snapshots):
 _CAPTION_REWRITES = [
     (re.compile(r'已声明'), ''),
     (re.compile(r'未提供'), ''),
-    (re.compile(r'设计与执行状态'), '测试用例与判定'),
+    (re.compile(r'(?:测试)?设计与执行状态'), '测试用例与判定'),
     (re.compile(r'待补[^，。；\s]*'), ''),
 ]
 
@@ -397,114 +397,49 @@ def normalize_captions(root):
         kind, chapter, original = _caption_kind(_text(para))
         if not kind:
             continue
-        text = original
+        nodes = list(para.iter(w('t')))
+        touched = False
         for pattern, replacement in _CAPTION_REWRITES:
-            text = pattern.sub(replacement, text)
-        text = re.sub(r'\s{2,}', ' ', text).strip()
-        if text == original:
+            text = ''.join(node.text or '' for node in nodes)
+            for match in reversed(list(pattern.finditer(text))):
+                start, end = match.span(); offset = 0; inserted = False
+                for node in nodes:
+                    value = node.text or ''; stop = offset + len(value)
+                    if offset < end and stop > start:
+                        lo = max(0, start-offset); hi = min(len(value), end-offset)
+                        node.text = value[:lo] + (replacement if not inserted else '') + value[hi:]
+                        inserted = True
+                    offset = stop
+                touched = True
+        if not touched:
             continue
-        nodes = [t for t in para.iter(w('t'))]
-        if not nodes:
-            continue
-        # Captions are short and normally live in a single text node; when
-        # split across runs, put the clean text in the first and clear the rest.
-        nodes[0].text = text
-        for extra in nodes[1:]:
-            extra.text = ''
         changed += 1
     return changed
 
 
 def enforce_three_line_tables(doc, outer_rule_points=None, header_rule_points=None):
-    """Normalise every body table (except the cover info table) to three lines.
-
-    Returns the number of tables changed. Works directly on OOXML so it also
-    repairs documents produced by WPS / other layout tools, not just exports
-    from this application.
-    """
+    """Use the shared table renderer during final normalization as well."""
     from docx.oxml.ns import qn
-    from docx.oxml import OxmlElement
-
-    body = doc.element.body
-    kids = list(body)
-    changed = 0
-
-    def caption_near(index, kind):
-        for j in range(max(0, index - 2), index):
-            if kids[j].tag == qn('w:p'):
-                text = ''.join(t.text or '' for t in kids[j].iter(qn('w:t'))).strip()
-                if _caption_kind(text)[0] == kind:
-                    return True
-        return False
-
-    for index, tbl in enumerate(kids):
-        if tbl.tag != qn('w:tbl'):
-            continue
-        if not caption_near(index, 'table'):
-            continue  # cover / declaration form, leave as designed
-        pr = tbl.find(qn('w:tblPr'))
-        if pr is None:
-            pr = OxmlElement('w:tblPr')
-            tbl.insert(0, pr)
-        previous=pr.find(qn('w:tblBorders'))
-        previous_top=previous.find(qn('w:top')) if previous is not None else None
-        outer_size=round(float(outer_rule_points)*8) if outer_rule_points is not None else int(previous_top.get(qn('w:sz'),'12')) if previous_top is not None else 12
-        first_cell=tbl.find(qn('w:tr')+'/'+qn('w:tc')+'/'+qn('w:tcPr')+'/'+qn('w:tcBorders')+'/'+qn('w:bottom'))
-        header_size=round(float(header_rule_points)*8) if header_rule_points is not None else int(first_cell.get(qn('w:sz'),'6')) if first_cell is not None else 6
-        for old in list(pr.findall(qn('w:tblBorders'))):
-            pr.remove(old)
-        borders = OxmlElement('w:tblBorders')
-
-        def edge(name, val, size):
-            e = OxmlElement('w:' + name)
-            e.set(qn('w:val'), val)
-            e.set(qn('w:sz'), str(size))
-            e.set(qn('w:color'), 'auto')
-            borders.append(e)
-
-        for name in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
-            edge(name, 'single' if name in ('top', 'bottom') else 'nil',
-                 outer_size if name in ('top', 'bottom') else 0)
-        pr.append(borders)
-        # A grid style would reintroduce all borders from styles.xml.
-        for old in list(pr.findall(qn('w:tblStyle'))):
-            pr.remove(old)
-
-        rows = tbl.findall(qn('w:tr'))
-        for ri, tr in enumerate(rows):
-            trpr = tr.find(qn('w:trPr'))
-            if trpr is None:
-                trpr = OxmlElement('w:trPr')
-                tr.insert(0, trpr)
-            if ri == 0 and not trpr.findall(qn('w:tblHeader')):
-                h = OxmlElement('w:tblHeader')
-                h.set(qn('w:val'), 'true')
-                trpr.append(h)
-            for tc in tr.findall(qn('w:tc')):
-                tcpr = tc.find(qn('w:tcPr'))
-                if tcpr is None:
-                    tcpr = OxmlElement('w:tcPr')
-                    tc.insert(0, tcpr)
-                for old in list(tcpr.findall(qn('w:tcBorders'))):
-                    tcpr.remove(old)
-                cb = OxmlElement('w:tcBorders')
-
-                def cedge(name, val, size):
-                    e = OxmlElement('w:' + name)
-                    e.set(qn('w:val'), val)
-                    e.set(qn('w:sz'), str(size))
-                    e.set(qn('w:color'), 'auto')
-                    cb.append(e)
-
-                for name in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
-                    cedge(name, 'single' if ri == 0 and name == 'bottom' else 'nil',
-                          header_size if ri == 0 and name == 'bottom' else 0)
-                if ri == 0:
-                    cb.find(qn('w:top')).set(qn('w:val'), 'single')
-                    cb.find(qn('w:top')).set(qn('w:sz'), str(outer_size))
-                if ri == len(rows) - 1:
-                    cb.find(qn('w:bottom')).set(qn('w:val'), 'single')
-                    cb.find(qn('w:bottom')).set(qn('w:sz'), str(outer_size))
-                tcpr.append(cb)
-        changed += 1
+    from docx.table import Table
+    from .paper_tables import style_three_line,keep_note_with_table
+    kids=list(doc.element.body);changed=0
+    for index,element in enumerate(kids):
+        if element.tag!=qn('w:tbl'):continue
+        nearby=[''.join(t.text or '' for t in item.iter(qn('w:t'))).strip()
+                for item in kids[max(0,index-2):index] if item.tag==qn('w:p')]
+        if not any(_caption_kind(value)[0]=='table' for value in nearby):continue
+        table=Table(element,doc._body);pr=element.tblPr
+        previous=pr.find(qn('w:tblBorders'));top=previous.find(qn('w:top')) if previous is not None else None
+        outer=float(outer_rule_points) if outer_rule_points is not None else float(top.get(qn('w:sz'),'12'))/8 if top is not None else 1.5
+        sizes=[float(edge.get(qn('w:sz'),'6'))/8 for edge in element.findall('.//'+qn('w:tcBorders')+'/'+qn('w:bottom'))
+               if edge.get(qn('w:val'))=='single' and edge.get(qn('w:sz')) not in (None,'0')]
+        inner=float(header_rule_points) if header_rule_points is not None else min((value for value in sizes if value<outer),default=.75)
+        size=next((run.font.size.pt for row in table.rows for cell in row.cells for p in cell.paragraphs for run in p.runs if run.font.size),10.5)
+        section=doc.sections[-1]
+        style_three_line(table,outer,inner,font_size=size,preserve_layout=True,
+            page_height_mm=section.page_height.mm-section.top_margin.mm-section.bottom_margin.mm)
+        if index+1<len(kids) and kids[index+1].tag==qn('w:p'):
+            following=''.join(t.text or '' for t in kids[index+1].iter(qn('w:t'))).strip()
+            if following.startswith(('注：','注:')):keep_note_with_table(table)
+        changed+=1
     return changed

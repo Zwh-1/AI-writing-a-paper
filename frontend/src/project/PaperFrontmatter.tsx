@@ -4,7 +4,7 @@ import { api, apiUrl, send } from "../api/client";
 import "./paperFrontmatter.css";
 
 type Kind = "cover" | "declaration";
-type Original = { name: string; sha256: string; size: number; sections: number };
+type Original = { uploaded_at: string; name: string; sha256: string; size: number; sections: number };
 type Policy = {
   cover_enabled: boolean;
   declaration_enabled: boolean;
@@ -72,6 +72,8 @@ export default function PaperFrontmatter({ pid, tick, onChanged, settings = fals
               {original && <><a className="btn" href={apiUrl(`${path}/${kind}/download`)} aria-label={`下载${labels[kind]}原件`}><Download size={15} />原件</a>
                 <button type="button" className="btn" disabled={!!busy} aria-label={`移除${labels[kind]}`} onClick={() => void change(kind, () => api(`${path}/${kind}`, { method: "DELETE" }))}><X size={15} />移除</button></>}
             </div>}
+          <VersionPicker key={`${path}/${kind}/${original?.sha256}/${reload}`} path={`${path}/${kind}`} original={original} busy={!!busy}
+            select={sha => change(kind, () => send(`${path}/${kind}/versions/${sha}/select`, {expected_sha256: original?.sha256 ?? null}))} />
           {kind === "declaration" && enabled && !original && <p className="paper-frontmatter-error">请先在首页上传声明，或关闭此项后导出。</p>}
           {original && !enabled && <p className="muted">原件已保留，重新启用后参与导出。</p>}
         </div>;
@@ -79,4 +81,24 @@ export default function PaperFrontmatter({ pid, tick, onChanged, settings = fals
     </div>}
     <p className="muted paper-frontmatter-help">{settings ? "独立文件请在项目首页上传。完整模板模式沿用模板中的封面和声明。" : "每份文件不超过 20 MB。上传后自动启用，可在「设置 → 封面与声明」分别关闭。请上传仅含对应页面的文件。"}</p>
   </section>;
+}
+
+function VersionPicker({path, original, busy, select}: {path:string; original:Original|null; busy:boolean; select:(sha:string)=>void}) {
+  const [versions,setVersions] = useState<Original[]>([]);
+  const [image,setImage] = useState("");
+  const [error,setError] = useState("");
+  return <details onToggle={e=>{if(e.currentTarget.open) api(path+"/versions").then(setVersions).catch(err=>setError(err.message));}}>
+    <summary>原件版本与首页预览 {original?.sha256.slice(0, 10)}</summary>
+    {error && <p role="alert">{error}</p>}
+    {!versions.length && <small>暂无可选原件</small>}
+    {versions.map(v=>{const base=`${path}/versions/${v.sha256}`;return <div key={v.sha256} style={{overflowWrap:"anywhere"}}>
+      <p>{v.name} · {v.uploaded_at} · {v.sections} 节</p><small>SHA-256 {v.sha256}</small>
+      <div className="paper-frontmatter-actions">
+        <button type="button" className="btn" onClick={()=>{setError("");setImage(image===base?"":base)}}>{image===base?"收起":"首页预览"}</button>
+        <a className="btn" href={apiUrl(base+"/download")}>下载此版</a>
+        {original?.sha256===v.sha256?<strong>当前版本</strong>:<button type="button" className="btn" disabled={busy} onClick={()=>select(v.sha256)}>选用此版</button>}
+      </div>
+      {image===base && <img style={{maxWidth:"100%"}} alt={v.name+" 首页"} src={apiUrl(base+"/preview")} onError={()=>setError("无法渲染首页，请下载原件核对。")}/>}
+    </div>})}
+  </details>;
 }

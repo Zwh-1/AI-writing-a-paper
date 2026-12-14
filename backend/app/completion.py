@@ -45,6 +45,8 @@ def outline_tree(pid):
 @router.put('/projects/{pid}/outline/tree')
 @db.atomic
 def save_tree(pid,body:dict):
+    from .outline_workspace import guard
+    guard(pid)
     from .input_validation import section_fields
     nodes=active_sections(pid);mapping={n['id']:n for n in nodes};incoming=body.get('nodes',[])
     if not isinstance(incoming,list) or any(not isinstance(n,dict) or not isinstance(n.get('id'),str) for n in incoming):raise HTTPException(422,'提纲节点须为带章节标识的对象数组')
@@ -79,6 +81,8 @@ def save_tree(pid,body:dict):
 
 @router.post('/sections/{sid}/archive')
 def archive_section(sid,body:dict):
+    from .outline_workspace import guard
+    guard(security.require_section(sid)['project_id'])
     s=security.require_section(sid);nodes=active_sections(s['project_id']);children=[n for n in nodes if n.get('parent_id')==sid];dependents=[n for n in nodes if sid in db.loads(n['dependencies'],[])]
     if children or dependents:raise HTTPException(409,{'message':'请先移走子章节并解除依赖，再归档','children':[n['id'] for n in children],'dependents':[n['id'] for n in dependents]})
     if body.get('base_revision_id')!=s['current_revision_id']:raise HTTPException(409,'章节正文已变更，不能按旧状态归档')
@@ -89,6 +93,8 @@ def archive_section(sid,body:dict):
 
 @router.post('/sections/{sid}/unarchive')
 def restore_section(sid):
+    from .outline_workspace import guard
+    guard(security.require_section(sid)['project_id'])
     s=security.require_section(sid);snapshot=db.one('SELECT metadata FROM section_archives WHERE section_id=?',(sid,))
     if not snapshot or s['state']!='archived':raise HTTPException(409,'章节未归档')
     old=db.loads(snapshot['metadata'],{});parent=old.get('parent_id');p=db.one("SELECT id FROM sections WHERE id=? AND state!='archived'",(parent,)) if parent else None

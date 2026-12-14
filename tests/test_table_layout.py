@@ -1,4 +1,5 @@
 from docx import Document
+from docx.oxml.ns import qn
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from test_workbench import client
 
@@ -84,7 +85,7 @@ def test_word_export_repeats_header_and_adds_continuation_captions(tmp_path):
     assert [paragraph.text for paragraph in loaded.paragraphs].count('表 1 数据表（续）')==len(breaks)
 
 
-def test_full_thesis_word_export_automatically_continues_long_tables(client):
+def test_full_thesis_word_export_uses_native_pagination_for_long_tables(client):
     from test_workbench import manual_package,project
     from app import exports
 
@@ -98,14 +99,15 @@ def test_full_thesis_word_export_automatically_continues_long_tables(client):
 
     result=exports.export_project(pid,{'pdf':False})
     loaded=Document(exports.DATA/'exports'/result['export_id']/'论文.docx')
-    assert len(loaded.tables)>1
-    assert any(paragraph.text=='表 1 长表分页验收（续）' for paragraph in loaded.paragraphs)
+    assert len(loaded.tables)==1
+    assert not any('长表分页验收（续）' in paragraph.text for paragraph in loaded.paragraphs)
+    assert loaded.tables[0].rows[0]._tr.trPr.find(qn('w:tblHeader')) is not None
     assert all(table.rows[0].cells[0].text=='指标' for table in loaded.tables)
     data=[row.cells[0].text for table in loaded.tables for row in table.rows[1:]]
     assert data==[f'数据{index}' for index in range(1,71)]
 
 
-def test_submission_copy_automatically_continues_long_tables(tmp_path):
+def test_submission_copy_uses_native_pagination_for_long_tables(tmp_path):
     from app import exports
     from app.export_submission import write_submission
 
@@ -115,7 +117,8 @@ def test_submission_copy_automatically_continues_long_tables(tmp_path):
         {},{},{},{},[],{'latin_font':'Times New Roman','font':'宋体','font_size':12},
         'numeric',exports.bibliography_text)
     loaded=Document(tmp_path/'论文_检测提交版.docx')
-    assert len(loaded.tables)>1
-    assert any(paragraph.text=='检测版长表（续）' for paragraph in loaded.paragraphs)
+    assert len(loaded.tables)==1
+    assert not any('检测版长表（续）' in paragraph.text for paragraph in loaded.paragraphs)
+    assert loaded.tables[0].rows[0]._tr.trPr.find(qn('w:tblHeader')) is not None
     data=[row.cells[0].text for table in loaded.tables for row in table.rows[1:]]
     assert data==[f'数据{index}' for index in range(1,71)]

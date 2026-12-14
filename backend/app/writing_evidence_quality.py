@@ -566,6 +566,9 @@ def compile_paragraph(pid, paragraph, context, manifest=None, *, node_id=None):
             seen.add(marker)
             cid=db.uid()
             detail={key:deepcopy(mapping[key]) for key in ('local_id','text','text_hash','start_cp','end_cp','role')}
+            if context.get('citation_plan'):
+                from .citation_writing import check_intent
+                detail.update(check_intent(context['citation_plan'],intent,matching.values()))
             detail.update(support='not_checked',method='deterministic_mapping',
                           source_records=[{k:v for k,v in r.items() if k not in {'text','evidence'}} for r in matching.values()])
             cite={'type':'citation','attrs':{'citationId':refid,'nodeId':cid,'claimMapping':detail}}

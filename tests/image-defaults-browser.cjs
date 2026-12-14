@@ -1,0 +1,66 @@
+// Browser acceptance uses a disposable database and synthetic image/text models.
+const fs=require('fs'),path=require('path'),assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'..');
+const out=path.join(root,'.runtime/image-defaults-20261130/browser');
+const fixture=JSON.parse(fs.readFileSync(path.join(out,'fixture.json'),'utf8'));
+assert.equal(fixture.synthetic_ai,true);
+const {chromium}=require(path.join(root,'.runtime/embedded-visuals-node/node_modules/playwright'));
+(async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:path.join(root,'.runtime/browsers/chromium-1234/chrome-win64/chrome.exe')});
+ let page;
+ try{
+  const context=await browser.newContext({viewport:{width:1536,height:1080},locale:'zh-CN'});
+  const origin=`http://127.0.0.1:${fixture.port}`;
+  const token=JSON.parse(fs.readFileSync(path.join(root,`.runtime/session-${fixture.port}.json`),'utf8')).bootstrap_token;
+  const auth=await context.request.post(origin+'/api/v1/session',{data:{token}});assert.equal(auth.status(),200);
+  const csrf=(await auth.json()).csrf;
+  page=await context.newPage();page.setDefaultTimeout(30000);
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.addInitScript(value=>{localStorage.setItem('paper_project',value.project_id);localStorage.setItem('paper_section',value.section_id);},fixture);
+  await page.goto(origin);
+  await page.getByRole('button',{name:'设置',exact:true}).click();
+  await page.getByRole('button',{name:/图片生成默认值/}).click();
+  const settings=page.getByRole('region',{name:'GPT 生图专用设置'});
+  await settings.getByLabel('默认图片生成方式',{exact:true}).waitFor();
+  assert.equal(await settings.getByLabel('默认图片生成方式',{exact:true}).inputValue(),'chatgpt');
+  assert.equal(await settings.getByLabel('ChatGPT 失败后处理',{exact:true}).inputValue(),'structured');
+  assert.equal(await settings.getByLabel('ChatGPT 失败回退阈值',{exact:true}).inputValue(),'5次明确失败');
+  assert.equal(await settings.getByLabel('ChatGPT 失败回退阈值',{exact:true}).isEditable(),false);
+  await page.screenshot({path:path.join(out,'settings-default-chatgpt.png'),fullPage:true});
+  await settings.getByLabel('默认图片生成方式',{exact:true}).selectOption('structured');
+  await settings.getByLabel('ChatGPT 失败后处理',{exact:true}).selectOption('none');
+  await settings.getByRole('button',{name:'保存生图设置',exact:true}).click();
+  await settings.getByRole('status').filter({hasText:'已保存'}).waitFor();
+  await page.reload();
+  await settings.getByLabel('默认图片生成方式',{exact:true}).waitFor();
+  assert.equal(await settings.getByLabel('默认图片生成方式',{exact:true}).inputValue(),'structured');
+  assert.equal(await settings.getByLabel('ChatGPT 失败后处理',{exact:true}).inputValue(),'none');
+  await settings.getByLabel('默认图片生成方式',{exact:true}).selectOption('chatgpt');
+  await settings.getByLabel('ChatGPT 失败后处理',{exact:true}).selectOption('structured');
+  await settings.getByRole('button',{name:'保存生图设置',exact:true}).click();
+  await settings.getByRole('status').filter({hasText:'已保存'}).waitFor();
+  await page.getByRole('button',{name:'正文编辑',exact:true}).click();
+  await page.locator('.paper-editor p').nth(1).click();
+  await page.getByRole('button',{name:'为当前段落配图',exact:true}).click();
+  const tool=page.getByRole('region',{name:'当前内容的图表工具'});
+  await tool.getByLabel('嵌入式图表标题').fill('打印申请流程');
+  await tool.getByLabel('嵌入式绘图要求').fill('只绘制配额校验与打印订单创建。');
+  await tool.getByLabel('嵌入式图后说明').fill('配额校验充足时创建打印订单，与本段处理顺序对应。');
+  await tool.getByRole('button',{name:'预览绘图要求 · 免费',exact:true}).click();
+  await tool.getByText(/ChatGPT 优先生图：成功即停止/).waitFor();
+  await tool.getByLabel('生成前提示词检查',{exact:true}).waitFor();
+  await tool.getByRole('button',{name:'生成候选（计费）',exact:true}).click();
+  await tool.locator('.iv-output-head').waitFor();
+  await tool.getByLabel('生成后图表检查',{exact:true}).waitFor();
+  await page.screenshot({path:path.join(out,'automatic-chatgpt-result.png'),fullPage:true});
+  const rows=await context.request.get(origin+`/api/v1/projects/${fixture.project_id}/artifacts`);
+  assert.equal(rows.status(),200);
+  const assets=await rows.json();
+  const list=Array.isArray(assets)?assets:assets.items||assets.assets||[];
+  assert(list.some(row=>(typeof row.metadata==='string'?JSON.parse(row.metadata):row.metadata)?.render_engine==='gpt-image-2'));
+  assert.deepEqual(errors,[]);
+  const result={passed:true,checks:['settings defaults to ChatGPT','fallback is locked to five failures','explicit generator and fallback choices persist after reload','auto paragraph generation uses GPT Images','before and after quality checks remain visible'],synthetic_ai:true,paid_calls:0,image_semantics_verified:false,errors};
+  fs.writeFileSync(path.join(out,'browser-report.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result,null,2));
+ }catch(error){if(page)await page.screenshot({path:path.join(out,'failure.png'),fullPage:true});throw error;}
+ finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

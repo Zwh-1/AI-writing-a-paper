@@ -274,36 +274,51 @@ def allow_remote_history(pid,refs):
         queue.extend(references(pid,kind,identity))
     return True
 
+@db.atomic
 def changed(pid, kind, identity, note, *, related=()):
+    from collections import defaultdict,deque
     from .memory_store import invalidate as invalidate_memory
     invalidate_memory(pid,kind,identity)
-    # Safe during early migrations and old-version fixture creation.
     if not db.one("SELECT name FROM sqlite_master WHERE name='knowledge_events'"):return
     eid=db.uid();db.execute('INSERT INTO knowledge_events(id,project_id,kind,source_type,source_id,note,created_at) VALUES(?,?,?,?,?,?,?)',(eid,pid,'invalidate',kind,identity,note,db.now()))
-    # A whole-document version change shares one traversal across its old
-    # units; their overlapping descendants must not be revisited per unit.
-    queue=[(kind,identity),*related];seen=set()
+    from .product_sources import dependency_graph
+    products=dependency_graph(pid);records=defaultdict(list);wikis=defaultdict(list);knowledge=defaultdict(list)
+    for row in db.rows('SELECT DISTINCT l.target_type,l.target_id,r.id,r.kind FROM research_links l JOIN studio_records r ON r.id=l.record_id AND r.revision=l.record_revision WHERE l.project_id=? AND r.deleted_at IS NULL',(pid,)):
+        records[(row['target_type'],row['target_id'])].append((row['kind'],row['id']))
+    for row in db.rows('SELECT target_type,target_id,block_id FROM wiki_links WHERE project_id=?',(pid,)):
+        if row['target_type'] in ('assertion','observation','entity_version','wiki_version','wiki_block','file','unit','evidence'):
+            wikis[(row['target_type'],row['target_id'])].append(('wiki_block',row['block_id']))
+    for row in db.rows('SELECT upstream_type,upstream_id,downstream_type,downstream_id FROM knowledge_dependencies WHERE project_id=?',(pid,)):
+        knowledge[(row['upstream_type'],row['upstream_id'])].append((row['downstream_type'],row['downstream_id']))
+    queue=deque([(kind,identity),*related]);seen=set();stale_records=set();stale_versions=defaultdict(set)
     while queue:
-        typ,uid=queue.pop(0)
-        if (typ,uid) in seen:continue
-        seen.add((typ,uid))
-        from .product_sources import dependents as product_dependents
-        queue.extend(product_dependents(pid,typ,uid))
-        for link in db.rows('SELECT DISTINCT r.id,r.kind FROM research_links l JOIN studio_records r ON r.id=l.record_id AND r.revision=l.record_revision WHERE l.project_id=? AND l.target_type=? AND l.target_id=? AND r.deleted_at IS NULL',(pid,typ,uid)):
-            db.execute("INSERT INTO research_record_states(record_id,project_id,state,note) VALUES(?,?,'stale',?) ON CONFLICT(record_id) DO UPDATE SET state='stale',note=excluded.note",(link['id'],pid,note))
-            queue.append((link['kind'],link['id']))
-        if typ in ('assertion','observation','entity_version','wiki_version','wiki_block','file','unit','evidence'):
-            for link in db.rows('SELECT block_id FROM wiki_links WHERE project_id=? AND target_type=? AND target_id=?',(pid,typ,uid)):
-                queue.append(('wiki_block',link['block_id']))
-        for link in db.rows('SELECT downstream_type,downstream_id FROM knowledge_dependencies WHERE project_id=? AND upstream_type=? AND upstream_id=?',(pid,typ,uid)):
-            child=(link['downstream_type'],link['downstream_id']);queue.append(child)
-            if child[0]=='assertion':db.execute("UPDATE kg_assertions SET lifecycle='stale' WHERE claim_version_id=?",(child[1],))
-            elif child[0]=='wiki_version':db.execute("UPDATE wiki_versions SET state='stale' WHERE id=?",(child[1],))
-            elif child[0]=='artifact':db.execute("UPDATE knowledge_artifacts SET state='stale' WHERE id=?",(child[1],))
+        node=queue.popleft()
+        if node in seen:continue
+        seen.add(node)
+        queue.extend(products.get(node,()))
+        for child in records.get(node,()):
+            stale_records.add(child[1]);queue.append(child)
+        queue.extend(wikis.get(node,()))
+        for child in knowledge.get(node,()):
+            queue.append(child)
+            if child[0] in ('assertion','wiki_version','artifact'):
+                stale_versions[child[0]].add(child[1])
+    for rid in sorted(stale_records):
+        db.execute("INSERT INTO research_record_states(record_id,project_id,state,note) VALUES(?,?,'stale',?) ON CONFLICT(record_id) DO UPDATE SET state='stale',note=excluded.note",(rid,pid,note))
+    targets={'assertion':('kg_assertions','lifecycle','claim_version_id'),
+             'wiki_version':('wiki_versions','state','id'),'artifact':('knowledge_artifacts','state','id')}
+    for typ,ids in stale_versions.items():
+        table,field,key=targets[typ];ids=sorted(ids)
+        for start in range(0,len(ids),400):
+            batch=ids[start:start+400]
+            db.execute('UPDATE '+table+' SET '+field+"='stale' WHERE "+key+' IN ('+','.join('?' for _ in batch)+')',batch)
     db.execute("UPDATE knowledge_events SET state='processed',attempts=attempts+1,result_json=?,processed_at=? WHERE id=?",(db.dumps({'affected':[list(k) for k in seen]}),db.now(),eid))
+    section_edges=defaultdict(set)
+    for row in db.rows("SELECT DISTINCT section_id,upstream_type,upstream_id FROM dependencies WHERE project_id=? AND upstream_type LIKE 'knowledge:%'",(pid,)):
+        section_edges[(row['upstream_type'][len('knowledge:'):],row['upstream_id'])].add(row['section_id'])
     for typ,uid in seen:
-        for dependency in db.rows('SELECT DISTINCT section_id FROM dependencies WHERE project_id=? AND upstream_type=? AND upstream_id=?',(pid,'knowledge:'+typ,uid)):
-            sid=dependency['section_id'];db.execute('UPDATE sections SET stale=1,stale_reason=? WHERE id=?',(note,sid))
+        for sid in section_edges.get((typ,uid),()):
+            db.execute('UPDATE sections SET stale=1,stale_reason=? WHERE id=?',(note,sid))
             from .writing_agent.impact import add_reason
             add_reason(pid,sid,'knowledge',uid,'changed',note)
     if kind in ('file','unit','evidence'):

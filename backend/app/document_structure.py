@@ -22,31 +22,8 @@ def pdf_pages(original):
 
 
 def docx_pages(original):
-    from docx import Document
-    from docx.text.paragraph import Paragraph
-    from docx.table import Table
-    doc = Document(io.BytesIO(security.safe_object(original['sha256']).read_bytes()))
-    text = ''; blocks = []; headings = []
-    for index, element in enumerate(doc.element.body):
-        kind = 'paragraph'; level = None
-        if element.tag.endswith('}p'):
-            para = Paragraph(element, doc); value = para.text
-            match = re.search(r'(?:Heading|标题)\s*(\d+)', para.style.name if para.style else '', re.I)
-            if match:
-                level = int(match[1]); kind = 'heading'; headings = headings[:level - 1] + [value]
-        elif element.tag.endswith('}tbl'):
-            table = Table(element, doc); value = '\n'.join(' | '.join(c.text for c in row.cells) for row in table.rows); kind = 'table'
-        else:
-            continue
-        if not value.strip():
-            continue
-        start = len(text); text += value + '\n\n'
-        blocks.append({'start': start, 'end': len(text), 'kind': kind, 'paragraph': index + 1, 'heading_path': list(headings), 'level': level})
-    from .docx_reading import extra_blocks
-    for extra in extra_blocks(security.safe_object(original['sha256']).read_bytes()):
-        start=len(text);text+=extra['text']+'\n\n'
-        blocks.append({**{k:v for k,v in extra.items() if k!='text'},'start':start,'end':len(text),'heading_path':[extra['kind'],extra['note_id']]})
-    yield {'number': 1, 'text': text, 'blocks': blocks, 'origin': 'ooxml_structure', 'physical_page': False}
+    from .docx_structure import extract_docx
+    yield extract_docx(security.safe_object(original['sha256']).read_bytes())
 
 
 def extract(original, engine=ENGINE):
@@ -59,6 +36,11 @@ def extract(original, engine=ENGINE):
         extracted = list(pdf_pages(original))
     elif original['extension'] == '.docx':
         extracted = list(docx_pages(original))
+    elif original['extension'] in ('.md','.txt'):
+        from .parsers import parse_pages
+        from .text_structure import pages as text_pages
+        raw=''.join(p['text'] for p in parse_pages(security.safe_object(original['sha256']).read_bytes(),original['extension']))
+        extracted=list(text_pages(raw,original['extension']=='.md'))
     else:
         from .parsers import parse_pages
         native=list(parse_pages(security.safe_object(original['sha256']).read_bytes(),original['extension']))
@@ -69,7 +51,7 @@ def extract(original, engine=ENGINE):
     from .document_observations import observations
     superseded=db.setting('document_observation_supersessions',{})
     for page in pages:
-        sources=db.rows("SELECT * FROM sources WHERE page_id=? AND method NOT IN ('native','native_supplement','document_rule_context') ORDER BY id", (page['id'],))
+        sources=db.rows("SELECT * FROM sources WHERE page_id=? AND method NOT IN ('native','native_supplement','native_complete','ocr_complete','document_rule_context') ORDER BY id", (page['id'],))
         for observation in observations(sources,superseded,preserve_unverified=True):
             if observation['text'].strip():
                 extracted.append({'number':page['page_number'],'text':observation['text'],'blocks':[],
@@ -77,7 +59,8 @@ def extract(original, engine=ENGINE):
                                   'observation_locator':observation['locator'],'observation_issues':observation['issues'],
                                   'unit_kind':'image_observation' if observation['origin'] in ('windows_ocr','assistant_visual_excerpt','unverified_image_transcript') else None,
                                   'physical_page':original['extension']=='.pdf','transcript_verified':False})
-    return extracted
+    from .document_context import enrich
+    return enrich(extracted)
 
 
 def candidates(page, strategy):
@@ -89,7 +72,7 @@ def candidates(page, strategy):
         value = text[a:b]
         if not value.strip():
             continue
-        issues = list(page.get('observation_issues',[])) + list(page.get('issues',[]))
+        issues = list(page.get('observation_issues',[])) + list(page.get('issues',[])) + list(block.get('issues',[]))
         if page['origin'] in ('pdfium_text_order','pdf_geometry_order','pptx_slide'):
             issues.append('reading_order_needs_review')
         if page['origin']=='pptx_slide':issues.append('teaching_scope_needs_review')
@@ -111,8 +94,11 @@ def candidates(page, strategy):
             if (page.get('observation_locator') or {}).get('observation_locator',{}).get('transcription_scope')!='complete_image_text':issues.append('selected_visual_excerpts_not_complete_image')
         locator = {'page': page['number'], 'char_start': a, 'char_end': b, 'physical_page': page.get('physical_page', False),
                    'coordinate_system': page.get('coordinate_system'), 'bbox': block.get('bbox'), 'paragraph': block.get('paragraph'),
-                   'source_id': page.get('source_id'), 'extraction_origin': page['origin'], 'page_size': page.get('page_size'),
-                   **{key:block[key] for key in ('table_structure','cells','glyphs','figure_structure','section_role','part','note_id') if key in block},'parser_contract':page.get('parser_contract')}
+                   'source_id': page.get('source_id'), 'heading_path':block.get('heading_path',[]), 'extraction_origin': page['origin'], 'page_size': page.get('page_size'),
+                   **{key:block[key] for key in ('table_structure','cells','glyphs','figure_structure','section_role','part','note_id','level','block_role','block_id','context_links','formulas','note_references','style_name','list_structure','containing_figure_bbox') if key in block},'parser_contract':page.get('parser_contract')}
+        if locator.get('table_structure'):
+            locator['table_structure']={k:v for k,v in locator['table_structure'].items() if k not in ('text','cells')}
+        if block.get('block_role')=='figure_label':locator['section_role']='figure_label'
         if strategy=='page' and native_blocks:
             locator['structures']=[{k:v for k,v in item.items() if k!='last_top'} for item in native_blocks if item.get('kind') in ('table','figure','formula','heading','footnote','endnote')]
         if page['origin']=='pptx_slide':locator.update(slide_number=page['number'],slide_title=page.get('title',''),boundary_basis='whole_original_slide_not_semantic_closure',object_graph=page.get('object_graph'))
@@ -124,4 +110,4 @@ def candidates(page, strategy):
                 locator['source_issues']=observed['source_issues'];issues.extend(observed['source_issues'])
             locator.update(transcription_scope=observed.get('transcription_scope'),read_scope='inspected_visual_excerpts',
                 evidence_asset_sha256=observed.get('evidence_asset_sha256'),entire_original_image_transcribed=observed.get('transcription_scope')=='complete_image_text')
-        yield {'text': value, 'kind': kind, 'locator': locator, 'origin': page['origin'], 'issues': issues, 'heading_path': block.get('heading_path', [])}
+        yield {'text': value, 'kind': kind, 'locator': locator, 'origin': page['origin'], 'issues': list(dict.fromkeys(issues)), 'heading_path': block.get('heading_path', [])}

@@ -17,6 +17,7 @@ import {
 import SourceCard from "../workspace/SourceCard";
 import ProductRelations from "./ProductRelations";
 import VisualAssistant from "../visuals/VisualAssistant";
+import HistoricalVisualCheck from "../visuals/HistoricalVisualCheck";
 import "./products.css";
 
 type Section = {
@@ -524,6 +525,7 @@ export default function ProductWorkspace({
             />
           )}
           <pre>{preview.text}</pre>
+          {previewAsset.data && <HistoricalVisualCheck key={"reuse:" + previewAsset.data.id} pid={pid} asset={previewAsset.data} sectionId={sectionId} />}
           {previewAsset.data && ['paper-image-v1', 'paper-visuals-v1'].includes(previewAsset.data.metadata?.generator) && <VisualAssistant key={preview.source_ref.id} pid={pid} asset={previewAsset.data} onSaved={catalog.load} />}
         </section>
       )}

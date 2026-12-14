@@ -113,6 +113,7 @@ def test_changed_source_during_remote_generation_preserves_candidate_but_blocks_
 
 
 def test_human_review_and_anchor_control_all_insertion_routes_and_retry(client,configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Adoption checks require the requested dimensions.
     pid,sid,rev,body=context(client);asset,_=candidate(client,pid,body)
     endpoint=f'/api/v1/sections/{sid}/paper-visuals/{asset["id"]}/insert'
     assert client.post(endpoint,json={'base_revision_id':rev['id']}).status_code==422
@@ -132,6 +133,7 @@ def test_human_review_and_anchor_control_all_insertion_routes_and_retry(client,c
 
 
 def test_repositioning_an_inserted_image_is_reported_as_a_real_gap(client,configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Adoption checks require the requested dimensions.
     pid,sid,rev,body=context(client);asset,_=candidate(client,pid,body);review=reviewed(client,pid,sid,asset,body)
     inserted=client.post(f'/api/v1/sections/{sid}/paper-visuals/{asset["id"]}/insert',json={'base_revision_id':rev['id'],'review_id':review['review_id']}).json()['revision']
     doc=db.loads(inserted['document']);doc['content'].append(doc['content'].pop(2))
@@ -176,6 +178,7 @@ def test_blueprint_is_only_sent_when_explicitly_provided(client,configured):
 
 
 def test_standalone_candidate_can_be_explicitly_bound_during_human_review(client,configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Adoption checks require the requested dimensions.
     pid,sid,rev,body=context(client)
     standalone={k:v for k,v in body.items() if k not in ('section_id','anchor_node_id')}
     asset,_=candidate(client,pid,standalone);review=reviewed(client,pid,sid,asset,body)

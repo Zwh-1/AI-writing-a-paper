@@ -18,6 +18,7 @@ def target(client):
 
 
 def post(client, pid, operation, body):
+    if operation in ('prepare','tasks'):body={'method':'structured',**body}
     response = client.post(f'/api/v1/projects/{pid}/visual-actions/{operation}', json=body)
     assert response.status_code == 200, response.text
     return response.json()
@@ -192,6 +193,7 @@ def test_external_raster_cannot_bypass_review_and_local_annotation_is_free(clien
 
 
 def test_image_task_uses_same_candidate_scope(client, configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Valid pixels for adoption; undersized outputs are tested separately.
     calls, _ = configured
     pid, sid, rev, body = target(client)
     request = {**body, 'kind': 'flowchart', 'method': 'image', 'title': '打印申请流程', 'instruction': '只画配额校验和创建订单', 'explanation': '配额校验后创建打印订单。'}
@@ -373,6 +375,7 @@ def test_task_retry_after_source_change_returns_original_task(client):
 
 
 def test_pinned_image_edit_sends_original_bytes_and_clears_old_vector_reference(client, configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Valid pixels for adoption; undersized outputs are tested separately.
     calls, _ = configured
     pid, sid, rev, body = target(client)
     original = render(client, pid, body)
@@ -418,6 +421,7 @@ def test_historical_local_only_version_stays_local(client, configured, method):
 
 
 def test_image_generation_tolerates_unrelated_document_save(client, configured):
+    configured[1].append(response_image(size=(2048,1152)))  # Valid pixels for adoption; undersized outputs are tested separately.
     pid, sid, rev, body = target(client)
     request = {**body, 'kind': 'flowchart', 'method': 'image', 'instruction': '绘制配额校验与创建打印订单', 'explanation': '配额校验通过后创建打印订单。'}
     prepared = post(client, pid, 'prepare', request)

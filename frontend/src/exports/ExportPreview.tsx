@@ -37,14 +37,15 @@ export default function ExportPreview({
         if (!numbers[id]) numbers[id] = Object.keys(numbers).length + 1;
     return numbers;
   }, [live.data]);
-  const pdf = exports
-    .flatMap((x) => x.artifacts || [])
-    .find((x) => /\.pdf$/i.test(x.name));
+  const [selected,setSelected]=useState('');
+  const versions=exports.filter(x=>x.artifacts?.some((a:Row)=>a.name==='论文.pdf'));
+  const pdf=versions.find(x=>x.id===selected)?.artifacts?.find((a:Row)=>a.name==='论文.pdf');
   const config = format?.config;
   return (
     <section className="export-preview" aria-label="已保存正文预览">
       <div className="section-heading">
         <h2>正文结构预览</h2>
+        {!!versions.length&&<select aria-label="选择已生成 PDF 的导出版本" value={selected} onChange={e=>setSelected(e.target.value)}><option value="">选择历史 PDF</option>{versions.map(x=><option key={x.id} value={x.id}>{x.id.slice(0,10)} · {x.created_at.slice(0,10)} · {x.status==='published'?'定稿':'复核稿'}</option>)}</select>}
         {pdf && (
           <a
             className="btn"

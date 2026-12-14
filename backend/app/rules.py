@@ -3,43 +3,30 @@ from fastapi import HTTPException
 from . import db
 NUM={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,'二十':20,'三十':30}
 def extract(pid):
-    added=0;superseded=db.setting('document_observation_supersessions',{})
-    for p in db.rows("SELECT p.* FROM pages p JOIN files f ON f.id=p.file_id WHERE f.project_id=? AND f.role='rules' AND f.active=1 AND p.review_state!='not_applicable'",(pid,)):
-        page_sources=db.rows('SELECT * FROM sources WHERE page_id=?',(p['id'],))
-        from .content_view import current_rule_sources
-        page_sources=current_rule_sources(pid,page_sources)
-        active_sources=[s for s in page_sources if s['id'] not in superseded and s['method']!='document_rule_context']
-        layout=[s for s in active_sources if s['method']=='advanced_layout']
-        if layout:p={**p,'text':'\n\n'.join(s['text'] for s in layout)}
-        src=active_sources[0] if active_sources else None
-        if not src: continue
-        from .rule_text_integrity import units
-        flowing=any(x['method']=='windows_ocr' for x in db.rows('SELECT method FROM sources WHERE page_id=?',(p['id'],))) or db.one('SELECT extension FROM files WHERE id=?',(p['file_id'],))['extension']=='.pdf'
-        corrected=any(s['id'] in superseded for s in page_sources)
-        lines=[text for s in active_sources if s['method']!='assistant_visual_excerpt' for _,_,text in units(s['text'],flowing)] if corrected else [text for _,_,text in units(p['text'],flowing)]
-        for i,line in enumerate(lines):
-            if not 8<=len(line)<=12000 or not re.search(r'必须|不得|不少于|不超过|要求|应当|禁止|需要|字号|行距|页边距|关键词|参考文献|右上标|首行缩进|字以内',line): continue
-            matching=next((x for x in active_sources if line in x['text']),None)
-            if matching: src=matching
-            else:
-                source_id=db.uid();position=p['text'].find(line);prefix=p['text'][:position];ocr_at=prefix.rfind('[本地OCR候选');embedded_at=prefix.rfind('[嵌入DOCX');native_at=prefix.rfind('[补充原生内容]');method='embedded_native' if embedded_at>max(ocr_at,native_at) else 'windows_ocr' if ocr_at>max(embedded_at,native_at) else 'native';locator=db.dumps({'kind':'rule_excerpt','page':p['page_number'],'char_start':position,'source_method':method,'parent_source_ids':[s['id'] for s in db.rows('SELECT id FROM sources WHERE page_id=? AND method=?',(p['id'],method))]})
-                db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(source_id,p['file_id'],p['id'],locator,line,line,'rule_candidate',method,int(p['review_state']=='reviewed')))
-                from .parsers import tokens
-                db.execute('INSERT INTO source_fts VALUES(?,?)',(source_id,tokens(line)))
-                src={'id':source_id}
-            from .rule_duplicates import source_duplicate
-            if source_duplicate(pid,src['id'],line):continue
-            context=' '.join(lines[max(0,i-1):i+2]);mod='recommended' if '建议' in context else ('counterexample' if re.search(r'错误示例|不合格|误区',context) else 'pending')
-            scope='abstract' if '摘要' in p['title'] else 'global';cat='reference' if '参考文献' in line else ('format' if re.search(r'字号|字体|行距|页边距|缩进|右上标',line) else 'content')
-            checker='manual';key='';value=None;m=re.search(r'不少于\s*([\d一二三四五六七八九十]+)\s*篇',line)
-            if '参考文献' in line and m:
-                raw=m.group(1);value=int(raw) if raw.isdigit() else NUM.get(raw)
-                if value: key='reference_min';checker=key
-            from .rule_engine import infer
-            inferred=infer(line,scope);checker=inferred['checker'];value=inferred['value'];key=inferred['rule_key'];scope=inferred['scope']
-            if checker=='format_value':cat='format'
-            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(db.uid(),pid,src['id'],cat,scope,line,mod,checker,key,db.dumps(value),db.now(),db.dumps(__import__('app.rule_engine',fromlist=['DEFAULT_OPERATIONS']).DEFAULT_OPERATIONS)));added+=1
-    return {'added':added}
+    """Local candidate extraction shares the same original-input view as AI extraction."""
+    from .rule_original_inputs import prepare
+    from .rule_pipeline import source_scope
+    from .rule_extraction_coverage import classification_issue
+    from .rule_engine import infer,DEFAULT_OPERATIONS
+    from .rule_duplicates import source_duplicate
+    from .rule_text_integrity import units
+    prepared=prepare(pid);added=0
+    for source in source_scope(pid):
+        flowing=source.get('method') in ('windows_ocr','ocr_complete') or str(source.get('source_file','')).lower().endswith('.pdf')
+        for _,_,literal in units(source['text'],flowing):
+            if not 3<=len(literal.strip())<=12000:continue
+            inferred=infer(literal)
+            compact=re.sub(r'\s+','',literal)
+            explicit_format=bool(re.search(r'关键词|字号|字体|行距|页边距|缩进|上标|图表|表格',compact) and re.search(r'\d|小[一二三四五六]|[一二三四五六]号|宋体|黑体|楷体|仿宋',compact))
+            if not classification_issue(literal,'knowledge',source['text']) and inferred['checker']=='manual' and not explicit_format:continue
+            if source_duplicate(pid,source['id'],literal):continue
+            category='format' if inferred['checker']=='format_value' else 'reference' if '参考文献' in re.sub(r'\s+','',literal) else 'content'
+            db.execute('INSERT INTO rules(id,project_id,source_id,category,scope,statement,modality,checker,rule_key,value,decision_note,created_at,operations) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (db.uid(),pid,source['id'],category,inferred['scope'],literal,'pending',inferred['checker'],inferred['rule_key'],db.dumps(inferred['value']),
+                 '本地按完整原文识别的候选，尚未完成语义分类或采用；原文：'+literal,db.now(),db.dumps(DEFAULT_OPERATIONS)))
+            added+=1
+    return {'added':added,'prepared_originals':prepared['created'],'provider_calls':0}
+
 def conflicts(pid,mandatory_only=False,items=None):
     where=" AND state IN ('confirmed','machine_verified') AND modality='mandatory'" if mandatory_only else " AND state NOT IN ('rejected','reference_only') AND modality NOT IN ('example','counterexample')"
     from .rule_generations import visible

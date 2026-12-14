@@ -47,10 +47,12 @@ def guards(statement,quote):
                 else:section+=(value or 1)*unit;value=0
         return total+section+value
     def numbers(text):
+        text=re.sub(r'\s+','',text)
         text=re.sub(r'([零〇一二两三四五六七八九十百千万]+)(?=篇|字|个|项|倍|年|页|厘米|毫米)',lambda m:str(chinese_number(m[1])),text)
         text=re.sub(r'^\s*(?:第?\d+[条项、.：:]\s*)','',text)
         return [(value,unit.replace('％','%').lower()) for value,unit in re.findall(r'(\d+(?:\.\d+)?)[ \t]*(篇|字|个|项|倍|%|％|年|页|厘米|毫米|cm|mm|pt|磅)?',text)]
     def logic(text):
+        text=re.sub(r'\s+','',text)
         text=text.replace('不得不','必须')
         # Bounds are not a prohibition on the action itself.
         text=re.sub(r'不得超过|不超过|不高于','上限',text)
@@ -60,6 +62,7 @@ def guards(statement,quote):
             if re.search(pattern,text):result.add(label)
         return result
     def strength(text):
+        text=re.sub(r'\s+','',text)
         if re.search(r'不必|无需|无须|不需要',text):return 'not_required'
         if re.search(r'建议|推荐|宜',text):return 'recommended'
         if re.search(r'必须|应当|须|需要|应(?:对|交代|包含|提供|说明|采用|使用|确保)',text):return 'required'

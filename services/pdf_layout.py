@@ -141,7 +141,8 @@ def marginalia(pages):
         for index, side in margin_candidates(page['lines'], page['height']):
             text = page['lines'][index]['text'].strip()
             page_number = re.fullmatch(r'(?:[-–—]\s*)?(?:\d{1,5}|[ivxlcdmIVXLCDM]{1,8})(?:\s*[-–—])?|第\s*\d+\s*页(?:\s*[/共]\s*\d+\s*页?)?', text)
-            if page_number or (side, margin_key(text)) in repeated:
+            # A lone non-numeric line can be the entire text layer of a sparse page.
+            if page_number or (len(page['lines'])>1 and (side, margin_key(text)) in repeated):
                 removed.add(index)
         results.append(removed)
     return results

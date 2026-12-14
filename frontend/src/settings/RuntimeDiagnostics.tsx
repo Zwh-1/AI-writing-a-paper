@@ -98,10 +98,17 @@ export default function RuntimeDiagnostics({ pid, view = 'all' }: { pid: string;
         <tbody>{aiMetrics.metrics.stages.map((row: Row) => <tr key={`${row.stage}:${row.kind}`}><td>{aiLabels[row.stage] || row.stage}</td><td>{aiLabels[row.kind] || row.kind}</td><td>{count(row.completed)}</td><td>{count(row.failed)}</td><td>{count(row.reused)}</td><td>{duration(row.p50_ms)}</td><td>{duration(row.p95_ms)}</td></tr>)}</tbody>
       </table></div><p className="muted">{aiMetrics.metrics.note}</p>
     </details>}
+    {runtime?.startup_services && <details open={runtime.startup_services.status !== "ready"}>
+      <summary>本机服务自动启动 · {runtime.startup_services.status === "ready" ? "全部就绪" : runtime.startup_services.status === "starting" ? "正在启动与准备" : "部分服务需要处理"}</summary>
+      <p className="muted">最近一次启动检查；每次打开主程序会自动补启缺失服务。首次准备隔离执行镜像时可能需要下载。</p>
+      <div className="table-wrap"><table className="data-table"><thead><tr><th>服务</th><th>状态</th><th>说明</th></tr></thead><tbody>
+        {runtime.startup_services.services.map((service: Row) => <tr key={service.name}><td>{({ cache: "读取缓存", parsing: "Surya 文档解析", docker: "Docker 引擎", collaboration: "本机协作网关", execution: "隔离绘图与执行" } as Row)[service.name] || service.name}</td><td>{({ ready: "已就绪", external: "外部服务", starting: "启动中", preparing: "准备中", failed: "启动失败", unavailable: "尚未就绪" } as Row)[service.status] || service.status}</td><td>{service.message}</td></tr>)}
+      </tbody></table></div>
+    </details>}
     <div className="table-wrap"><table className="data-table"><thead><tr><th>组成</th><th>版本</th><th>源码指纹</th><th>状态</th></tr></thead><tbody>
       <tr><td>当前页面</td><td>{frontendBuild?.version || appVersion}</td><td>{short(frontendBuild?.source_fingerprint)}</td><td>{frontendBuild ? "构建时嵌入" : "构建身份未记录"}</td></tr>
       <tr><td>本机服务</td><td>{runtime?.server?.version || "未知"}</td><td>{short(runtime?.server?.source_fingerprint)}</td><td>{runtime ? "已连接" : "诊断不可用"}</td></tr>
-      {(runtime?.workers || []).map((worker: Row) => <tr key={worker.pid}><td>执行器 {worker.pid}</td><td>{worker.version}</td><td>{short(worker.source_fingerprint)}</td><td>{worker.status === "healthy" ? `心跳 ${worker.age_seconds} 秒前` : "心跳已过期"}</td></tr>)}
+      {(runtime?.workers || []).map((worker: Row) => <tr key={worker.pid}><td>执行器 {worker.pid}</td><td>{worker.version}</td><td>{short(worker.source_fingerprint)}</td><td>{worker.process_alive === false ? "进程已退出" : worker.status === "healthy" ? `心跳 ${worker.age_seconds} 秒前` : "心跳已过期"}</td></tr>)}
     </tbody></table></div>
     {mismatch && <p className="runtime-warning" role="status">当前页面与服务的源码指纹不同。请先核对更新状态；正在执行的任务会保留。</p>}
     {(runtime?.readiness?.issues || []).map((issue: string) => <p className="runtime-warning" key={issue}>{issues[issue] || issue}</p>)}
@@ -118,7 +125,7 @@ export default function RuntimeDiagnostics({ pid, view = 'all' }: { pid: string;
     </details>}
     {view !== 'preferences' && <>
     {metrics && <details className="runtime-metrics"><summary>当前项目的阶段缓存记录</summary><div className="table-wrap"><table className="data-table"><thead><tr><th>阶段</th><th>请求</th><th>命中输入</th><th>未命中输入</th><th>加权命中率</th><th>未知记录</th><th>本地复用</th></tr></thead><tbody>{metrics.stages.map((row: Row) => <tr key={row.stage}><td>{row.stage}</td><td>{count(row.requests)}</td><td>{count(row.cache_hit_tokens)}</td><td>{count(row.cache_miss_tokens)}</td><td>{typeof row.weighted_hit_rate === "number" ? (row.weighted_hit_rate * 100).toFixed(2) + "%" : "未知"}</td><td>{count(row.cache_unknown_runs)}</td><td>{count(row.local_response_reuses)}</td></tr>)}</tbody></table></div><p className="muted">{metrics.scope}</p></details>}
-    {runtime && <details className="runtime-drain"><summary>维护与安全排空</summary><p>运行中 {runtime.drain.active_tasks} 项 · 排队 {runtime.drain.queued_tasks} 项 · 远端待核实 {runtime.drain.unresolved_requests} 笔。</p><p>排空会暂停接收新任务和领取队列；在途任务继续完成。这里只切换排空状态，不重启服务。</p><p role="status">{runtime.drain.enabled ? runtime.drain.can_restart ? "排空完成，可以安排维护。" : "正在排空；请等待运行任务完成并核实未决请求。" : "正常接收任务。"}</p><button type="button" className="btn" disabled={busy} onClick={() => void change("/runtime/drain", { enabled: !runtime.drain.enabled }, runtime.drain.enabled ? "已恢复接收与领取任务。" : "已开始排空，现有任务继续完成。")}>{runtime.drain.enabled ? "恢复接收任务" : "开始安全排空"}</button></details>}
+    {runtime && <details className="runtime-drain"><summary>维护与安全排空</summary><p>运行中 {runtime.drain.active_tasks} 项 · 排队 {runtime.drain.queued_tasks} 项 · 远端待核实 {runtime.drain.unresolved_requests} 笔。</p><p>排空会暂停接收新任务和领取队列；在途任务继续完成。这里只切换排空状态，不重启服务。</p><p role="status">{runtime.drain.enabled ? runtime.drain.can_restart ? runtime.drain.queued_tasks === 0 ? "当前没有运行任务或未决请求，但维护暂停开关仍然开启；请点击恢复接收任务。" : "维护暂停已开启，排队任务暂不执行；恢复后继续领取队列。" : "正在排空；请等待运行任务完成并核实未决请求。" : "正常接收任务。"}</p><button type="button" className="btn" disabled={busy} onClick={() => void change("/runtime/drain", { enabled: !runtime.drain.enabled }, runtime.drain.enabled ? "已恢复接收与领取任务。" : "已开始排空，现有任务继续完成。")}>{runtime.drain.enabled ? "恢复接收任务" : "开始安全排空"}</button></details>}
     </>}
   </section>;
 }

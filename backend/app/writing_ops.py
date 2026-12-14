@@ -284,6 +284,7 @@ def paragraph_plan(target_words, kind, params, purposes=None, point_ids=None):
         end=max(start+1,(index+1)*len(purposes)//count)
         purpose='；'.join(purposes[start:end])
         row={'index': index, 'purpose': purpose, 'target_words': base + (1 if index < extra else 0)}
+        row['target_range']=[int(row['target_words']*.8),int(row['target_words']*1.2)]
         if point_ids is not None:row['point_ids']=list(point_ids[start:end])
         rows.append(row)
     return {'count': count, 'total_words': target, 'paragraphs': rows, 'advisory': True}

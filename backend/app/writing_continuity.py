@@ -19,7 +19,9 @@ def outline_hash(rows):
 
 def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mode=None,task=None,query='',independent_regeneration=False):
     from .writing_flow import task_settings
-    mode=mode or task_settings(pid,task)['context_mode']
+    from .writing_task_context import payload as task_body,local_continuity,LOCAL
+    request=task_body(task or {})
+    mode='full_manuscript' if request.get('reading_scope')=='full_manuscript' else mode or task_settings(pid,task)['context_mode']
     hierarchical=mode in ('argument_scoped','hierarchical_v1')
     rows=outline(pid);at=next(i for i,row in enumerate(rows) if row['id']==sid)
     # A chapter caller cannot reopen historical text from an isolated task.
@@ -39,6 +41,9 @@ def collect(pid,sid,required_sections=(),remote=True,permission_check=None,*,mod
         manifest={'related_revisions':{},'empty_section_revisions':{},'continuity_outline_hash':outline_hash(rows),
                   'paper_context':summary,'prior_drafts_excluded':True}
         return payload,manifest,set()
+    if request.get('reading_scope')==LOCAL:
+        rev=documents.current(rows[at])
+        return local_continuity(pid,sid,db.loads((rev or {}).get('document'),{}),request.get('target_node_ids'),request.get('operation'),rows,permission_check,remote)
     required=set(required_sections)|set(rows[at]['dependencies'])
     by_id={row['id']:row for row in rows}
     seen=set();active={sid}
@@ -131,11 +136,11 @@ def selection_context(document,target_ids):
     return {'before':view(blocks[max(0,first-2):first]),'after':view(blocks[last+1:last+3]),'read_only':True,'instruction':'只输出选中段落的替换稿；承接before，衔接after，保持指代与术语一致，不重复输出前后文。'}
 
 
-def status(pid,sid,cfg=None):
+def status(pid,sid,cfg=None,*,mode=None):
     """Preview actual saved text coverage without calling a model."""
     from . import provider
     from .source_payload import token_upper_bound
-    try:payload,_,_=collect(pid,sid)
+    try:payload,_,_=collect(pid,sid,mode=mode)
     except HTTPException as error:
         if error.status_code!=403:raise
         detail=error.detail if isinstance(error.detail,dict) else {'message':str(error.detail)}

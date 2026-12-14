@@ -144,6 +144,8 @@ def test_oversized_source_does_not_block_independent_review(client,monkeypatch):
 
 def test_automatic_permission_pause_is_not_requeued_by_worker(client,monkeypatch):
     pid,f=extraction_fixture(client,9);seen=[]
+    # This assertion exercises stopping after one refusal; concurrent batches have their own tests.
+    db.set_setting('cooperation_policy',{'rules':1})
     def fake(*args,**kw):
         seen.append(1);raise provider.ProviderError('HTTP 401: invalid key',fallback_allowed=True)
     monkeypatch.setattr(tasks,'model_call',fake)

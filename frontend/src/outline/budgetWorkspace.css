@@ -1,0 +1,51 @@
+.bw-length fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.bw-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+.bw-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bw-length input[type="number"] {
+  width: 6.8em;
+}
+.bw-length input[type="checkbox"] {
+  width: auto;
+}
+.bw-scroll {
+  overflow: auto;
+}
+.bw-length table {
+  width: 100%;
+  white-space: nowrap;
+}
+.bw-length td:first-child {
+  min-width: 14em;
+  white-space: normal;
+}
+.bw-length small {
+  display: block;
+}
+.bw-length summary {
+  cursor: pointer;
+}
+.bw-length details {
+  margin-block: 8px;
+}
+.bw-length td,
+.bw-length th {
+  padding: 8px;
+  text-align: left;
+}
+.bw-length p {
+  overflow-wrap: anywhere;
+}

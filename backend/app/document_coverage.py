@@ -1,3 +1,4 @@
+from .rule_snapshot import read_snapshot
 """Account for every image occurrence; inspected excerpts never replace image coverage."""
 from services.pdfium_runtime import serialized as serialized_pdfium
 from collections import defaultdict
@@ -74,6 +75,7 @@ def file_report(pid,fid):
 
 
 @db.read_session()
+@read_snapshot()
 def project_report(pid,include_assets=False,intent='research'):
     security.require_project(pid)
     if intent not in ('research','guidance'):raise HTTPException(422,'覆盖报告用途无效')

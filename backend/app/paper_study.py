@@ -45,8 +45,10 @@ def levels(sections):
 
 
 def inventory(pid, snapshot_id=None):
-    facts = db.rows('SELECT id,status,verification,source_ids FROM facts WHERE project_id=?', (pid,))
+    facts = db.rows('SELECT id,status,verification,source_ids,artifact_id FROM facts WHERE project_id=?', (pid,))
     reference = db.one('SELECT COUNT(*) n,COALESCE(SUM(CASE WHEN verification!=\'unverified\' THEN 1 ELSE 0 END),0) checked FROM bibliography WHERE project_id=?', (pid,))
+    reference_gaps=sum(bool(db.loads(r['metadata'],{}).get('_bibliographic_check',{}).get('unconfirmed_fields'))
+        for r in db.rows('SELECT metadata FROM bibliography WHERE project_id=?',(pid,)))
     materials = db.one("SELECT COUNT(*) n FROM files WHERE project_id=? AND active=1 AND role!='rules'", (pid,))['n']
     rule_files = db.one("SELECT COUNT(*) n FROM files WHERE project_id=? AND active=1 AND role='rules'", (pid,))['n']
     figures = db.one("SELECT COUNT(*) n FROM artifacts WHERE project_id=? AND kind IN ('figure','table')", (pid,))['n']
@@ -59,8 +61,9 @@ def inventory(pid, snapshot_id=None):
     return {'facts': len(facts),
             'measured_facts': len([f for f in facts if f['status'] == 'measured']),
             'checked_facts': len([f for f in facts if f['verification'] != 'unverified']),
-            'facts_without_source': len([f for f in facts if not db.loads(f['source_ids'], [])]),
+            'facts_without_source': len([f for f in facts if not db.loads(f['source_ids'], []) and not f['artifact_id']]),
             'references': reference['n'], 'checked_references': reference['checked'],
+            'references_with_field_gaps':reference_gaps,
             'materials': materials, 'rule_materials': rule_files,
             'figures': figures, 'terms': terms, 'code_units': units,
             'code_snapshot': bool(snapshot_id),
@@ -80,18 +83,31 @@ def brief_of(pid):
 
 def chapters(pid, sections, heads):
     depth = levels(sections)
+    accepted=db.one("SELECT p.id,p.content FROM paper_plan_heads h JOIN paper_plan_revisions p ON p.id=h.revision_id WHERE h.project_id=? AND p.state='accepted'",(pid,))
+    plan=db.loads(accepted['content'],{}) if accepted else {}
+    nodes={n['id']:n for n in plan.get('nodes',[])}
+    tasks_by_section={}
+    for task in plan.get('tasks',[]):
+        if task['node_id'] in nodes:tasks_by_section.setdefault(nodes[task['node_id']]['section_id'],[]).append(task)
+    requirements={r['id']:r for r in plan.get('requirements',[])}
     rows = []
     for s in sections:
         cid = heads.get(s['id'])
         contract = db.one('SELECT content_json FROM section_contract_versions WHERE id=? AND project_id=?', (cid, pid)) if cid else None
         content = db.loads(contract['content_json'], {}) if contract else {}
         goal = str(content.get('goal') or s['goal'] or '').strip()
+        tasks=tasks_by_section.get(s['id'],[])
+        design_only=bool(accepted and content.get('paper_plan_revision')==accepted['id'] and tasks
+            and all(t['assertion'] in ('description','inference') for t in tasks)
+            and not any(set(requirements[r]['source_types']) & {'execution','data','deployment'}
+                for t in tasks for r in t.get('evidence_requirement_ids',[]) if r in requirements and requirements[r]['required']))
         revision = documents.current(s)
         text = documents.plain(db.loads(revision['document'], {})) if revision else ''
         rows.append({'section_id': s['id'], 'title': s['title'], 'kind': s['kind'],
                      'position': s['position'], 'level': depth[s['id']],
                      'target_words': s['target_words'], 'goal': goal,
                      'goal_is_generic': (not goal) or goal.startswith(GENERIC_GOAL),
+                     'design_only': design_only,
                      'role': role_for(s['kind']),
                      'contract_evidence': len(content.get('evidence_ids') or []),
                      'contract_facts': len(content.get('fact_ids') or []),
@@ -146,7 +162,10 @@ def risks_for(project, brief, core, rows, inv):
             advice='至少给正文各章补一句本节要回答的问题，整篇任务会按它分配内容。')
 
     results = [r for r in rows if r['kind'] in FACT_KINDS]
-    if results and not inv['facts']:
+    if results and all(r.get('design_only') for r in results) and not inv['measured_facts']:
+        add('info','results_design_only','已采用的全文方案将测试章限定为测试设计与验证现状，尚无可报告的实测结果',
+            [r['section_id'] for r in results],advice='按方案保留测试步骤、预期与待补记录；取得真实执行证据后再报告通过率或性能。')
+    elif results and not inv['facts']:
         add('high', 'results_without_facts', f'{len(results)} 个结果类章节合计 {sum(r["target_words"] for r in results):,} 字，但没有登记任何研究事实',
             [r['section_id'] for r in results],
             advice='先登记测试过程与实测数值，否则这一章只能写测试设计与待补说明。')
@@ -164,6 +183,10 @@ def risks_for(project, brief, core, rows, inv):
     elif inv['references'] and not inv['checked_references']:
         add('info', 'references_unchecked', f'{inv["references"]} 篇参考文献都还是待核实状态',
             advice='整篇写入前核对关键条目的作者、年份与出处。')
+
+    if inv.get('references_with_field_gaps'):
+        add('info','reference_field_gaps',f'{inv["references_with_field_gaps"]} 篇书目的基本题录已比对，但部分卷期、页码或DOI仍待核对',
+            advice='按各条目的字段核验记录补齐未确认项，元数据匹配不代表全文论断已经核实。')
 
     code_rows = [r for r in rows if r['kind'] in CODE_KINDS]
     if code_rows and not inv['code_snapshot']:
@@ -259,7 +282,7 @@ def requirement_draft(project, brief, core, rows, inv, risks):
     basis += '。'
     codes = {r['code'] for r in risks}
     limits = []
-    if 'results_without_facts' in codes or 'results_without_measurement' in codes:
+    if {'results_without_facts','results_without_measurement','results_design_only'} & codes:
         limits.append('结果章目前没有实测数值，只写测试设计、验证方式与现状说明，不给出通过率或性能结论')
     if 'no_references' in codes:
         limits.append('研究现状只按参考文献表中已有的条目展开')

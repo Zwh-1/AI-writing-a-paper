@@ -50,6 +50,7 @@ _workflows = _catalog([
         'writing_diagnostic writing_diagnostic_review writing_real_diagnostic_review writing_position_swap'),
     ('visual_agent', 'paper_visual paper_image visual'),
     ('research_agent', 'deep_research semantic_review support_check quality_case outline_ai project_brief'),
+    ('writing_agent', 'outline_candidate_v2'),
     ('tool_agent', 'mcp_call mcp_free_operation'),
 ])
 _workflows.update(write=Workflow('writing_agent', 'editing'), studio=Workflow('research_agent', 'studio'))

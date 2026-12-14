@@ -13,8 +13,8 @@ PRIMARY_KEY='fixture-primary-text-secret'
 BACKUP_KEY='fixture-backup-text-secret'
 
 
-def response_image(model='gpt-image-2'):
-    out=io.BytesIO();Image.new('RGB',(256,256),'white').save(out,format='PNG')
+def response_image(model='gpt-image-2',size=(256,256)):
+    out=io.BytesIO();Image.new('RGB',size,'white').save(out,format='PNG')
     return {'model':model,'data':[{'b64_json':base64.b64encode(out.getvalue()).decode()}],
             'usage':{'input_tokens':11,'output_tokens':22,'input_tokens_details':{'text_tokens':11,'image_tokens':0}}}
 
@@ -25,6 +25,8 @@ def configured(client,monkeypatch):
     security.save_key(PRIMARY_KEY);security.save_key(BACKUP_KEY,'gpt-fallback')
     result=client.put('/api/v1/image-generation/settings',json={'provider':{'base_url':'https://api.hanhegufei.online/v1'},'api_key':IMAGE_KEY})
     assert result.status_code==200,result.text
+    from app import retry_policy
+    monkeypatch.setattr(retry_policy,'wait_before_retry',lambda *args,**kwargs:None)
     calls=[];answers=[response_image()]
     def handler(request):
         calls.append(request)
@@ -129,11 +131,12 @@ def test_structure_generation_uses_blueprint_without_a_local_preview_reference(c
 
 
 @pytest.mark.parametrize('status,expected',[(401,'failed'),(403,'failed'),(429,'failed'),(500,'outcome_unknown'),(503,'outcome_unknown')])
-def test_no_implicit_image_retry_or_text_fallback(client,configured,status,expected):
+def test_image_retries_known_failures_but_never_unknown_outcomes(client,configured,status,expected):
     calls,answers=configured;answers.append(httpx.Response(status,json={'error':'fixture rejection'}))
+    client.put('/api/v1/image-generation/settings',json={'provider':{'fallback_method':'none'}})
     pid=project(client);task=enqueue(client,pid)
     assert tasks.run_one()
-    assert len(calls)==1 and db.one('SELECT status FROM tasks WHERE id=?',(task['id'],))['status']==expected
+    assert len(calls)==(5 if status<500 else 1) and db.one('SELECT status FROM tasks WHERE id=?',(task['id'],))['status']==expected
     assert all(r['model']=='gpt-image-2' for r in db.rows('SELECT model FROM generation_runs'))
 
 
@@ -240,6 +243,7 @@ def test_undersized_output_is_retained_with_visible_quality_evidence(client,conf
     assert quality['resolution_status']=='fail' and quality['actual_size']=='256x256'
     assert quality['requested_size']=='2048x1152' and result['quality_warnings']==quality['warnings']
     assert len(calls)==1 and result['asset']['metadata']['width']==256
+    assert result['asset']['metadata']['visual_checks']['after']['state']=='failed'
     run=db.one('SELECT * FROM generation_runs WHERE id=?',(result['run_id'],))
     assert run['status']=='completed' and db.loads(run['manifest'])['image_output_quality']==quality
 

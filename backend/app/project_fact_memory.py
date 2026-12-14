@@ -10,16 +10,35 @@ from .writing_agent.common import digest
 VERSION='project.fact.cards.v3'
 
 
-def scope(task,context,grounding):
+def scope(task,context,grounding,*,section=None):
     selected_memory=[{key:value for key,value in row.items() if key in
         ('id','revision','kind','subject','text','classification','section_versions','source_refs','priority','scope')}
         for row in (context.get('project_memory') or {}).get('items',[])]
     selected_memory.sort(key=digest)
+    policy=context.get('section_evidence_policy')
+    if section is not None or policy is None:
+        from .section_evidence_policy import resolve
+        selected_section=section if section is not None else context.get('section')
+        if not isinstance(selected_section,dict):
+            body=db.loads(task.get('payload'),{}) if isinstance(task.get('payload'),str) else task.get('payload')
+            sid=body.get('section_id') if isinstance(body,dict) else None
+            selected_section=db.one('SELECT kind FROM sections WHERE id=? AND project_id=?',
+                (sid,task['project_id'])) if sid else None
+        policy=resolve(selected_section or {},context.get('section_contract'),
+                       operation=context.get('operation','generate'))
     return [VERSION,task['project_id'],grounding['snapshot_id'],context.get('project'),
             context.get('thesis_core'),context.get('instruction'),context.get('terminology'),
             (context.get('paper_revision') or {}).get('instruction'),
             context.get('rules'),context.get('rule_applications'),context.get('section_contract',context.get('contract')),
-            context.get('section_evidence_policy'),selected_memory]
+            policy,selected_memory]
+
+
+def request_scope_hashes(task,context,grounding):
+    canonical=scope(task,context,grounding)
+    # Older pending records may predate default-policy expansion. Keep those
+    # unresolved requests visible without invalidating completed v3 fact cards.
+    legacy=list(canonical);legacy[-2]=None
+    return list(dict.fromkeys([digest(canonical),digest(legacy)]))
 
 
 def key(task,context,grounding,question):
@@ -168,7 +187,7 @@ def singleflight(function):
         if not grounding or not grounding.get('snapshot_id'):
             return function(task,section,context,manifest,writer_system,**kwargs)
         from filelock import FileLock,Timeout
-        identity=digest(scope(task,context,grounding))
+        identity=digest(scope(task,context,grounding,section=section))
         folder=Path(db.DB_PATH).resolve().parent/'tmp'/'project-understanding-locks'
         folder.mkdir(parents=True,exist_ok=True)
         try:

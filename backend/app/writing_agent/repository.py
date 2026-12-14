@@ -4,6 +4,7 @@ from pathlib import Path,PurePosixPath
 from .. import db,security
 from .common import blob,unblob,digest,owned,fail,state,update_state
 from .models import RepositoryInput
+from ..source_scope import generated_path
 
 EXCLUDED={'.git','node_modules','.runtime','.experimental','.next','dist','build','coverage','__pycache__','.pytest_cache','.codex','.agents','.aws','.venv','venv','.cache','.hardhat-global-cache','cache','artifacts','typechain-types','chroma-data'}
 EXTENSIONS={'.ts','.tsx','.js','.jsx','.mjs','.cjs','.sol','.circom','.py','.md','.txt','.json','.yaml','.yml','.toml','.sql','.css','.html','.xml',
@@ -59,7 +60,16 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
     if source_identity(pid,rid)['source_kind']=='git_commit' and mode!='git_commit':
         fail('GIT_REFERENCE_REQUIRED','此来源声明为Git提交，请填写明确引用并按提交采集，不能改用工作目录')
     if not root.is_dir() or reparse(root):fail('INVALID_ROOT','来源目录已变化')
-    snapshot=db.uid();start=db.now();raws={};entries=[];gaps=[];excluded=[];total=0;head=None
+    snapshot=db.uid();start=db.now();raws={};entries=[];gaps=[];excluded=[];total=0;head=None;workspace_state=None
+    if mode=='working_tree' and (root/'.git').exists():
+        try:
+            base=subprocess.run(['git','-C',str(root),'rev-parse','HEAD'],capture_output=True,timeout=10,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).stdout.decode().strip()
+            status=subprocess.run(['git','-C',str(root),'status','--porcelain=v1','--untracked-files=all'],capture_output=True,timeout=30,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).stdout.decode('utf-8','replace').splitlines()
+            changes=[{'status':line[:2],'path':line[3:]} for line in status if len(line)>=4]
+            workspace_state={'base_commit':base,'changed_files':changes,'changed_file_count':len(changes),'diff_hash':digest(changes)}
+            head=base
+        except (OSError,subprocess.SubprocessError,UnicodeError):
+            workspace_state={'status':'unavailable','reason':'git_status_failed'}
     read=0
     def beat():
         nonlocal read
@@ -78,7 +88,7 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
         entries.append({'path':name,'sha256':sha,'encoding':encoding,'observed':observed,'text_warnings':['original_contains_replacement_character'] if '\ufffd' in text else []})
     def included(name):
         p=PurePosixPath(name)
-        if any(x in EXCLUDED for x in p.parts) or p.name.startswith('.env') or p.suffix.lower() in ('.key','.pem','.p12','.pfx','.dpapi','.sqlite3'):
+        if generated_path(name) or any(x in EXCLUDED for x in p.parts) or p.name.startswith('.env') or p.suffix.lower() in ('.key','.pem','.p12','.pfx','.dpapi','.sqlite3'):
             excluded.append({'path':name,'reason':'excluded_scope'});return False
         if p.suffix.lower() not in EXTENSIONS and p.name not in ('Dockerfile','AGENTS.md'):
             excluded.append({'path':name,'reason':'unsupported_format'});return False
@@ -103,7 +113,7 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
             parent=Path(directory)
             for d in list(dirs):
                 p=parent/d
-                if d in EXCLUDED or reparse(p):excluded.append({'path':p.relative_to(root).as_posix(),'reason':'excluded_directory_or_link'});dirs.remove(d)
+                if d in EXCLUDED or generated_path(d) or reparse(p):excluded.append({'path':p.relative_to(root).as_posix(),'reason':'excluded_directory_or_link'});dirs.remove(d)
             for name in sorted(files):
                 p=parent/name;relative=p.relative_to(root).as_posix()
                 if not included(relative):continue
@@ -123,13 +133,13 @@ def capture(pid,rid,mode='working_tree',ref=None,progress=None):
             except OSError:gaps.append({'path':entry['path'],'reason':'disappeared'})
         scope_after=set()
         for directory,dirs,files in os.walk(root,followlinks=False):
-            parent=Path(directory);dirs[:]=[d for d in dirs if d not in EXCLUDED and not reparse(parent/d)]
+            parent=Path(directory);dirs[:]=[d for d in dirs if d not in EXCLUDED and not generated_path(d) and not reparse(parent/d)]
             for name in files:
                 relative=(parent/name).relative_to(root).as_posix()
                 if included(relative):scope_after.add(relative)
         for relative in sorted(scope_before^scope_after):gaps.append({'path':relative,'reason':'scope_changed_during_capture'})
     from .rule_loading import loaded_rules
-    manifest={'schema':'repository.v1','mode':mode,'head_commit':head,'files':entries,'gaps':gaps,'excluded':excluded,'bytes':total,'rules':loaded_rules(root,raws),'coverage':'partial' if gaps else 'complete','atomic_filesystem_snapshot':mode=='git_commit','captured_at':db.now()}
+    manifest={'schema':'repository.v1','mode':mode,'head_commit':head,'working_tree':workspace_state,'files':entries,'gaps':gaps,'excluded':excluded,'bytes':total,'rules':loaded_rules(root,raws),'coverage':'partial' if gaps else 'complete','atomic_filesystem_snapshot':mode=='git_commit','captured_at':db.now()}
     unstable=any(g['reason'] in ('changed_during_capture','disappeared','scope_changed_during_capture') for g in gaps)
     sha=blob(manifest)
     with db.transaction():
@@ -162,6 +172,8 @@ def read(pid,sid,path,line_start=1,line_end=None,remote=False,*,char_start=None,
     safe_relative(path)
     f=db.one('SELECT * FROM repository_snapshot_files WHERE snapshot_id=? AND relative_path=?',(sid,path))
     if not f:fail('NOT_FOUND','此文件未纳入冻结范围',404)
+    decision=db.one('SELECT decision FROM repository_snapshot_file_decisions WHERE snapshot_id=? AND relative_path=?',(sid,path))
+    if decision and decision['decision']=='exclude':fail('SOURCE_FILE_EXCLUDED','作者已将此文件排除出论文取证范围',409)
     text=snapshot_text(f);lines=text.splitlines(keepends=True)
     if type(line_start)is not int or line_end is not None and type(line_end)is not int:fail('INVALID_RANGE','行范围必须为整数')
     end=min(len(lines),line_end if line_end is not None else len(lines))

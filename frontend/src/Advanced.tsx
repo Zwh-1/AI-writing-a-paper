@@ -1,3 +1,4 @@
+import {useApp} from './core/WorkbenchContext';
 import SectionTabs from "./ui/SectionTabs";
 import ResourceState from "./ui/ResourceState";
 import { PageTitle } from "./ui/PageTitle";
@@ -41,16 +42,24 @@ function FormulaPreview({ value }: { value: string }) {
   }
 }
 export function StreamPreview({ taskId }: { taskId: string }) {
+  const {act}=useApp();
   const [state, setState] = useState<Row>({ chunks: [] }),
     [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
     let rows: Row[] = [];
-    let cursor = 0;
+    let cursor = 0, run = '', timer:number|undefined;
+    setState({chunks:[]});
     const poll = async () => {
       try {
-        const r = await api("/tasks/" + taskId + "/stream?after=" + cursor);
+        let r = await api("/tasks/" + taskId + "/stream?after=" + cursor);
         if (!alive) return;
+        if(r.run_id!==run){
+          if(cursor&&r.run_id)r=await api('/tasks/'+taskId+'/stream?after=0&run_id='+encodeURIComponent(r.run_id));
+          if(!alive)return;
+          run=r.run_id;cursor=0;rows=[];
+        }
+        setError('');
         for (const c of r.chunks) {
           if (c.seq > cursor) {
             rows.push(c);
@@ -60,13 +69,12 @@ export function StreamPreview({ taskId }: { taskId: string }) {
         setState({ ...r, chunks: [...rows] });
       } catch (e) {
         if (alive) setError((e as Error).message);
-      }
+      }finally{if(alive)timer=window.setTimeout(poll,800);}
     };
-    poll();
-    const timer = setInterval(poll, 800);
+    void poll();
     return () => {
       alive = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [taskId]);
   return (
@@ -89,6 +97,7 @@ export function StreamPreview({ taskId }: { taskId: string }) {
           下载当前已接收文本
         </a>
       )}
+      {state.run_id&&<button className="btn" disabled={!state.chunks.length} onClick={()=>act(()=>send('/tasks/'+taskId+'/recover-stream?run_id='+encodeURIComponent(state.run_id),{}))}>将已到达片段另存为待审阅草稿资料</button>}
     </section>
   );
 }
@@ -1228,17 +1237,7 @@ export default function AdvancedPage({
                 </label>
                 {streamTask && (
                   <>
-                    <StreamPreview taskId={streamTask} />
-                    <button
-                      className="btn"
-                      onClick={() =>
-                        act(() =>
-                          send("/tasks/" + streamTask + "/recover-stream", {}),
-                        )
-                      }
-                    >
-                      将已到达片段另存为待审阅草稿资料
-                    </button>
+                    <StreamPreview key={streamTask} taskId={streamTask} />
                   </>
                 )}
                 <p>

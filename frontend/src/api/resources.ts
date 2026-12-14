@@ -1,6 +1,7 @@
 /** Resource names shared by mutation events and query invalidation. */
 export type ResourceKind = 'projects' | 'tasks' | 'files' | 'rules' | 'references' | 'sections' | 'facts' | 'artifacts' | 'reading' | 'knowledge' | 'research' | 'settings' | 'exports' | 'billing';
 const paths: [RegExp, ResourceKind[]][] = [
+  [/\/work-assistant(?:\/|\?|$)/, ["research","files","sections","tasks","knowledge","rules","references"]],
   [/\/tasks(?:\/|\?|$)/, ['tasks']],
   [/\/(?:files|pages|source-units|materials)(?:\/|\?|$)/, ['files','reading','knowledge']],
   [/\/(?:rules|rule-packages)(?:\/|\?|$)/, ['rules']],

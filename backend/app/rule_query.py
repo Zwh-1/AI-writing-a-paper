@@ -51,3 +51,15 @@ def matches(node,text):
     if node['op']=='not':return not matches(node['child'],text)
     if node['op']=='and':return matches(node['left'],text) and matches(node['right'],text)
     return matches(node['left'],text) or matches(node['right'],text)
+
+
+def sql_predicate(node, column='s.text'):
+    """Compile literal Boolean filters into bound SQL before candidate LIMIT."""
+    if column not in ('s.text', 's.normalized'):raise ValueError('Invalid search column')
+    if node['op']=='term':
+        return f"_literal_contains({column},?)=1", [node['value']]
+    if node['op']=='not':
+        sql,args=sql_predicate(node['child'],column)
+        return 'NOT ('+sql+')',args
+    left,a=sql_predicate(node['left'],column);right,b=sql_predicate(node['right'],column)
+    return '('+left+') '+('AND' if node['op']=='and' else 'OR')+' ('+right+')',a+b

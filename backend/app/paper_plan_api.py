@@ -13,6 +13,9 @@ def _queue(pid,kind,body,request,plan=None):
     from .paper_writing import config_for
     from .writing_agent.common import digest
     security.require_project(pid)
+    if kind=='paper_plan':
+        from .outline_binding import projection
+        projection(pid,True)
     request_key=request.headers.get('idempotency-key')
     request_hash=digest([kind,body,plan['id'] if plan else None])
     if request_key:
@@ -61,6 +64,8 @@ def _queue(pid,kind,body,request,plan=None):
 @router.get(PREFIX)
 def listing(pid):
     security.require_project(pid)
+    from .outline_binding import projection
+    author=projection(pid)
     from .paper_plan_runtime import readiness,progress
     rows=db.rows('SELECT id,parent_id,state,mode,content_hash,task_id,created_at,accepted_at FROM paper_plan_revisions WHERE project_id=? ORDER BY created_at DESC,rowid DESC LIMIT 40',(pid,))
     active=plans.current(pid)
@@ -71,7 +76,7 @@ def listing(pid):
     if active:
         try:plans.validate_current(pid);status=readiness(pid,active)
         except __import__('fastapi').HTTPException as error:conflict=error.detail
-    return {'head':plans.head(pid),'current':active,'latest':latest,'revisions':rows,'tasks':tasks,
+    return {'author_outline':author and {'revision_id':author['id'],'state':author['state']},'head':plans.head(pid),'current':active,'latest':latest,'revisions':rows,'tasks':tasks,
             'readiness':status,'progress':progress(pid,active) if active else None,'conflict':conflict,'required':db.setting('paper_plan_required:'+pid,False),
             'compiler':COMPILER,'protocol':PROTOCOL,
             'estimate':__import__('app.paper_plan_governance',fromlist=['estimate']).estimate(pid,latest['content'] if latest else None),
@@ -118,6 +123,8 @@ def validate(pid,revision,body:dict,request:Request):
 
 @router.post(PREFIX+'/{revision}/accept')
 def accept(pid,revision,body:dict,request:Request):
+    from .outline_binding import projection
+    projection(pid,True)
     return plans.accept(pid,revision,body.get('expected_head'),request.headers.get('idempotency-key') or 'accept:'+revision)
 
 

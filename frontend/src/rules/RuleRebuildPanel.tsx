@@ -3,6 +3,7 @@ import { api, send } from "../client";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
 import { useSourceBillingGate } from "../workspace/SourceWorkspace";
 import type { Row } from "../workspace/types";
+import RuleCoveragePanel from "./RuleCoveragePanel";
 
 export default function RuleRebuildPanel({
   pid,
@@ -93,7 +94,7 @@ export default function RuleRebuildPanel({
           从原件重新生成全部规则（计费）
         </button>
         {task &&
-          ["incomplete", "budget_blocked", "failed"].includes(task.status) && (
+          ["incomplete", "budget_blocked", "failed"].includes(task.status) && !result?.processing_complete && (
             <button
               className="btn"
               disabled={busy || gate.blocked}
@@ -121,6 +122,9 @@ export default function RuleRebuildPanel({
               {generation.archived_rule_count} 条历史记录。
             </p>
           )}
+          {(result?.unresolved_unit_count > 0 || result?.semantic_unresolved_batches > 0) && <p role="alert">
+            部分原文仅保留为待核对内容，尚未完成可靠的用途判断；请在下方覆盖核对与候选记录中继续处理。
+          </p>}
           {result?.publication_blockers?.map((v: Row, i: number) => (
             <p key={i}>{v.message}</p>
           ))}
@@ -131,6 +135,7 @@ export default function RuleRebuildPanel({
           ))}
         </div>
       )}
+      <RuleCoveragePanel pid={pid} tick={tick} />
       <details>
         <summary>历史规则包（{history.data?.length ?? 0}）</summary>
         <div className="actions">

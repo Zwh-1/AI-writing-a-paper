@@ -20,7 +20,7 @@ export default function MaterialSearchResults({
           <h3>
             原文检索结果 <span>{results.length}</span>
           </h3>
-          <p>“{query}” · 点击结果回到对应资料与原页。</p>
+          <p>“{query}” · 点击结果回到对应资料与原页。{results.length >= 100 && "当前显示前 100 条，请缩小范围或细化关键词。"}</p>
         </div>
         <button className="btn" onClick={onClear}>
           返回资料列表
@@ -37,7 +37,12 @@ export default function MaterialSearchResults({
                 {result.name} · {sourceLocation(result)}
               </span>
             </div>
-            <p>{result.text}</p>
+            {result.match_details && <small className="muted">
+              {result.match_details.channels?.includes("original_text")
+                ? `正文命中 ${result.match_details.matched_terms?.length ?? 0} / ${result.match_details.query_terms?.length ?? 0} 个检索词`
+                : "文件名命中，请打开原文核对内容"}
+            </small>}
+            <p>{result.preview_text ?? result.text}</p>
             <button
               className="text-button"
               onClick={() => onOpen(result.file_id, result.page_number)}

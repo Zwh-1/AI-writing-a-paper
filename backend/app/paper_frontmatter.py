@@ -186,3 +186,79 @@ def download(pid: str, kind: Kind):
     if not item or not security.safe_object(item['sha256']).is_file():
         raise HTTPException(404, '尚未上传' + LABELS[kind] + '，或原件缺失')
     return FileResponse(security.safe_object(item['sha256']), filename=item['name'], media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    expected_sha256: str | None
+
+
+@router.get('/{kind}/versions')
+def versions(pid: str, kind: Kind):
+    security.require_project(pid)
+    current = read(pid)[kind]
+    items = {current['sha256']: current} if current else {}
+    for row in db.rows("SELECT detail FROM audit WHERE project_id=? AND action='frontmatter_upload' ORDER BY rowid DESC", (pid,)):
+        detail = db.loads(row['detail'], {})
+        if detail.pop('kind', None) != kind:
+            continue
+        try:
+            original = Original.model_validate(detail).model_dump()
+        except ValueError:
+            continue
+        items.setdefault(original['sha256'], original)
+    return list(items.values())
+
+
+def verified_original(pid, kind, sha):
+    item = next((v for v in versions(pid, kind) if v['sha256'] == sha), None)
+    if not item:
+        raise HTTPException(404, '未找到本项目的指定版本')
+    try:
+        data = security.safe_object(sha).read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError('哈希不符')
+        validate_docx(data)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, '原件缺失或校验失败，请重新上传') from exc
+    return item, data
+
+
+@router.get('/{kind}/versions/{sha}/download')
+def version_download(pid: str, kind: Kind, sha: str):
+    item, _ = verified_original(pid, kind, sha)
+    return FileResponse(security.safe_object(sha), filename=item['name'])
+
+
+@router.get('/{kind}/versions/{sha}/preview')
+def preview(pid: str, kind: Kind, sha: str):
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+    from fastapi.responses import Response
+    from .office_renderer import render_path
+    import pdfplumber
+    _, data = verified_original(pid, kind, sha)
+    try:
+        with TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / 'original.docx', Path(tmp) / 'preview.pdf'
+            source.write_bytes(data)
+            render_path(source, target, 'docx')
+            with pdfplumber.open(target) as pdf:
+                output = io.BytesIO()
+                pdf.pages[0].to_image(resolution=85).original.save(output, format='PNG')
+                return Response(output.getvalue(), media_type='image/png', headers={'Cache-Control':'private, no-store'})
+    except Exception as exc:
+        raise HTTPException(422, '无法渲染首页，请下载原件核对') from exc
+
+
+@router.post('/{kind}/versions/{sha}/select')
+def select_version(pid: str, kind: Kind, sha: str, body: Selection):
+    with db.transaction():
+        item, _ = verified_original(pid, kind, sha)
+        policy = read(pid)
+        if (policy[kind] or {}).get('sha256') != body.expected_sha256:
+            raise HTTPException(409, '原件已更新，请重新加载并核对')
+        policy[kind] = item
+        db.set_setting('frontmatter:' + pid, policy)
+        db.audit(pid, 'frontmatter_select', {'kind': kind, 'sha256': sha, 'previous': body.expected_sha256})
+    return policy

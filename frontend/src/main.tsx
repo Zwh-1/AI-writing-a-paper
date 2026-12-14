@@ -23,6 +23,7 @@ import {
 } from "./workspace/projectNavigation";
 
 import { PaperTaskDialog } from "./paper/PaperWriting";
+import TaskAdmissionStatus from "./tasks/TaskAdmissionStatus";
 
 import InvestigationPanel from "./InvestigationPanel";
 
@@ -886,6 +887,7 @@ function App() {
       )}
       {showTasks && (
         <Modal title="任务中心" wide onClose={() => setShowTasks(false)}>
+          <TaskAdmissionStatus />
           <p className="muted">
             已显示 {taskHistory.length} / {taskTotal} 项任务
           </p>
@@ -933,6 +935,7 @@ function App() {
                         autopilot_exception_repair: "修复资料与规则例外",
                         outline_ai: "规划提纲",
                         project_brief: "生成研究简报",
+                        work_assistant_classify: "资料用途分类",
                         knowledge_index: "更新文献知识库",
                         evidence_knowledge_build: "构建结构化证据知识库",
                         provider_probe: "验证模型生成",

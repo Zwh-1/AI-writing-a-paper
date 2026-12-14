@@ -712,6 +712,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/runtime/drain",
+      "legacy_path": "/api/v1/runtime/drain",
+      "canonical": true,
+      "domain": "runtime",
+      "owner": "app.runtime_api",
+      "transport": "json"
+    },
+    {
       "method": "PUT",
       "path": "/api/v2/runtime/drain",
       "legacy_path": "/api/v1/runtime/drain",
@@ -839,6 +848,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/requirement-snapshots",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/requirement-snapshots",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/backup/actions/restore",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/backup/restore",
       "canonical": true,
@@ -857,6 +875,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/migrations/preview",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/migrations/preview",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_projection",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/billing/entries/account-observations",
       "legacy_path": "/api/v1/projects/{pid}/expenses/account-observations",
       "canonical": true,
@@ -871,6 +898,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_evaluation",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/citation-planning/revisions/confirm",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/revisions/confirm",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
       "transport": "json"
     },
     {
@@ -929,6 +965,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/imports/preview",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/imports/preview",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_candidates",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/imports/preview",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/imports/preview",
       "canonical": true,
@@ -965,6 +1010,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/reading-packs",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/reading-packs",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "file"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/comparisons",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/comparisons",
       "canonical": true,
@@ -979,6 +1033,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/ai-candidates",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/ai-candidates",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
       "transport": "json"
     },
     {
@@ -1145,6 +1208,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/citation-planning/suggestions",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/suggestions",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/occurrences",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/occurrences",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/rule-library/adoption-preview",
       "legacy_path": "/api/v1/projects/{pid}/rule-library/adoption-preview",
       "canonical": true,
@@ -1271,6 +1352,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/inbox/classify",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/inbox/classify",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/rule-library/publish-preview",
       "legacy_path": "/api/v1/projects/{pid}/rule-library/publish-preview",
       "canonical": true,
@@ -1294,6 +1384,15 @@
       "canonical": true,
       "domain": "memory",
       "owner": "app.project_memory",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/consistency",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/consistency",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -1330,6 +1429,33 @@
       "canonical": true,
       "domain": "capability-catalogue",
       "owner": "app.capability_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/inbox/confirm",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/inbox/confirm",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/mentor/import",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/mentor/import",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/workspace",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/workspace",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
       "transport": "json"
     },
     {
@@ -1375,6 +1501,15 @@
       "canonical": false,
       "domain": "evidence-knowledge",
       "owner": "app.knowledge_imports",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/literature-library/settings",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/settings",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -1532,6 +1667,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/overview",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/overview",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/writing/diagnostic-rubric",
       "legacy_path": "/api/v1/projects/{pid}/diagnostic-rubric",
       "canonical": true,
@@ -1568,6 +1712,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/search",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/search",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/maintenance/run",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/maintenance/run",
       "canonical": true,
@@ -1586,11 +1739,29 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/checkpoint",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/checkpoint",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/materials/summary-billing",
       "legacy_path": "/api/v1/projects/{pid}/materials/summary-billing",
       "canonical": true,
       "domain": "materials",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/matrix",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/matrix",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
       "transport": "json"
     },
     {
@@ -1600,6 +1771,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/drafts",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/drafts",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
       "transport": "json"
     },
     {
@@ -1721,6 +1901,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/runtime",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/runtime",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/project-evidence/runtime",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/runtime",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/writing/joint-candidates",
       "legacy_path": "/api/v1/projects/{pid}/writing-joint-candidates",
       "canonical": true,
@@ -1753,6 +1951,24 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_retrieval_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/reuse",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/reuse",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/reuse",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/reuse",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -1811,6 +2027,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/catalogue",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/catalogue",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/materials/summary-status",
       "legacy_path": "/api/v1/projects/{pid}/materials/summary-status",
       "canonical": true,
@@ -1825,6 +2050,33 @@
       "canonical": true,
       "domain": "outline",
       "owner": "app.extras",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing-context/preview",
+      "legacy_path": "/api/v1/projects/{pid}/writing-context/preview",
+      "canonical": true,
+      "domain": "writing-context",
+      "owner": "app.writing_task_context",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/citation-planning/audit",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/audit",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/citation-planning/pause",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/pause",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
       "transport": "json"
     },
     {
@@ -1843,6 +2095,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.rule_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/rules/source-accounting",
+      "legacy_path": "/api/v1/projects/{pid}/rules/source-accounting",
+      "canonical": true,
+      "domain": "rules",
+      "owner": "app.rule_source_management",
       "transport": "json"
     },
     {
@@ -1963,6 +2224,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/impact",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/impact",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{pid}/ai-autopilot/repair-exceptions",
       "legacy_path": "/api/v1/projects/{pid}/ai-autopilot/repair-exceptions",
@@ -2026,6 +2296,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/evidence",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/evidence",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/tasks/billing-reconcile",
       "legacy_path": "/api/v1/projects/{pid}/tasks/billing-reconcile",
@@ -2041,6 +2320,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.main",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/gaps",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/gaps",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
       "transport": "json"
     },
     {
@@ -2188,6 +2476,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/facts",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/facts",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/project-evidence/facts",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/facts",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/writing/retrieval/read",
       "legacy_path": "/api/v1/projects/{pid}/writing-retrieval/read",
@@ -2239,6 +2545,15 @@
       "canonical": false,
       "domain": "paper-visuals",
       "owner": "app.paper_visuals",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/impacts",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/impacts",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
       "transport": "json"
     },
     {
@@ -2522,6 +2837,24 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/resume",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/resume",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/mentor",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/mentor",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/retrieval/evaluations",
       "legacy_path": "/api/v1/projects/{pid}/retrieval/evaluations",
       "canonical": true,
@@ -2665,12 +2998,30 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/inbox",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/inbox",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/format-profiles/{profile}/actions/activate",
       "legacy_path": "/api/v1/format-profiles/{profile}/activate",
       "canonical": true,
       "domain": "format-profiles",
       "owner": "app.completion",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/manuscript-features",
+      "legacy_path": "/api/v1/projects/{pid}/manuscript-features",
+      "canonical": true,
+      "domain": "manuscript-features",
+      "owner": "app.manuscript_api",
       "transport": "json"
     },
     {
@@ -2797,6 +3148,24 @@
       "canonical": true,
       "domain": "visuals",
       "owner": "app.image_generation",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/work-assistant/gaps",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/gaps",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/gaps",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/gaps",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
       "transport": "json"
     },
     {
@@ -2962,6 +3331,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{pid}/evidence-knowledge/search",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/search",
@@ -3103,6 +3481,15 @@
       "canonical": true,
       "domain": "rules",
       "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/outline-workspace",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
       "transport": "json"
     },
     {
@@ -3377,6 +3764,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/sections/{section_id}/markdown/preview",
+      "legacy_path": "/api/v1/sections/{sid}/markdown/preview",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/brief-generation",
       "legacy_path": "/api/v1/projects/{pid}/brief-generation",
       "canonical": true,
@@ -3529,6 +3925,24 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/budget/revisions",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/status",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/status",
@@ -3670,6 +4084,33 @@
       "canonical": true,
       "domain": "retrieval",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/sections/{section_id}/approval-events",
+      "legacy_path": "/api/v1/sections/{sid}/approval-events",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/manuscript-head",
+      "legacy_path": "/api/v1/projects/{pid}/manuscript-head",
+      "canonical": true,
+      "domain": "manuscript-head",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/export-attempts",
+      "legacy_path": "/api/v1/projects/{pid}/export-attempts",
+      "canonical": true,
+      "domain": "export-attempts",
+      "owner": "app.manuscript_api",
       "transport": "json"
     },
     {
@@ -4114,6 +4555,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/expense-budget",
+      "legacy_path": "/api/v1/projects/{pid}/expense-budget",
+      "canonical": true,
+      "domain": "expense-budget",
+      "owner": "app.main",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/sections/{section_id}/actions/accept",
       "legacy_path": "/api/v1/sections/{sid}/accept",
@@ -4156,6 +4606,15 @@
       "canonical": true,
       "domain": "sync",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/exports/{export_id}/actions/publish",
+      "legacy_path": "/api/v1/exports/{eid}/publish",
+      "canonical": true,
+      "domain": "exports",
+      "owner": "app.manuscript_api",
       "transport": "json"
     },
     {
@@ -4700,6 +5159,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/word-budget",
+      "legacy_path": "/api/v1/projects/{pid}/word-budget",
+      "canonical": true,
+      "domain": "word-budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{pid}/writing-operations",
       "legacy_path": "/api/v1/projects/{pid}/writing-operations",
       "canonical": false,
@@ -4723,6 +5191,15 @@
       "canonical": true,
       "domain": "sync",
       "owner": "app.advanced",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/exports/{export_id}/page-reviews",
+      "legacy_path": "/api/v1/exports/{eid}/page-reviews",
+      "canonical": true,
+      "domain": "exports",
+      "owner": "app.manuscript_api",
       "transport": "json"
     },
     {
@@ -5093,6 +5570,33 @@
       "domain": "artifacts",
       "owner": "app.advanced",
       "transport": "file"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/sections/{section_id}/markdown",
+      "legacy_path": "/api/v1/sections/{sid}/markdown",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/sections/{section_id}/markdown",
+      "legacy_path": "/api/v1/sections/{sid}/markdown",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/exports/{export_id}/word-edits",
+      "legacy_path": "/api/v1/exports/{eid}/word-edits",
+      "canonical": true,
+      "domain": "exports",
+      "owner": "app.manuscript_api",
+      "transport": "json"
     },
     {
       "method": "GET",
@@ -5599,21 +6103,30 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/budget",
+      "legacy_path": "/api/v1/projects/{pid}/budget",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/sections/{section_id}/budget",
+      "legacy_path": "/api/v1/sections/{sid}/budget",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{pid}/paper-visuals",
       "legacy_path": "/api/v1/projects/{pid}/paper-visuals",
       "canonical": false,
       "domain": "paper-visuals",
       "owner": "app.paper_visuals",
-      "transport": "json"
-    },
-    {
-      "method": "GET",
-      "path": "/api/v2/projects/{project_id}/budget",
-      "legacy_path": "/api/v1/projects/{pid}/budget",
-      "canonical": true,
-      "domain": "budget",
-      "owner": "app.main",
       "transport": "json"
     },
     {
@@ -6139,6 +6652,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/exports/{eid}/publish",
+      "legacy_path": "/api/v1/exports/{eid}/publish",
+      "canonical": false,
+      "domain": "exports",
+      "owner": "app.manuscript_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}",
       "legacy_path": "/api/v1/projects/{pid}",
@@ -6338,6 +6860,24 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/actions/publish",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/publish",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/actions/restore",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/restore",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/ai-runtime/projects/{project_id}/quality-experiments/{resource_id}/assessments",
       "legacy_path": "/api/v1/ai-runtime/projects/{pid}/quality-experiments/{identity}/assessments",
       "canonical": true,
@@ -6383,6 +6923,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/reading-pack",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/reading-pack",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "file"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/citations/{citation_id}/human-review",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/citations/{cid}/human-review",
       "canonical": true,
@@ -6409,12 +6958,30 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/corrections",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/corrections",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/comparisons/{resource_id}/report",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/comparisons/{identity}/report",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/citation-planning/occurrences/{candidate_id}/reviews",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/occurrences/{cid}/reviews",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
       "transport": "json"
     },
     {
@@ -6482,11 +7049,47 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/projection",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/projection",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/deactivate",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/deactivate",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/check-pack",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/check-pack",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/evaluation/comparisons/{resource_id}/blind",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/evaluation/comparisons/{identity}/blind",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/migrations/{migration_id}/preview",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/migrations/{migration_id}/preview",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_projection",
       "transport": "json"
     },
     {
@@ -6518,6 +7121,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/rollback",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/rollback",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/servers/{server_id}/authorization",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/servers/{server_id}/authorization",
       "canonical": true,
@@ -6532,6 +7144,33 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/confirm",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/confirm",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/migrations/{migration_id}/apply",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/migrations/{migration_id}/apply",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_projection",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/project",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/project",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_projection",
       "transport": "json"
     },
     {
@@ -6608,12 +7247,48 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/documents/{file_id}/candidates",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/documents/{fid}/candidates",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/quality",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/quality",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/releases/{resource_id}/actions/activate",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/releases/{identity}/activate",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
       "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/impact",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/impact",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/export",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/export",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "file"
     },
     {
       "method": "PUT",
@@ -6653,6 +7328,51 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/impact",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/impact",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/gaps/{resource_id}/plan-candidate",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/gaps/{identity}/plan-candidate",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/check",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/check",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}/locks",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}/locks",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/ai-candidates/{task_id}/adopt",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/ai-candidates/{task_id}/adopt",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/billing/entries/evidence/{evidence_id}/document",
       "legacy_path": "/api/v1/projects/{pid}/expenses/evidence/{identity}/document",
       "canonical": true,
@@ -6667,6 +7387,24 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/literature-library/documents/{file_id}/metadata",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/documents/{fid}/metadata",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/order",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/order",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -6778,6 +7516,24 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/reading-packs/{manifest_id}",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/reading-packs/{manifest_id}",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "file"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/diff",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/diff",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/assertions/{resource_id}/assessments",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/assertions/{identity}/assessments",
@@ -6793,6 +7549,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/mentor/{resource_id}/transition",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/mentor/{identity}/transition",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
       "transport": "json"
     },
     {
@@ -6949,6 +7714,33 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/citation-planning/assignments/{key}/reviews",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/assignments/{key}/reviews",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/migrations/{migration_id}",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/migrations/{migration_id}",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_projection",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/imports/{import_id}/apply",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/imports/{import_id}/apply",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_candidates",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/research-records/{resource_id}/sync-history",
       "legacy_path": "/api/v1/projects/{pid}/studio/records/{identity}/sync-history",
@@ -7031,11 +7823,29 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}/restructure",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}/restructure",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}/disputes",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/disputes",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/citations/{citation_id}",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/citations/{cid}",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -7046,6 +7856,42 @@
       "domain": "knowledge",
       "owner": "app.knowledge_api",
       "transport": "file"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/work-assistant/impacts/{section_id}/review",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/impacts/{sid}/review",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/revisions/{revision_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/revisions/{rid}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/outline-workspace/revisions/{revision_id}",
+      "legacy_path": "/api/v1/projects/{pid}/outline-workspace/revisions/{revision_id}",
+      "canonical": true,
+      "domain": "outline-workspace",
+      "owner": "app.outline_workspace",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/adopt-compatible",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/adopt-compatible",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.outline_execution",
+      "transport": "json"
     },
     {
       "method": "DELETE",
@@ -7066,12 +7912,48 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/asset-library/{resource_id}/reuse-confirm",
+      "legacy_path": "/api/v1/projects/{pid}/asset-library/{identity}/reuse-confirm",
+      "canonical": true,
+      "domain": "asset-library",
+      "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/project-evidence/claims/{claim_id}/review",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/claims/{claim_id}/review",
+      "canonical": true,
+      "domain": "project-evidence",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/resume-preflight",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/resume-preflight",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/search-index/chunks/{source_id}",
       "legacy_path": "/api/v1/projects/{pid}/knowledge-base/chunks/{source_id}",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.reference_knowledge",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -7103,6 +7985,15 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/cancel-snapshot",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/cancel-snapshot",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.outline_execution",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/actions/cancel",
       "canonical": false,
@@ -7126,6 +8017,15 @@
       "canonical": true,
       "domain": "writing",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}/transfers",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}/transfers",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
       "transport": "json"
     },
     {
@@ -7201,6 +8101,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/originals/{record_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/originals/{rid}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/calls/{call_id}/inputs",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/calls/{call_id}/inputs",
@@ -7216,6 +8125,15 @@
       "canonical": true,
       "domain": "memory",
       "owner": "app.memory_learning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/asset-library/{resource_id}/reuse-check",
+      "legacy_path": "/api/v1/projects/{pid}/asset-library/{identity}/reuse-check",
+      "canonical": true,
+      "domain": "asset-library",
+      "owner": "app.research_api",
       "transport": "json"
     },
     {
@@ -7242,6 +8160,15 @@
       "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/retrieval-index",
       "canonical": true,
       "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/project-evidence/facts/{fact_id}/review",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/facts/{card_id}/review",
+      "canonical": true,
+      "domain": "project-evidence",
       "owner": "app.writing_agent.api",
       "transport": "json"
     },
@@ -7282,12 +8209,39 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}/validate",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}/validate",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{pid}/evidence-knowledge/versions/{identity}/compare",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/versions/{identity}/compare",
       "canonical": false,
       "domain": "evidence-knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/literature-library/versions/{identity}/publish",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/publish",
+      "canonical": false,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/literature-library/versions/{identity}/restore",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/restore",
+      "canonical": false,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -7315,6 +8269,24 @@
       "canonical": true,
       "domain": "reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/preview/{section_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/preview/{sid}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/writing/papers/{task_id}/compatibility",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/compatibility",
+      "canonical": true,
+      "domain": "writing",
+      "owner": "app.outline_execution",
       "transport": "json"
     },
     {
@@ -7400,11 +8372,38 @@
     },
     {
       "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}/suggest",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}/suggest",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}/confirm",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}/confirm",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}/read",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}/read",
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_units",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/documents/{file_id}",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/documents/{fid}",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
       "transport": "json"
     },
     {
@@ -7768,6 +8767,42 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/citation-planning/cards/{record_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/cards/{rid}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/citation-planning/cards/{record_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/cards/{rid}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/citation-planning/claims/{claim_id}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/claims/{key}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/citation-planning/assignments/{key}",
+      "legacy_path": "/api/v1/projects/{pid}/citation-planning/assignments/{key}",
+      "canonical": true,
+      "domain": "citation-planning",
+      "owner": "app.citation_planning_api",
+      "transport": "json"
+    },
+    {
       "method": "PUT",
       "path": "/api/v2/projects/{project_id}/reading/parallel/{file_id}/progress",
       "legacy_path": "/api/v1/projects/{pid}/studio/reader/{fid}/progress",
@@ -7801,6 +8836,15 @@
       "canonical": true,
       "domain": "parsing",
       "owner": "app.research_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/source-scope/{section_id}/decisions",
+      "legacy_path": "/api/v1/projects/{pid}/source-scope/{sid}/decisions",
+      "canonical": true,
+      "domain": "source-scope",
+      "owner": "app.writing_agent.api",
       "transport": "json"
     },
     {
@@ -7890,6 +8934,15 @@
       "legacy_path": "/api/v1/projects/{pid}/snapshots/{sid}/read-range",
       "canonical": true,
       "domain": "snapshots",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/project-evidence/claims/{claim_id}",
+      "legacy_path": "/api/v1/projects/{pid}/project-evidence/claims/{claim_id}",
+      "canonical": true,
+      "domain": "project-evidence",
       "owner": "app.writing_agent.api",
       "transport": "json"
     },
@@ -8047,6 +9100,24 @@
       "transport": "json"
     },
     {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/budget/counting-rules/{record_id}",
+      "legacy_path": "/api/v1/projects/{pid}/budget/counting-rules/{rid}",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/automation/tasks/{task_id}/events",
+      "legacy_path": "/api/v1/projects/{pid}/ai-autopilot/tasks/{tid}/events",
+      "canonical": true,
+      "domain": "automation",
+      "owner": "app.ai_autopilot_api",
+      "transport": "events"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/sources/units/{unit_id}",
       "legacy_path": "/api/v1/projects/{pid}/evidence-knowledge/units/{uid}",
@@ -8080,6 +9151,24 @@
       "canonical": false,
       "domain": "document-reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v2/projects/{project_id}/work-assistant/gaps/{resource_id}",
+      "legacy_path": "/api/v1/projects/{pid}/work-assistant/gaps/{identity}",
+      "canonical": true,
+      "domain": "work-assistant",
+      "owner": "app.work_assistant_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/sections/{section_id}/markdown/citations/{citation_id}",
+      "legacy_path": "/api/v1/sections/{sid}/markdown/citations/{node_id}",
+      "canonical": true,
+      "domain": "sections",
+      "owner": "app.manuscript_api",
       "transport": "json"
     },
     {
@@ -8200,12 +9289,30 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/tasks/{task_id}/writing-context",
+      "legacy_path": "/api/v1/projects/{pid}/tasks/{tid}/writing-context",
+      "canonical": true,
+      "domain": "tasks",
+      "owner": "app.writing_task_context",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/paper-plans/{revision}/validate",
       "legacy_path": "/api/v1/projects/{pid}/paper-plans/{revision}/validate",
       "canonical": true,
       "domain": "paper-plans",
       "owner": "app.paper_plan_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/tasks/{task_id}/writing-preview",
+      "legacy_path": "/api/v1/projects/{pid}/tasks/{tid}/writing-preview",
+      "canonical": true,
+      "domain": "tasks",
+      "owner": "app.writing_preview_api",
       "transport": "json"
     },
     {
@@ -8390,6 +9497,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/tasks/{task_id}/writing-events",
+      "legacy_path": "/api/v1/projects/{pid}/tasks/{tid}/writing-events",
+      "canonical": true,
+      "domain": "tasks",
+      "owner": "app.writing_preview_api",
+      "transport": "events"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/integrations/mcp/jobs/{job_id}",
       "legacy_path": "/api/v1/projects/{pid}/integrations/mcp/jobs/{job_id}",
       "canonical": true,
@@ -8494,6 +9610,15 @@
       "canonical": true,
       "domain": "section-contracts",
       "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v2/projects/{project_id}/budget/revisions/{revision_id}",
+      "legacy_path": "/api/v1/projects/{pid}/budget/revisions/{rid}",
+      "canonical": true,
+      "domain": "budget",
+      "owner": "app.paper_budget_api",
       "transport": "json"
     },
     {
@@ -8605,6 +9730,15 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/adopt-compatible",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/adopt-compatible",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.outline_execution",
+      "transport": "json"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/context-bundles/{resource_id}",
       "legacy_path": "/api/v1/projects/{pid}/context-bundles/{identity}",
@@ -8687,6 +9821,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/resume-preflight",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/resume-preflight",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.paper_writing",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{project_id}/knowledge/exports/{export_id}",
       "legacy_path": "/api/v1/projects/{pid}/knowledge/exports/{identity}",
       "canonical": true,
@@ -8737,6 +9880,15 @@
       "canonical": true,
       "domain": "files",
       "owner": "app.rule_source_management",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/cancel-snapshot",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/cancel-snapshot",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.outline_execution",
       "transport": "json"
     },
     {
@@ -8857,6 +10009,15 @@
       "transport": "file"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/versions",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/versions",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{project_id}/memory/{resource_id}/export",
       "legacy_path": "/api/v1/projects/{pid}/memory/{identity}/export",
@@ -8953,6 +10114,15 @@
       "canonical": true,
       "domain": "knowledge",
       "owner": "app.knowledge_api",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{pid}/paper-writing/{tid}/compatibility",
+      "legacy_path": "/api/v1/projects/{pid}/paper-writing/{tid}/compatibility",
+      "canonical": false,
+      "domain": "paper-writing",
+      "owner": "app.outline_execution",
       "transport": "json"
     },
     {
@@ -9064,6 +10234,15 @@
       "transport": "json"
     },
     {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/source-scope/{section_id}",
+      "legacy_path": "/api/v1/projects/{pid}/source-scope/{sid}",
+      "canonical": true,
+      "domain": "source-scope",
+      "owner": "app.writing_agent.api",
+      "transport": "json"
+    },
+    {
       "method": "POST",
       "path": "/api/v2/projects/{pid}/diagnostics/{rid}/quality-policy",
       "legacy_path": "/api/v1/projects/{pid}/diagnostics/{rid}/quality-policy",
@@ -9143,6 +10322,15 @@
       "domain": "paper-writing",
       "owner": "app.paper_writing",
       "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{pid}/ai-autopilot/tasks/{tid}/events",
+      "legacy_path": "/api/v1/projects/{pid}/ai-autopilot/tasks/{tid}/events",
+      "canonical": false,
+      "domain": "ai-autopilot",
+      "owner": "app.ai_autopilot_api",
+      "transport": "events"
     },
     {
       "method": "POST",
@@ -9856,6 +11044,24 @@
       "transport": "json"
     },
     {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/pages/{page_id}/ocr",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/pages/{number}/ocr",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/literature-library/versions/{resource_id}/assets/{unit_id}",
+      "legacy_path": "/api/v1/projects/{pid}/literature-library/versions/{identity}/assets/{uid}",
+      "canonical": true,
+      "domain": "literature-library",
+      "owner": "app.literature_library_api",
+      "transport": "file"
+    },
+    {
       "method": "GET",
       "path": "/api/v2/projects/{project_id}/core-research/parse-results/{resource_id}/images/{sha256}",
       "legacy_path": "/api/v1/projects/{pid}/core-research/parse-results/{identity}/images/{sha}",
@@ -9938,11 +11144,38 @@
     },
     {
       "method": "GET",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/versions/{sha256}/download",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/versions/{sha}/download",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "file"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/versions/{sha256}/preview",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/versions/{sha}/preview",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
+      "transport": "json"
+    },
+    {
+      "method": "GET",
       "path": "/api/v2/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
       "legacy_path": "/api/v1/projects/{pid}/document-reading/documents/{fid}/assets/{sha}/image",
       "canonical": false,
       "domain": "document-reading",
       "owner": "app.document_reading",
+      "transport": "json"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v2/projects/{project_id}/frontmatter/{kind}/versions/{sha256}/select",
+      "legacy_path": "/api/v1/projects/{pid}/frontmatter/{kind}/versions/{sha}/select",
+      "canonical": true,
+      "domain": "frontmatter",
+      "owner": "app.paper_frontmatter",
       "transport": "json"
     },
     {

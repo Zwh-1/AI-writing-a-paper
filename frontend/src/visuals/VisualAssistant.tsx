@@ -12,6 +12,8 @@ import {
   visualChanges,
 } from "./visualSession";
 import "./visualAssistant.css";
+import VisualQualityReport from "./VisualQualityReport";
+import HistoricalVisualCheck from "./HistoricalVisualCheck";
 
 type Row = Record<string, any>;
 type Props = {
@@ -540,6 +542,7 @@ export default function VisualAssistant({
     checked &&
     !draftChanged &&
     !stale &&
+    assetResult?.metadata.visual_checks?.after?.state !== "failed" &&
     (!raster || note.trim().length >= 6) &&
     !command.busy;
   return (
@@ -604,6 +607,7 @@ export default function VisualAssistant({
                   source?.asset?.name ||
                   "使用当前图表的固定版本作为修改依据"}
               </p>
+              {source?.asset && <HistoricalVisualCheck key={source.asset.asset_version_id} pid={pid} asset={source.asset} sectionId={sectionId} />}
               <div className="iv-row">
                 <label>
                   图表类型
@@ -684,7 +688,7 @@ export default function VisualAssistant({
                     invalidate();
                   }}
                 >
-                  <option value="auto">按当前内容自动选择</option>
+                  <option value="auto">使用设置中的默认方式（ChatGPT 优先）</option>
                   <option value="structured">可编辑结构图表</option>
                   <option value="image">图片生成或修改</option>
                 </select>
@@ -731,7 +735,10 @@ export default function VisualAssistant({
                       ? "图片生成或修改"
                       : "可编辑结构图表"}
                   </strong>
+                  <p>目标小节：{[prepared.payload.target_context?.title, ...(prepared.payload.target_context?.heading_path ?? []).map((heading: Row) => heading.title)].filter(Boolean).join(" / ") || "尚未绑定"}</p>
                   <p>{prepared.summary}</p>
+                  <p>{prepared.review_summary}</p>
+                  <VisualQualityReport report={prepared.prompt_checks} phase="before" />
                   <p>
                     范围：当前{sourceTable ? "表格" : "段落或图表"}
                     及必要邻段。采用时保持绑定位置。
@@ -798,6 +805,7 @@ export default function VisualAssistant({
                       alt={assetResult.name}
                     />
                   )}
+                  <VisualQualityReport report={assetResult.metadata.visual_checks?.after} phase="after" />
                   {(assetResult?.metadata.image_output_quality?.warnings ?? []).map((warning: string, index: number) => (
                     <p className="iv-warning" role="alert" key={`image-quality-${index}`}>{warning}</p>
                   ))}

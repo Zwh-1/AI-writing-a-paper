@@ -28,12 +28,18 @@ def save(pid, metadata, fid=None, identity=None, verification='unverified', expe
         raise HTTPException(422, '书目信息无效')
     if fid and not db.one('SELECT id FROM files WHERE id=? AND project_id=?', (fid, pid)):
         raise HTTPException(422, '文献原件不属于当前项目')
+    display_only = False
     if identity:
         old = get(pid, identity, False)
         if expected_revision is not None and old['revision'] != expected_revision:
             raise HTTPException(409, '书目版本已变化，请重新读取')
         if old['metadata'] == db.dumps(metadata) and old['file_id'] == fid and old['verification'] == verification:
             return get(pid, identity)
+        from .citation_sources import head,identity_metadata
+        display_only = (head(pid)['revision_id'] and old['file_id']==fid and old['verification']==verification
+                        and identity_metadata(db.loads(old['metadata'],{}))==identity_metadata(metadata)
+                        and set(k for k in set(metadata)|set(db.loads(old['metadata'],{})) if metadata.get(k)!=db.loads(old['metadata'],{}).get(k))
+                        <= {'authors','title','year','doi','display','formatted','citation_style'})
         from .writing_agent.impact import retain_existing
         for item in db.rows('SELECT DISTINCT s.id FROM sections s JOIN citations c ON c.revision_id=s.current_revision_id WHERE s.project_id=? AND c.reference_id=?', (pid, identity)):
             retain_existing(pid, item['id'])
@@ -42,7 +48,7 @@ def save(pid, metadata, fid=None, identity=None, verification='unverified', expe
     else:
         identity = db.uid()
         db.execute('INSERT INTO bibliography(id,project_id,metadata,file_id,verification,created_at) VALUES(?,?,?,?,?,?)', (identity, pid, db.dumps(metadata), fid, verification, db.now()))
-    changed(pid, identity)
+    if not display_only:changed(pid, identity)
     db.audit(pid, 'reference_saved', {'reference_id': identity})
     return get(pid, identity)
 

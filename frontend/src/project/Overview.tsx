@@ -23,6 +23,9 @@ import ResearchBriefEditor from "./ResearchBriefEditor";
 import PaperFrontmatter from "./PaperFrontmatter";
 import { ReadinessPanel } from "../Completion";
 import { send } from "../client";
+import WorkAssistant from "../work-assistant/WorkAssistant";
+import { ContinueWorkCard } from "../work-assistant/ActivityView";
+import "../work-assistant/workAssistant.css";
 export default function Overview() {
   const { project, pid, tick, setPage, act, archiveProject, refresh } =
     useApp();
@@ -86,6 +89,7 @@ export default function Overview() {
         }}
         tabs={[
           { id: "progress", label: "项目进度" },
+          { id: "assistant", label: "工作助理" },
           { id: "brief", label: "研究简报" },
           { id: "files", label: "项目文件" },
         ]}
@@ -123,6 +127,7 @@ export default function Overview() {
             <ArrowRight size={16} />
           </Button>
         </section>
+        <ContinueWorkCard />
         <div className="overview-metrics">
           {[
             [
@@ -268,6 +273,7 @@ export default function Overview() {
           </div>
         </div>
       </section>
+      {view === "assistant" && <section id="overview-panel-assistant" role="tabpanel" aria-labelledby="overview-tab-assistant"><WorkAssistant key={pid}/></section>}
       <section
         id="overview-panel-brief"
         role="tabpanel"

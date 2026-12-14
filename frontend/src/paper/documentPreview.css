@@ -6,8 +6,8 @@
 .document-preview td,.document-preview th { border:1px solid #cfd8d1;padding:8px;vertical-align:middle; }
 .document-preview td p,.document-preview th p { margin:0; }
 .document-preview table[data-table-style="three-line"] td,.document-preview table[data-table-style="three-line"] th { border:0; }
-.document-preview table[data-table-style="three-line"] { border-top:2px solid #344a3b;border-bottom:2px solid #344a3b; }
-.document-preview table[data-table-style="three-line"] tr:first-child { border-bottom:1px solid #344a3b; }
+.document-preview table[data-table-style="three-line"] { border-top:2.25pt solid #111;border-bottom:2.25pt solid #111; }
+.document-preview table[data-table-style="three-line"] thead { border-bottom:1pt solid #111; }
 .document-preview .preview-table { max-width:100%;overflow-x:auto;margin:16px 0; }
 .document-preview .preview-note { font-size:.9em;color:#68796d; }
 .document-preview figure { margin:20px 0;text-align:center; }

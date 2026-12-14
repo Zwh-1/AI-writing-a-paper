@@ -275,8 +275,8 @@
 .pv-table-preview table {
   width: 100%;
   border-collapse: collapse;
-  border-top: 2px solid #111;
-  border-bottom: 2px solid #111;
+  border-top: 2.25pt solid #111;
+  border-bottom: 2.25pt solid #111;
   table-layout: auto;
   font-size: 13px;
 }
@@ -284,47 +284,17 @@
 .pv-table-preview th {
   padding: 10px 8px;
   border: 0;
-  text-align: center;
+  text-align: left;
   overflow-wrap: anywhere;
 }
+.pv-table-preview th { text-align: center; }
 .pv-table-preview thead {
-  border-bottom: 1px solid #111;
+  border-bottom: 1pt solid #111;
 }
 .pv-table-preview small {
   display: block;
   margin-top: 10px;
   line-height: 1.7;
-}
-.paper-editor table[data-table-style="three-line"] {
-  border-top: 2px solid #222;
-  border-bottom: 2px solid #222;
-}
-.paper-editor table[data-table-style="three-line"] td,
-.paper-editor table[data-table-style="three-line"] th {
-  border: 0;
-  background: white;
-  text-align: center;
-}
-.paper-editor table[data-table-style="three-line"] tr:first-child {
-  border-bottom: 1px solid #222;
-}
-.paper-editor table[data-caption]:not([data-caption=""])::before {
-  display: table-caption;
-  caption-side: top;
-  content: attr(data-caption);
-  text-align: center;
-  padding: 9px;
-  color: #222;
-  font-size: 14px;
-}
-.paper-editor table[data-note]:not([data-note=""])::after {
-  display: table-caption;
-  caption-side: bottom;
-  content: "注：" attr(data-note);
-  text-align: left;
-  padding: 7px;
-  color: #444;
-  font-size: 12px;
 }
 @media (max-width: 800px) {
   .pv-layout {

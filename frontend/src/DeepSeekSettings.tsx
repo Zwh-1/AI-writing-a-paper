@@ -21,7 +21,7 @@ const blankProvider = () => ({
   max_output_tokens: 8192, timeout_seconds: 600, context_limit: 100000,
   resource_group: "", max_concurrency: 3, account_concurrency: 3, rpm: 0, tpm: 0,
   max_request_cost: 2, input_price: null, output_price: null, currency: "USD",
-  json_mode: false, supports_images: false, thinking_enabled: false, streaming: false, max_attempts: 5,
+  json_mode: false, supports_images: false, thinking_enabled: false, streaming: true, max_attempts: 5,
 });
 
 export default function DeepSeekSettings({ onChanged }: { onChanged: () => void }) {
@@ -269,7 +269,7 @@ export default function DeepSeekSettings({ onChanged }: { onChanged: () => void 
           {([['max_concurrency','接口同时请求上限',1,16],['account_concurrency','共享账号同时请求上限',1,16],['rpm','每分钟请求上限（0为未配置）',0,1000000],['tpm','每分钟Token预留上限（0为未配置）',0,1000000000]] as const).map(([key,label,min,max])=><label className="field" key={key}>{label}<input type="number" min={min} max={max} step={1} value={editor[key] ?? (min || 0)} onChange={e=>update(key,Number(e.target.value))}/></label>)}
           <label className="field">共享账号资源组<input maxLength={100} value={editor.resource_group || ''} onChange={e=>update('resource_group',e.target.value)} placeholder="同一账号或上游使用相同名称"/></label>
           <label className="field">计价币种<input value={editor.currency} onChange={(e) => update("currency", e.target.value)} /></label><label className="field">自动切换优先级<input type="number" min="1" value={editor.priority ?? 1} onChange={(e) => update("priority", Number(e.target.value))} /></label>
-        </div>{[["json_mode", "启用 JSON 模式"], ["streaming", "使用流式输出"], ["thinking_enabled", "启用推理模式"], ["supports_images", "此接口支持图片输入"]].map(([key, label]) => <label className="checkbox" key={key}><input type="checkbox" checked={!!editor[key]} onChange={(e) => update(key, e.target.checked)} />{label}</label>)}</details>
+        </div>{[["json_mode", "启用 JSON 模式"], ["streaming", "使用流式输出（推荐，可降低长请求被网关空闲超时中断的概率）"], ["thinking_enabled", "启用推理模式"], ["supports_images", "此接口支持图片输入"]].map(([key, label]) => <label className="checkbox" key={key}><input type="checkbox" checked={!!editor[key]} onChange={(e) => update(key, e.target.checked)} />{label}</label>)}<p className="ds-key-hint muted">流式输出可让连接持续收到进度，降低部分代理 502/504；无法消除上游故障，未收到终态时仍会按“费用未知”保护，避免自动重复扣费。</p></details>
       </fieldset>
       {editorError && <p className="settings-feedback error" role="alert">{editorError}</p>}{editorMessage && <p className="settings-feedback success" role="status">{editorMessage}</p>}
       <div className="ds-editor-footer"><button className="btn" type="button" disabled={!!busy || officialBlocked(editor)} onClick={() => save(true)}><RefreshCw size={15} />保存并检测模型</button><div className="actions"><button className="btn" type="button" disabled={!!busy} onClick={closeEditor}>取消</button><button className="btn primary" type="submit" disabled={!!busy}>{busy === "editor" && <LoaderCircle size={15} className="spin" />}{busy === "editor" ? "保存中…" : "保存接口"}</button></div></div>

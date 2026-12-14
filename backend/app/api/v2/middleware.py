@@ -5,6 +5,7 @@ import logging
 from starlette.responses import JSONResponse
 from .contracts import failure, request_id, success
 from ...http_io import run as run_io
+from ...database_errors import is_busy, busy_detail
 
 logger = logging.getLogger(__name__)
 
@@ -66,13 +67,19 @@ class ApiContractMiddleware:
 
         try:
             await self.app(scope, receive, adapted_send)
-        except Exception:
+        except Exception as error:
             if sent:
                 raise
             # Log traceback locally; never include passwords, source text or keys in the response.
             logger.exception("API request failed request_id=%s", rid)
-            response = JSONResponse(failure({"detail": "本机服务处理失败，请凭请求编号查看日志", "outcome_unknown": scope.get("method") not in ("GET", "HEAD", "OPTIONS")}, 500, rid, self.registry.service), status_code=500,
-                                    headers={"X-Request-Id": rid, "X-API-Version": "v2"})
+            status = 503 if is_busy(error) else 500
+            detail = busy_detail() if status == 503 else '本机服务处理失败，请凭请求编号查看日志'
+            headers = {"X-Request-Id": rid, "X-API-Version": "v2"}
+            if status == 503:
+                headers['Retry-After'] = '2'
+            response = JSONResponse(failure({"detail": detail,
+                "outcome_unknown": scope.get("method") not in ("GET", "HEAD", "OPTIONS")},
+                status, rid, self.registry.service), status_code=status, headers=headers)
             await response(original_scope, receive, send)
 
 

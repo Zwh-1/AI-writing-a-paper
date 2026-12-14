@@ -6,6 +6,9 @@ from fastapi import HTTPException
 
 
 def test_oversized_read_plan_uses_existing_bounded_repair_before_drafting(env,monkeypatch):
+    # Exercise repair behavior after capacity preflight, using only this
+    # isolated synthetic provider. Production limits and repair caps stay intact.
+    db.set_setting('provider',{**provider.config(),'context_limit':64000})
     calls=[];checks=[]
     def ranges(pid,snapshot_id,requests):
         checks.append(requests)

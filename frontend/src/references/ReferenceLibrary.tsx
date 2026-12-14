@@ -30,6 +30,7 @@ export default function ReferenceLibrary({
   onReading,
   onChunks,
   onPermissions,
+  onProcessing,
 }: {
   references: Row[];
   files: Row[];
@@ -43,6 +44,7 @@ export default function ReferenceLibrary({
   onReading: (file: Row) => void;
   onChunks: (file: Row) => void;
   onPermissions: (file: Row) => void;
+  onProcessing?: (file: Row) => void;
 }) {
   const [query, setQuery] = useState(""),
     [category, setCategory] = useState("all"),
@@ -227,6 +229,7 @@ export default function ReferenceLibrary({
                     <FileText size={16} />
                     查看原文
                   </button>
+                  {onProcessing && <button className="btn" disabled={!original} onClick={()=>original && onProcessing(original)}>全文预处理</button>}
                   <button className="btn" onClick={() => onEdit(active)}>
                     核对书目
                   </button>

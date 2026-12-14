@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paper-workbench.local/schemas/acceptance-evidence.schema.json",
+  "title": "Paper Workbench Acceptance Evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "suite_id", "created_at", "reviewer", "items"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "suite_id": {"type": "string", "minLength": 1, "maxLength": 100},
+    "created_at": {"type": "string", "format": "date-time"},
+    "reviewer": {"type": "string", "minLength": 1, "maxLength": 200},
+    "notes": {"type": "string", "maxLength": 4000},
+    "items": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "area", "evidence_level", "status", "input_fingerprint", "procedure", "observations", "reviewer", "reviewed_at"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 100},
+          "area": {"enum": ["literature_parsing", "project_source_evidence", "citation_audit", "word_export", "model_generation", "deployment"]},
+          "evidence_level": {"enum": ["mock", "synthetic_offline", "real_material_offline", "real_service", "human_visual"]},
+          "status": {"enum": ["not_run", "passed", "failed", "blocked", "needs_review"]},
+          "input_fingerprint": {"type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$"},
+          "procedure": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "observations": {"type": "string", "maxLength": 8000},
+          "artifact_refs": {"type": "array", "items": {"type": "string", "maxLength": 1000}},
+          "reviewer": {"type": "string", "minLength": 1, "maxLength": 200},
+          "reviewed_at": {"type": "string", "format": "date-time"},
+          "limitations": {"type": "string", "maxLength": 4000}
+        }
+      }
+    }
+  }
+}

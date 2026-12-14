@@ -31,6 +31,9 @@ if __name__ == '__main__':
         spec['title'] = value.get('title') or spec['title']
         return {'text': db.dumps({'spec': spec, 'missing_materials': []}), 'run_id': 'synthetic-embedded-visual'}
     tasks.model_call = synthetic
+    from app import provider
+    def no_external_http(*args, **kwargs):raise RuntimeError('External provider HTTP is disabled in this isolated fixture')
+    provider.client = no_external_http
     security.save_key('fixture-image-key', image_generation.PROFILE)
     def synthetic_image(*args, **kwargs):
         import base64
@@ -39,10 +42,13 @@ if __name__ == '__main__':
         stream = io.BytesIO(); Image.new('RGB', (2048, 1152), 'white').save(stream, format='PNG')
         return {'model': 'gpt-image-2', 'data': [{'b64_json': base64.b64encode(stream.getvalue()).decode()}], 'usage': {'input_tokens': 10, 'output_tokens': 20}}
     image_generation.request_image = synthetic_image
-    output = ROOT/'.runtime'/'embedded-visuals-qa'; output.mkdir(exist_ok=True)
+    output = Path(os.environ.get('PAPER_VISUAL_TEST_OUTPUT',str(ROOT/'.runtime'/'embedded-visuals-qa'))); output.mkdir(parents=True,exist_ok=True)
     (output/'fixture.json').write_text(db.dumps({'port': port, 'project_id': pid, 'section_id': sid, 'directory': str(directory), 'synthetic_ai': True,
         'nodes': db.loads(revision['document'])['content']}), encoding='utf-8')
-    worker = threading.Thread(target=tasks.run_forever, daemon=True); worker.start()
+    def fixture_worker():
+        from app.runtime_identity import worker_heartbeat
+        with worker_heartbeat():tasks.run_forever()
+    worker = threading.Thread(target=fixture_worker, daemon=True); worker.start()
     try:
         uvicorn.run(app, host='127.0.0.1', port=port, log_level='warning', access_log=False)
     finally:

@@ -88,6 +88,7 @@ def _source_for(cfg, credential_hash):
             evidence.get('currency') != cfg.get('currency'))):
         return None
     fields = ('image_price',) if 'image_price' in cfg else ('input_price', 'output_price')
+    if 'image_input_price_upper_bound' in cfg:fields=(*fields,'image_input_price_upper_bound')
     if not all(finite(cfg.get(k)) and evidence.get(k) == cfg[k] for k in fields):
         return None
     if evidence.get('kind') == 'imported_tariff':
@@ -140,6 +141,9 @@ def resolve_config(pid, cfg, key):
             fields = ('image_price',) if 'image_price' in cfg else ('input_price', 'output_price')
             if all(cfg.get(k) is None or cfg[k] == evidence.get(k) for k in fields):
                 result.update({k: evidence.get(k) for k in fields})
+                if 'image_input_price_upper_bound' in evidence and evidence.get('image_input_price_unit')=='per_image':
+                    if cfg.get('image_input_price_upper_bound') not in (None,evidence['image_input_price_upper_bound']):continue
+                    result['image_input_price_upper_bound']=evidence['image_input_price_upper_bound']
                 result['expense_pricing_basis'] = {**evidence, 'evidence_id': row['id'], 'document_sha256': row['document_sha256']}
             break
     return result
@@ -204,7 +208,11 @@ def acknowledged_unknown_runs(pid, task, cfg, credential_hash):
     """A manuscript resume consent is not a bill or a project-wide exemption."""
     if not task:return set()
     live=db.one('SELECT kind,status,payload FROM tasks WHERE id=? AND project_id=?',(task.get('id'),pid))
-    if not live or live['kind']!='write_paper' or live['status']!='running':return set()
+    if not live or live['status']!='running':return set()
+    if live['kind']=='autopilot_exception_repair':
+        from .autopilot_original_review import acknowledged_520_runs
+        return acknowledged_520_runs(pid,task,db.loads(live['payload'],{}),cfg,credential_hash)
+    if live['kind']!='write_paper':return set()
     payload=db.loads(live['payload'],{})
     if not finite(payload.get('budget_limit')) or payload['budget_limit']<=0:return set()
     scopes=[(task['id'],payload)]
@@ -238,7 +246,8 @@ def preflight(pid, cfg, key, images=False, task=None, reservation=None,exclude_r
     proof = source_for(cfg, key_hash(key))
     if not proof:
         raise BudgetExceeded('缺少绑定当前服务商、账号、模型和币种的计价依据；请在费用依据账本导入服务商报价，未发送收费请求')
-    if images and 'image_price' not in cfg:
+    if images and 'image_price' not in cfg and not finite(cfg.get('image_input_price_upper_bound')):
+
         raise BudgetExceeded('图像输入的计价上界尚无依据，已阻止收费请求；请使用具备完整图像计价依据的接口')
     if rules['block_on_unresolved'] or testing:
         exemptions = set(testing['historical_exemption_ids'])|set(testing.get('inflight_request_ids',[])) if testing else set()
@@ -795,8 +804,14 @@ def upload_tariff(pid: str, profile: str, file: UploadFile = File(...)):
     fields = ('image_price',) if profile == 'image-generation' else ('input_price', 'output_price')
     if doc.get('unit') != ('per_image' if profile == 'image-generation' else 'per_million_tokens') or not all(finite(doc.get(k)) for k in fields):
         raise HTTPException(422, '报价须明确计价单位及完整非负有限单价')
+    image_input={}
+    if 'image_input_price_upper_bound' in doc:
+        if profile=='image-generation' or not finite(doc['image_input_price_upper_bound']) or doc.get('image_input_price_unit')!='per_image':
+            raise HTTPException(422,'图像输入报价须明确每张图像的非负费用上界与 per_image 单位')
+        image_input={k:doc[k] for k in ('image_input_price_upper_bound','image_input_price_unit')}
     from .summary_billing import key_hash
     content = {k: doc[k] for k in ('base_url', 'model', 'currency', 'source_url', 'captured_at', 'unit', *fields)}
+    content.update(image_input)
     content.update(kind='imported_tariff', profile=profile, credential_hash=key_hash(key), valid_until=doc.get('valid_until'),
                    authenticity='user_supplied_not_independently_authenticated')
     with db.transaction():

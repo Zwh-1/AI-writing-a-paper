@@ -1,3 +1,4 @@
+import {ManuscriptHead,queueExport} from "./DeliveryReview";
 import SectionTabs from "../ui/SectionTabs";
 import ResourceState from "../ui/ResourceState";
 import ExportPreview from "./ExportPreview";
@@ -37,6 +38,7 @@ export default function Exports() {
       loading: formatLoading,
       reload: reloadFormat,
     } = useLoad("/projects/" + pid + "/format", tick),
+    { data: head } = useLoad("/projects/"+pid+"/manuscript-head", tick),
     { data: exports } = useLoad("/projects/" + pid + "/exports", tick),
     { data: backups } = useLoad("/backups", tick);
   const [editing, setEditing] = useState(false),
@@ -282,11 +284,12 @@ export default function Exports() {
             onClick={() =>
               act(
                 () =>
-                  send("/projects/" + pid + "/exports", {
+                  queueExport(pid, {
+                    expected_version:head?.version,
                     mode: writingPolicy,
                     pdf: true,
                     submission_ready: writingPolicy === "strict",
-                  }),
+                  },head?.version),
                 "导出已排队，完成后可下载文件与报告",
               )
             }
@@ -295,6 +298,7 @@ export default function Exports() {
             生成 Word 与 PDF
           </Button>
         </div>
+        <ManuscriptHead key={pid} pid={pid} tick={tick}/>
         <ExportActions pid={pid} mode={writingPolicy} onChanged={refresh} />
         <section className="panel mt">
           <div className="section-heading">
@@ -308,6 +312,7 @@ export default function Exports() {
               </div>
               <div className="grow">
                 <h3>论文交付快照</h3>
+                {head&&x.lineage?.head_version&&x.lineage.head_version!==head.version&&<small>工作稿或导出设置已有更新</small>}
                 <small>
                   {date(x.created_at)} · {x.id.slice(0, 10)}…
                 </small>

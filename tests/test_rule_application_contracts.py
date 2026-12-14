@@ -107,7 +107,7 @@ def test_rebuild_preserves_source_linked_human_decision(client):
     p=project(client);f=file(client,p,'摘要必须说明研究方法。',role='rules');source=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
     db.execute("UPDATE pages SET review_state='reviewed' WHERE file_id=?",(f['id'],))
     r=add(client,p,statement='摘要必须说明研究方法。',source_id=source['id'])
-    result=rule_rebuild.adopt(p,'rebuild',[{'file_id':f['id'],'units':[{'id':'u','text':source['text'],'locator':{'page':1}}],'items':[{'unit_id':'u','purpose':'heading','quote':source['text'],'conditions':[],'reason':'测试分类结果'}]}],{'auto_publish':False})
+    result=rule_rebuild.adopt(p,'rebuild',[{'file_id':f['id'],'units':[{'id':'u','text':source['text'],'locator':{'page':1}}],'items':[{'unit_id':'u','purpose':'heading','quote':source['text'],'conditions':[],'reason':'测试分类结果','confidence':.99}]}],{'auto_publish':False})
     assert r['id'] not in db.setting('retired_rule_ids:'+p,[])
     assert r['id'] in result['retained_human_rule_ids']
 
@@ -281,7 +281,7 @@ def test_rebase_has_explicit_resolution_without_history_loss(client):
     p=project(client);f=file(client,p,'旧版原件明确要求。',role='rules');source=db.one('SELECT * FROM sources WHERE file_id=?',(f['id'],))
     db.execute("UPDATE pages SET review_state='reviewed' WHERE file_id=?",(f['id'],))
     r=add(client,p,statement='旧版原件明确要求。',source_id=source['id'])
-    rule_rebuild.adopt(p,'changed',[{'file_id':f['id'],'units':[{'id':'u','text':'新版原件的不同条文。','locator':{'page':1}}],'items':[{'unit_id':'u','purpose':'heading','quote':'新版原件的不同条文。','conditions':[],'reason':'保留完整原件导航'}]}],{'auto_publish':False})
+    rule_rebuild.adopt(p,'changed',[{'file_id':f['id'],'units':[{'id':'u','text':'新版原件的不同条文。','locator':{'page':1}}],'items':[{'unit_id':'u','purpose':'heading','quote':'新版原件的不同条文。','conditions':[],'reason':'保留完整原件导航','confidence':.99}]}],{'auto_publish':False})
     assert db.setting('rule_rebuild_overlays:'+p)['unresolved']
     response=client.post('/api/v1/rules/'+r['id']+'/rebase',json={'edit_revision':r['edit_revision'],'action':'retain_as_author','reason':'明确作为我新增的写作要求保留，不再冒充新版原件。'})
     assert response.status_code==200,response.text

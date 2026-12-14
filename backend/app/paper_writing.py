@@ -72,9 +72,16 @@ def _static_state(pid):
 
 def frozen_state(pid):
     from .writing_live import versions
-    return {**_static_state(pid),'live_sources':versions(pid),
+    value={**_static_state(pid),'live_sources':versions(pid),
             'facts':db.rows('SELECT id,revision,statement,status,verification,source_ids,artifact_id FROM facts WHERE project_id=? ORDER BY id',(pid,)),
             'references':db.rows('SELECT id,revision,metadata,file_id FROM bibliography WHERE project_id=? ORDER BY id',(pid,))}
+    from .paper_budget import current as current_budget
+    from .citation_sources import head as citation_head,version as citation_version
+    rid=citation_head(pid)['revision_id']
+    if rid:
+        value['citation_plan']={'id':rid,'claims':[{k:c[k] for k in ('id','section_id','evidence_type','required','status')} for c in citation_version(pid,rid)['claims'].values()]}
+    value['paper_budget']=current_budget(pid) if security.require_project(pid).get('current_budget_revision_id') else None
+    return value
 
 
 def config_for(route,pid=None):
@@ -111,7 +118,8 @@ def generation_order(sections):
     return result
 
 
-def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='standard'):
+@db.read_session()
+def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='standard', independent_regeneration=False):
     from .paper_delivery_policy import mode
     mode(delivery_mode)
     project = security.require_project(pid)
@@ -152,6 +160,20 @@ def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='
             order = generation_order(sections)
         except HTTPException as error:
             blockers.append(str(error.detail))
+    derived_sources=[]
+    if not independent_regeneration:
+        from .writing_agent.provenance import revision_permissions
+        for section in sections:
+            rid=section['current_revision_id']
+            if not rid:continue
+            item={'section_id':section['id'],'revision_id':rid,'status':'ready'}
+            try:revision_permissions(pid,rid)
+            except HTTPException as error:
+                detail=error.detail
+                message=detail.get('message','原始来源访问受阻') if isinstance(detail,dict) else str(detail)
+                item.update(status='blocked',reason=detail)
+                blockers.append('“'+section['title']+'”的现有正文来源检查未通过：'+message)
+            derived_sources.append(item)
     for s in sections:
         operation = 'translate' if s['kind'] == 'abstract_en' else 'generate'
         if package and not any(r['category'] != 'format' for r in rules.applicable(package, s, operation)):
@@ -174,15 +196,23 @@ def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='
         warnings.append('统一写入会为全部章节保存新草稿版本，已有版本可从历史中恢复；锁定内容继续保留。')
     warnings.append('整篇任务会连续调用模型，按实际请求计费。预算或模型容量不足时保留已完成候选，处理后可继续。')
     latest = db.one("SELECT id,status,result FROM tasks WHERE project_id=? AND kind=? ORDER BY created_at DESC LIMIT 1", (pid, KIND))
+    active = db.one("SELECT id FROM tasks WHERE project_id=? AND kind=? AND status IN ('queued','running') ORDER BY created_at DESC,rowid DESC LIMIT 1", (pid, KIND))
     from .project_retrieval_overview import overview as evidence_overview
     evidence_readiness=evidence_overview(pid)
     for chapter in evidence_readiness['sections']:
         if chapter['assessment']['status']=='blocked_access':
-            blockers.append('“'+chapter['title']+'”的明确指定来源访问受阻，请核对依据与权限')
+            reasons={row['reason'].get('code') if isinstance(row.get('reason'),dict) else None
+                     for row in chapter['assessment'].get('blocker') or []}
+            if reasons and reasons <= {'SOURCE_REPLACED','EVIDENCE_STALE'}:
+                blockers.append('“'+chapter['title']+'”的指定依据已更新或过期，请重新读取并关联当前原文')
+            elif reasons and reasons <= {'SOURCE_REPLACED','SOURCE_EXCLUDED','EVIDENCE_STALE'}:
+                blockers.append('“'+chapter['title']+'”的指定依据已更新或被排除，请重新核对适用来源')
+            else:blockers.append('“'+chapter['title']+'”的明确指定来源访问受阻，请核对依据与权限')
         elif chapter['assessment']['status']=='needs_material':
             warnings.append('“'+chapter['title']+'”需要补充适用依据；具体缺口见章节证据预检。')
     return {'can_start': not blockers, 'blockers': blockers, 'warnings': warnings,
-            'evidence_preflight':evidence_readiness,
+            'active_task_id': active['id'] if active else None,
+            'evidence_preflight':evidence_readiness,'derived_sources_preflight':derived_sources,
             'delivery_mode':delivery_mode,
             'connection_admission':connection_admission,
             'outline_revision': project['outline_revision'],
@@ -192,13 +222,14 @@ def preflight(pid, route='primary', *, manuscript_revision=None, delivery_mode='
             'generation_order': [s['id'] for s in order],
             'writing_plan': writing_plan(sections, pid),
             'target_words': sum(s['target_words'] for s in sections if s['kind'] != 'abstract_en'),
+            'paper_budget': __import__('app.paper_budget', fromlist=['current']).current(pid),
             'budget': {**budget, 'currency': cfg.get('currency', 'USD')},
             'latest_task_id': latest['id'] if latest and not db.loads(latest['result'], {}).get('adoption') else None}
 
 
 @router.get('/projects/{pid}/paper-writing/preflight')
-def preview(pid: str, provider_profile: str = 'primary', delivery_mode: str = 'standard'):
-    return preflight(pid, provider_profile,delivery_mode=delivery_mode)
+def preview(pid: str, provider_profile: str = 'primary', delivery_mode: str = 'standard', independent_regeneration: bool = False):
+    return preflight(pid, provider_profile,delivery_mode=delivery_mode,independent_regeneration=independent_regeneration)
 
 
 @router.post('/projects/{pid}/paper-writing')
@@ -237,7 +268,11 @@ def start(pid: str, body: dict, request: Request):
         from .paper_restart_guard import existing_generation
         previous=existing_generation(pid,body,instruction,route)
         if previous is not None:return previous
-    check = preflight(pid, route,delivery_mode=delivery_mode) if delivery_mode!='standard' else preflight(pid, route)
+    check_options={'delivery_mode':delivery_mode} if delivery_mode!='standard' else {}
+    if independent_regeneration:check_options['independent_regeneration']=True
+    from .outline_binding import projection
+    author=projection(pid,True)
+    check = preflight(pid, route,**check_options)
     if not check['can_start']:
         raise HTTPException(422, {'code': 'PAPER_NOT_READY', 'message': '；'.join(check['blockers'])})
     cap = body.get('budget_limit', check['budget']['available'])
@@ -254,7 +289,7 @@ def start(pid: str, body: dict, request: Request):
             if previous is not None:return previous
         existing = db.one("SELECT * FROM tasks WHERE project_id=? AND kind=? AND status IN ('queued','running') LIMIT 1", (pid, KIND))
         if existing:
-            if db.loads(existing['payload'], {}).get('instruction') == instruction and db.loads(existing['payload'], {}).get('provider_profile') == route and db.loads(existing['payload'], {}).get('investigation_id') == body.get('investigation_id'):
+            if not force_new and db.loads(existing['payload'], {}).get('instruction') == instruction and db.loads(existing['payload'], {}).get('provider_profile') == route and db.loads(existing['payload'], {}).get('investigation_id') == body.get('investigation_id'):
                 return task_response(existing)
             raise HTTPException(409, '已有整篇写作任务正在执行，请先查看或取消该任务')
         payload = {'instruction': instruction, 'provider_profile': route, 'budget_limit': cap,
@@ -269,10 +304,16 @@ def start(pid: str, body: dict, request: Request):
         if delivery_mode!='standard':payload['delivery_mode']=delivery_mode
         if body.get('investigation_id') is not None:
             payload.update(investigation_id=body['investigation_id'], investigation_revision=body.get('investigation_revision'))
+        if author:
+            payload.update(outline_revision_id=author['id'],requirement_snapshot_id=author['requirement_snapshot_id'],outline_basis_hash=author['content_hash'])
+            payload['request_signature']=digest({'base':payload['request_signature'],'outline':author['id']})
         payload['whole_paper_review_profile_id']=review_profile(pid,route)
         if force_new:payload['force_new_generation']=True
         from .memory_store import enqueue_author_task
         task = enqueue_author_task(pid, KIND, payload, request.headers.get('idempotency-key'))
+        if author:
+            from .outline_execution import freeze
+            freeze(task,payload)
         if force_new:db.audit(pid,'whole_paper_explicit_new_generation',{'task_id':task['id']})
     return task_response(task)
 
@@ -280,7 +321,8 @@ def start(pid: str, body: dict, request: Request):
 def task_response(task):
     from .writing_quality_protocols import payload as quality_payload
     frozen=quality_payload(task)
-    return {**task, 'payload': db.loads(task.get('payload'), {}), 'result': db.loads(task.get('result'), {}),
+    from .paper_recovery import stop_reason
+    return {**task, 'stop_reason':stop_reason(task.get('error')) if task.get('error') else None, 'payload': db.loads(task.get('payload'), {}), 'result': db.loads(task.get('result'), {}),
             'quality_protocols':{key:frozen.get(key,default) for key,default in (
                 ('verification_scope_version','legacy_full'),('revision_protocol_version','full_candidate'))},
             'resume_requires_ack': bool(uncheckpointed_runs(task)) if task.get('status') not in ('queued','running','succeeded') else False}
@@ -301,24 +343,47 @@ def require_task(pid, tid):
 
 
 def validate_snapshot(task):
-    payload = db.loads(task['payload'], {})
-    current=_static_state(task['project_id'])
+    payload=db.loads(task['payload'],{})
     expected=payload.get('snapshot') or {}
-    # Materials, facts and references are checked against each completed
-    # chapter's exact provenance below. A change to an unused project item
-    # must not invalidate every chapter in an otherwise unchanged task.
-    volatile={'live_sources','facts','references'}
-    current_static={key:value for key,value in current.items() if key not in volatile}
-    expected_static={key:value for key,value in expected.items() if key not in volatile}
-    if digest(current_static) != digest(expected_static):
-        raise HTTPException(409, {'code': 'PAPER_INPUT_CHANGED', 'message': '提纲、正文、规则、研究定位或章节结构已变化，已保留整篇候选；请基于当前材料重新生成。'})
+    volatile={'live_sources','facts','references','citation_plan','paper_budget'}
+    expected_static={k:v for k,v in expected.items() if k not in volatile}
+    frozen=db.one('SELECT * FROM writing_execution_snapshots WHERE task_id=? AND project_id=?',(task['id'],task['project_id']))
+    if frozen:
+        data=db.loads(frozen['frozen_json'],{})
+        if data.get('outline_revision_id'):
+            if data.get('input_hash')!=frozen['input_hash'] or data.get('snapshot_hash')!=payload.get('snapshot_hash'):
+                raise HTTPException(409,{'code':'EXECUTION_FROZEN_VERSION','message':'写作冻结快照校验失败'})
+            if data.get('outline_revision_id')!=payload.get('outline_revision_id') or data.get('plan_revision_id')!=payload.get('paper_plan_revision'):
+                raise HTTPException(409,{'code':'EXECUTION_FROZEN_VERSION','message':'任务输入与冻结目录、计划版本不一致'})
+            from .paper_plans import get
+            plan=get(task['project_id'],data['plan_revision_id'])
+            if plan.get('outline_revision_id')!=data['outline_revision_id']:
+                raise HTTPException(409,{'code':'EXECUTION_FROZEN_VERSION','message':'冻结全文方案绑定已经损坏'})
+            from .paper_plans import validate_lineage
+            validate_lineage(task['project_id'],plan['lineage'],remote=True,independent=payload.get('independent_regeneration') is True)
+            return
+    current=_static_state(task['project_id'])
+    current_static={k:v for k,v in current.items() if k not in volatile}
+    previous=(expected.get('paper_budget') or {}).get('budget') or {}
+    if previous.get('status')=='confirmed' and previous['id']!=security.require_project(task['project_id']).get('current_budget_revision_id'):
+        from .writing_task_context import frozen_budget
+        for row in current_static['sections']:
+            row['target_words']=frozen_budget(task['project_id'],{'budget_revision_id':previous['id']},row['id'])['section_budget']['target']
+    if digest(current_static)!=digest(expected_static):
+        changed=[k for k in sorted(current_static.keys()|expected_static.keys()) if digest(current_static.get(k))!=digest(expected_static.get(k))]
+        raise HTTPException(409,{'code':'PAPER_INPUT_CHANGED','message':'论文提纲、正文、规则或研究范围已变化（'+','.join(changed)+'），任务候选仍保留，请按当前版本重新规划。','changed_inputs':changed})
 
 
-def validate_item(pid, item):
+def validate_item(pid, item, task=None):
     from .paper_plan_runtime import validate_manifest,validate_coverage
-    validate_manifest(pid,item.get('manifest',{}),remote=True)
+    frozen_plan=None
+    if task:
+        snap=db.one('SELECT frozen_json FROM writing_execution_snapshots WHERE task_id=? AND project_id=?',(task['id'],pid))
+        frozen_data=db.loads((snap or {}).get('frozen_json'),{})
+        frozen_plan=frozen_data.get('plan_revision_id') if frozen_data.get('outline_revision_id') else None
+    validate_manifest(pid,item.get('manifest',{}),remote=True,frozen_plan_revision=frozen_plan)
     if item.get('delivery_review',{}).get('status') not in ('pending','incomplete'):
-        validate_coverage(pid,item.get('document',{}),item.get('manifest',{}),strict=False)
+        validate_coverage(pid,item.get('document',{}),item.get('manifest',{}),strict=False,frozen_plan_revision=frozen_plan)
     from .writing_agent.impact import check_manifest
     from .knowledge_service import source_is_excluded
     from .knowledge_units import get as get_unit
@@ -332,7 +397,7 @@ def validate_item(pid, item):
     if manifest.get('evidence_bundle'):
         from .writing_retrieval import validate as validate_bundle
         validate_bundle(pid,manifest['evidence_bundle'],remote=True)
-    if manifest.get('writing_state') and check_manifest(pid, manifest['writing_state']):
+    if manifest.get('writing_state') and check_manifest(pid, {k:v for k,v in manifest['writing_state'].items() if not frozen_plan or k!='paper_plan'}):
         raise HTTPException(409, '整篇候选所用正文或依据版本已变化')
     if any(source_is_excluded(pid, sid) for sid in manifest.get('source_ids', [])):
         raise HTTPException(409, '整篇候选所用来源已被排除')
@@ -422,7 +487,7 @@ def _persist_failed_workflow_timings(task, state):
         return
 
 
-def validate_request(task, *, reuse_repository_observation=False, candidate_section_ids=None):
+def validate_request(task, *, reuse_repository_observation=False, candidate_section_ids=None, checkpoint_output=None):
     from .knowledge_lineage import validation_batch
     from .writing_live import repository_validation_scope
     # Share only read-only checks within this boundary; each subsequent call
@@ -434,7 +499,8 @@ def validate_request(task, *, reuse_repository_observation=False, candidate_sect
             with _measure_workflow_step(task['id'], 'revision_source_validation'):
                 source = revision_source(task)
             with _measure_workflow_step(task['id'], 'checkpoint_read'):
-                output = db.loads(db.one('SELECT result FROM tasks WHERE id=?', (task['id'],))['result'], {})
+                output = (checkpoint_output if checkpoint_output is not None else
+                          db.loads(db.one('SELECT result FROM tasks WHERE id=?', (task['id'],))['result'], {}))
                 saved_items = {s['section_id']: s for s in output.get('paper_sections', [])}
             with _measure_workflow_step(task['id'], 'candidate_reconstruction'):
                 items = {s['section_id']: (saved_items[s['section_id']]
@@ -445,7 +511,7 @@ def validate_request(task, *, reuse_repository_observation=False, candidate_sect
                 selected=None if candidate_section_ids is None else set(candidate_section_ids)
                 for sid,item in items.items():
                     if selected is None or sid in selected:
-                        validate_item(task['project_id'], item)
+                        validate_item(task['project_id'], item, task)
 
 
 def revision_source(task):
@@ -568,6 +634,18 @@ def begin_preparation(task,section_id,*,persist=True):
     output=_load_task_output(task)
     preparation=output.get('preparation') or {}
     if preparation.get('status')=='ready':return preparation
+    attempt=task.get('attempt',0)
+    saved_attempt=preparation.get('attempt',1)
+    if preparation and attempt>saved_attempt:
+        # A user-authorized new execution gets a fresh bounded preparation
+        # window. Stopped/queued time must never consume that window.
+        history=list(output.get('preparation_attempts') or [])
+        history.append({**preparation,'attempt':saved_attempt})
+        output['preparation_attempts']=history
+        preparation={'section_id':section_id,'status':'preparing','started_at':db.now(),
+                     'deadline_seconds':PREPARATION_LIMIT_SECONDS,'elapsed_seconds':0,'attempt':attempt}
+        if persist:_save_preparation(task,output,preparation)
+        return preparation
     if preparation.get('status')=='timed_out':
         raise HTTPException(408,{'code':'PAPER_PREPARATION_DEADLINE_EXCEEDED',
             'message':'写作前准备已超过60分钟；请修复阻塞项后新建任务。',
@@ -575,7 +653,7 @@ def begin_preparation(task,section_id,*,persist=True):
             'deadline_seconds':PREPARATION_LIMIT_SECONDS})
     if preparation.get('section_id')!=section_id or not preparation.get('started_at'):
         preparation={'section_id':section_id,'status':'preparing','started_at':db.now(),
-                     'deadline_seconds':PREPARATION_LIMIT_SECONDS,'elapsed_seconds':0}
+                     'deadline_seconds':PREPARATION_LIMIT_SECONDS,'elapsed_seconds':0,'attempt':attempt}
         if persist:_save_preparation(task,output,preparation)
         return preparation
     elapsed=_preparation_elapsed(preparation['started_at'])
@@ -747,7 +825,12 @@ def review(output, snapshot=None):
         from .figure_standards import DEFAULT as FIGURE_DEFAULT
         figure_policy = {**FIGURE_DEFAULT,
                          **(snapshot.get('settings') or {}).get('figure_policy:' + pid, {})}
-    report=local_review(output, snapshot.get('sections', []), snapshot.get('references'),
+    review_sections = snapshot.get('sections', [])
+    budget = snapshot.get('paper_budget') or {}
+    budget_rows = {row.get('section_id'): row for row in budget.get('sections', [])}
+    if budget_rows:
+        review_sections = [{**row, **({'counting_rule': budget.get('counting_rule'), 'target_words': budget_rows[row['id']]['target'], 'min_words': budget_rows[row['id']].get('min'), 'max_words': budget_rows[row['id']].get('max'), 'budget_revision_id': budget.get('budget', {}).get('id')} if row.get('id') in budget_rows else {})} for row in review_sections]
+    report=local_review(output, review_sections, snapshot.get('references'),citation_plan=snapshot.get('citation_plan'),
                         figure_policy=figure_policy)
     semantic=output.get('whole_paper_review') or {}
     all_sections=[s['section_id'] for s in output.get('paper_sections',[])]
@@ -1223,6 +1306,12 @@ def uncheckpointed_runs(task):
     return [r for r in db.rows("SELECT id,status FROM generation_runs WHERE task_id=? AND status IN ('pending','sent','completed','completed_invalid','outcome_unknown')", (task['id'],)) if r['id'] not in covered]
 
 
+@router.get('/projects/{pid}/paper-writing/{tid}/resume-preflight')
+def resume_preflight(pid: str, tid: str):
+    from .paper_recovery import status
+    return status(pid, tid)
+
+
 @router.post('/projects/{pid}/paper-writing/{tid}/resume')
 def resume_route(pid: str, tid: str, body: dict):
     return resume(require_task(pid, tid), body)
@@ -1245,6 +1334,8 @@ def resume(task, body):
         return task_response(fresh)
     if fresh['status'] not in ('failed', 'cancelled', 'budget_blocked', 'incomplete', 'outcome_unknown') and not _review_retryable(fresh):
         raise HTTPException(409, '此整篇任务当前不能继续')
+    from .runtime_identity import require_task_admission
+    require_task_admission()
     with db.transaction():
         fresh = require_task(task['project_id'], task['id'])
         output = db.loads(fresh['result'], {}) or {}
@@ -1274,6 +1365,8 @@ def resume_normalized(task, body):
     if fresh['status'] not in ('failed', 'cancelled', 'budget_blocked', 'incomplete', 'outcome_unknown') and not _review_retryable(fresh):
         raise HTTPException(409, '此整篇任务当前不能继续')
     validate_request(fresh)
+    from .paper_recovery import validate_sources
+    validate_sources(fresh)
     from .model_response_archive import restore_task
     restore_task(fresh)
     unsafe = uncheckpointed_runs(fresh)
@@ -1300,6 +1393,8 @@ def _resume_validated(fresh,body,output,unsafe):
     if any(current.get(key)!=fresh.get(key) for key in
            ('status','attempt','updated_at','payload','result')):
         raise HTTPException(409,'继续前任务或候选已变化，请读取当前检查点后重试')
+    from .runtime_identity import require_task_admission
+    require_task_admission()
     payload = db.loads(fresh['payload'], {})
     charge = db.one("SELECT COALESCE(SUM(COALESCE(cost,reserved)),0) used FROM generation_runs WHERE task_id=? AND status NOT IN ('rejected','failed_before_send')", (fresh['id'],))['used']
     available = summary_billing.budget(fresh['project_id'])['available']
@@ -1427,7 +1522,7 @@ def accept(pid: str, tid: str, body: dict, request: Request):
         return {**output['adoption'], 'idempotent_replay': True}
     if output.get('superseded_by_task_id'):
         raise HTTPException(409, '已有后续整篇修订稿，请审阅最新候选后统一写入')
-    if task['status'] != 'succeeded' or not output.get('complete'):
+    if task['cancel_requested'] or task['status'] != 'succeeded' or not output.get('complete'):
         raise HTTPException(409, '整篇任务尚未完整完成，不能部分写入正文')
     expected = {section['id']: section for section in db.loads(task['payload'], {}).get('snapshot', {}).get('sections', [])}
     invalid = invalid_checkpoint_candidates(output, expected)
@@ -1478,6 +1573,11 @@ def accept(pid: str, tid: str, body: dict, request: Request):
         raise HTTPException(409, '整篇候选章节覆盖不完整')
     saved = {}
     by_id = {s['section_id']: s for s in output['paper_sections']}
+    if payload.get('outline_revision_id'):
+        from .outline_execution import adopt_compatibility
+        mismatches=[{'section_id':item['section_id'],'compatibility':adopt_compatibility(pid,task,item)} for item in output['paper_sections']]
+        mismatches=[x for x in mismatches if x['compatibility']['state']!='compatible']
+        if mismatches:raise HTTPException(409,{'code':'EXECUTION_FROZEN_VERSION','message':'旧目录候选已保留，请先逐章检查迁移兼容性','compatibility':mismatches})
     for sid in payload['generation_order']:
         item = by_id[sid]
         section = security.require_section(sid)

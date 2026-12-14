@@ -1,3 +1,4 @@
+import WritingPreview from '../writing/WritingPreview';
 import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
@@ -11,6 +12,7 @@ import {
 import { api, send } from "../client";
 import WorkspaceDialog from "../workspace/WorkspaceDialog";
 import "./paperWriting.css";
+import { paperStopReason, recoveryFailure } from "./paperFailure";
 import DocumentPreview from "./DocumentPreview";
 import EvidenceTrace from "../writing/EvidenceTrace";
 import WritingFlowControls from "../writing/WritingFlowControls";
@@ -35,6 +37,18 @@ const resumable = [
   "outcome_unknown",
   "incomplete",
 ];
+
+function PaperBlockers({ blockers }: { blockers?: string[] }) {
+  if (!blockers?.length) return null;
+  return (
+    <div className="alert paper-blockers" role="alert">
+      <strong>请先处理以下 {blockers.length} 项问题</strong>
+      <ul>
+        {blockers.map((text, index) => <li key={index}>{text}</li>)}
+      </ul>
+    </div>
+  );
+}
 
 export function PaperWritingButton({ pid, act, onChanged }: Props) {
   const [open, setOpen] = useState(false);
@@ -76,6 +90,9 @@ function PaperWorkspace({
 }: Props & { initialTask?: Row; onClose: () => void }) {
   const [task, setTask] = useState<Row | null>(initialTask ?? null);
   const [preview, setPreview] = useState<Row | null>(null);
+  const [recovery, setRecovery] = useState<Row | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
   const [study, setStudy] = useState<Row | null>(null);
   const [instruction, setInstruction] = useState<string>(investigation?.data.topic || "");
   const [route, setRoute] = useState("primary");
@@ -231,6 +248,31 @@ function PaperWorkspace({
     };
   }, [task?.id, task?.status]);
 
+  useEffect(() => {
+    setRecovery(null); setRecoveryError("");
+    if (!task || !resumable.includes(task.status)) return;
+    const controller = new AbortController();
+    let finished = false;
+    // The visible deadline is independent of transport/coalescing cancellation.
+    // A delayed or obsolete response must never re-enable the resume action.
+    const deadline = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      setRecoveryError(recoveryFailure({ code: "CLIENT_TIMEOUT" }));
+      controller.abort();
+    }, 30000);
+    api(`/projects/${pid}/paper-writing/${task.id}/resume-preflight`, { timeout: 30000, signal: controller.signal })
+      .then(value => {
+        if (finished || controller.signal.aborted) return;
+        finished = true; clearTimeout(deadline); setRecovery(value);
+      })
+      .catch(failure => {
+        if (finished || controller.signal.aborted) return;
+        finished = true; clearTimeout(deadline); setRecoveryError(recoveryFailure(failure));
+      });
+    return () => { finished = true; clearTimeout(deadline); controller.abort(); };
+  }, [pid, task?.id, task?.status, task?.updated_at, recoveryEpoch]);
+
   const perform = async (fn: () => Promise<any>, message: string) => {
     if (pending.current) return null;
     pending.current = true;
@@ -263,6 +305,7 @@ function PaperWorkspace({
           instruction,
           provider_profile: route,
           delivery_mode: deliveryMode,
+          force_new_generation: fresh.current,
           budget_limit: Number(budget),
           outline_revision: preview?.outline_revision,
           section_versions: preview?.section_versions,
@@ -274,6 +317,7 @@ function PaperWorkspace({
     }, "整篇写作任务已创建；完成后可统一审阅并整体写入");
 
   const result = task?.result ?? {};
+  const stoppedBecause = paperStopReason(task, recovery);
   const sections: Row[] = result.paper_sections ?? [];
   const pipeline: Row | null = result.delivery_pipeline?.version === "paper.pipeline.v2"
     ? result.delivery_pipeline : null;
@@ -323,24 +367,32 @@ function PaperWorkspace({
     if (planned > 0) setBudget(String(planned));
   };
   const newTask = async () => {
-    fresh.current = true;
-    initial.current = undefined;
-    startKey.current = crypto.randomUUID();
-    drafted.current = false;
-    setTask(null);
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
     setError("");
     setPollError("");
-    setLoading(true);
     try {
       const data = await api(
-        `/projects/${pid}/paper-writing/preflight?provider_profile=${route}`,
+        `/projects/${pid}/paper-writing/preflight?provider_profile=${route}&delivery_mode=${deliveryMode}`,
       );
       setPreview(data);
+      if (data.active_task_id) {
+        setError("已有整篇写作任务正在执行，请先查看或取消该任务。");
+        return;
+      }
+      fresh.current = true;
+      initial.current = undefined;
+      startKey.current = crypto.randomUUID();
+      drafted.current = false;
+      setTask(null);
       setBudget(amount(data.budget.available));
     } catch (failure) {
       setError((failure as Error).message);
+      return;
     } finally {
-      setLoading(false);
+      pending.current = false;
+      setBusy(false);
     }
     try {
       const data = await api(
@@ -370,6 +422,14 @@ function PaperWorkspace({
             {error}
           </div>
         )}
+        {preview?.active_task_id && preview.active_task_id !== task?.id && (
+          <div className="alert" role="alert">
+            已有整篇写作任务正在执行，请先查看或取消该任务。
+            <button className="btn" disabled={busy} onClick={() => void perform(async () => {
+              setTask(await api(`/tasks/${preview.active_task_id}`));
+            }, "已打开正在执行的整篇任务")}>查看正在执行的任务</button>
+          </div>
+        )}
         {!task ? (
           <>
             <div className="paper-intro">
@@ -379,6 +439,7 @@ function PaperWorkspace({
                 <p>
                   按全篇提纲自动完成正文、总结及中英文摘要，统一审阅后一次写入。
                 </p>
+                {fresh.current && <p>本次将新建独立任务，重新生成全部章节并按实际请求计费；原任务和已保存候选保留。</p>}
               </div>
             </div>
             {loading ? (
@@ -407,13 +468,7 @@ function PaperWorkspace({
                     {preview?.budget?.currency}
                   </span>
                 </div>
-                {!!preview?.blockers?.length && (
-                  <div className="alert">
-                    {preview?.blockers.map((text: string) => (
-                      <p key={text}>{text}</p>
-                    ))}
-                  </div>
-                )}
+                <PaperBlockers blockers={preview?.blockers} />
                 {study && (
                   <section className="paper-study" aria-label="写作研判">
                     <div className="paper-study-head">
@@ -599,7 +654,7 @@ function PaperWorkspace({
                     className="btn primary"
                     disabled={
                       busy ||
-                      !preview?.can_start ||
+                      !preview?.can_start || Boolean(preview?.active_task_id) ||
                       !Number.isFinite(Number(budget)) ||
                       Number(budget) <= 0
                     }
@@ -644,6 +699,7 @@ function PaperWorkspace({
               待处理单元 {pendingPipelineUnits.length}。
             </p>}
             <TaskAgentPanel task={task} />
+            <WritingPreview key={task.id} pid={pid} tid={task.id}/>
             <PaperOperations pid={pid} task={task} />
             {!!task.payload?.revision_source_task_id && (
               <p className="paper-note">
@@ -692,8 +748,21 @@ function PaperWorkspace({
               </div>
             )}
             {task.error && (
-              <div className="alert" role="alert">
-                {task.error}
+              <div className={recovery?.can_resume ? "paper-task-error paper-stop-resolved" : "alert paper-task-error"} role={recovery?.can_resume ? "status" : "alert"}>
+                <strong>{recovery?.can_resume ? "当前恢复检查通过，可继续任务" : recovery?.check_status === "unavailable" ? "当前恢复检查未完成" : recovery?.blockers?.length ? "当前恢复检查未通过" : recoveryError ? "当前恢复检查未完成" : "上次停止记录 · 正在核对当前状态"}</strong>
+                {recovery?.can_resume ? <span>本次冻结输入、正文来源和已保存候选检查通过。下方保留的是上次执行的停止原因；任务仍处于停止状态，可在下方继续。</span>
+                  : recovery?.blockers?.length ? <span>{recovery.blockers.map((item: Row) => item.message || item.code).join("；")}</span>
+                  : recoveryError ? <span>当前恢复检查未完成，请重新检查；历史错误不代表当前检查结果。</span>
+                  : <span>正在检查冻结输入、正文来源和已保存候选。检查完成前，以下记录仅说明上次为何停止。</span>}
+                <p><strong>上次执行停止原因：</strong>{stoppedBecause.message}</p>
+                {task.phase && <p>停止环节：{task.phase}</p>}
+                <p>{stoppedBecause.suggestion}</p>
+                {!recovery && !recoveryError && <p>恢复检查最多等待 30 秒；超时后会停止等待，并保留重新检查入口。</p>}
+                {recoveryError && <p role="alert">{recoveryError}</p>}
+                <details><summary>查看上次停止原因与原始记录</summary>
+                  {stoppedBecause.code && <p>错误代码：{stoppedBecause.code}</p>}
+                  <code>{task.error}</code>
+                </details>
               </div>
             )}
             {!!result.invalid_output && (
@@ -804,7 +873,13 @@ function PaperWorkspace({
             )}
             {resumable.includes(task.status) && (
               <div className="paper-resume">
-                <p>继续后会复用已完成内容，自动完成剩余部分。</p>
+                <p>任务目前已停止。继续后会复用已完成候选，从剩余步骤开始；后续模型请求按实际调用计费。</p>
+                {!recovery && !recoveryError && <p role="status">正在核对本任务的冻结输入与来源权限…</p>}
+                {recovery?.can_resume && <p role="status">本任务的冻结输入、正文来源和已保存候选检查通过，尚未重新执行。</p>}
+                {recovery && recovery.candidates_to_regenerate > 0 && <p role="status">有 {recovery.candidates_to_regenerate} 个旧候选未通过结构校验，继续时会保留原始记录并重新生成。</p>}
+                {recovery?.blockers?.map((item: Row, index: number) => <p role="alert" key={index}>{item.message || item.code}</p>)}
+                {recoveryError && <p role="alert">恢复检查未完成：{recoveryError}</p>}
+                <button className="btn" type="button" disabled={busy} onClick={() => setRecoveryEpoch(value => value + 1)}>重新检查能否继续</button>
                 <label className="field">
                   <span>本任务总预算（包含此前请求）</span>
                   <input
@@ -815,7 +890,7 @@ function PaperWorkspace({
                     onChange={(event) => setBudget(event.target.value)}
                   />
                 </label>
-                {task.resume_requires_ack && (
+                {(task.resume_requires_ack || recovery?.resume_requires_ack) && (
                   <label className="checkbox">
                     <input
                       type="checkbox"
@@ -829,7 +904,7 @@ function PaperWorkspace({
                 )}
                 <button
                   className="btn primary"
-                  disabled={busy}
+                  disabled={busy || !recovery?.can_resume || ((task.resume_requires_ack || recovery.resume_requires_ack) && !acknowledged)}
                   onClick={() =>
                     void perform(async () => {
                       const updated = await send(
@@ -1017,7 +1092,7 @@ function PaperWorkspace({
                   <input type="number" min="0.000001" step="any" value={revisionBudget}
                     onChange={(event) => setRevisionBudget(event.target.value)} />
                 </label>
-                {!!preview?.blockers?.length && <div className="alert">{preview.blockers.map((text: string) => <p key={text}>{text}</p>)}</div>}
+                <PaperBlockers blockers={preview?.blockers} />
                 <button className="btn primary" disabled={busy || !preview?.can_start ||
                   !Number.isFinite(Number(revisionBudget)) || Number(revisionBudget) <= 0 ||
                   (!selectedFindings.length && (!selectedSections.length || !revisionInstruction.trim()))}

@@ -1,13 +1,28 @@
 """Authenticated runtime diagnostics and explicit drain controls; no restarts."""
+import json
+from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from . import adapter, db, runtime_identity, security
+from .config import ROOT, PORT
 
 router = APIRouter()
 
 
 @router.get('/runtime/status')
 def status():
-    return runtime_identity.status()
+    services=None
+    try:
+        path=ROOT/'.runtime'/f'startup-services-{PORT}.status.json'
+        if path.stat().st_size<=128*1024:
+            value=json.loads(path.read_text(encoding='utf-8-sig'))
+            if Path(value.get('data_directory','')).resolve()==security.DATA.resolve():services=value
+    except (OSError,ValueError,TypeError):pass
+    return {**runtime_identity.status(),'startup_services':services}
+
+
+@router.get('/runtime/drain')
+def admission_status():
+    return runtime_identity.drain_status()
 
 
 @router.put('/runtime/drain')

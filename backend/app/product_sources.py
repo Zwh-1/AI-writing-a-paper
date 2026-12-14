@@ -51,6 +51,39 @@ def dependents(pid, kind, identity):
     return result
 
 
+def dependency_graph(pid):
+    """The same legacy reverse edges as dependents(), read once per invalidation."""
+    from collections import defaultdict
+    graph=defaultdict(set)
+    def edge(kind,identity,child,child_id):
+        if identity is not None:
+            graph[(kind,identity)].add((child,child_id))
+    for row in db.rows('SELECT id,source_id FROM rules WHERE project_id=?',(pid,)):
+        edge('source',row['source_id'],'rule',row['id'])
+    for row in db.rows('SELECT id,file_id FROM document_readings WHERE project_id=?',(pid,)):
+        edge('file',row['file_id'],'reading',row['id'])
+    for row in db.rows('SELECT id,revision_id FROM findings WHERE project_id=?',(pid,)):
+        edge('revision',row['revision_id'],'finding',row['id'])
+    for row in db.rows('SELECT m.file_id FROM material_summaries m JOIN files f ON f.id=m.file_id WHERE f.project_id=?',(pid,)):
+        edge('file',row['file_id'],'summary',row['file_id'])
+    for row in db.rows("SELECT id,json_extract(parameters,'$.file_id') AS fid FROM advanced_runs WHERE project_id=? AND kind='advanced_statistics'",(pid,)):
+        edge('file',row['fid'],'analysis',row['id'])
+    source_files={r['id']:r['file_id'] for r in db.rows('SELECT s.id,s.file_id FROM sources s JOIN files f ON f.id=s.file_id WHERE f.project_id=?',(pid,))}
+    for row in db.rows('SELECT id,source_ids,artifact_id FROM facts WHERE project_id=?',(pid,)):
+        for sid in db.loads(row['source_ids'],[]):
+            edge('source',sid,'fact',row['id'])
+            edge('file',source_files.get(sid),'fact',row['id'])
+        edge('asset',row['artifact_id'],'fact',row['id'])
+    for row in db.rows("SELECT DISTINCT target_id FROM research_links WHERE project_id=? AND target_type='source'",(pid,)):
+        edge('file',source_files.get(row['target_id']),'source',row['target_id'])
+    for row in db.rows("SELECT id,json_extract(metadata,'$.source_refs') AS refs FROM artifacts WHERE project_id=?",(pid,)):
+        for ref in db.loads(row['refs'],[]):
+            edge(ref.get('type'),ref.get('id'),'asset',row['id'])
+            if ref.get('type')=='source':
+                edge('file',source_files.get(ref.get('id')),'source',ref['id'])
+    return graph
+
+
 def version(pid, kind, identity, remote=False, seen=None):
     if kind in adapters.EXTRA_TABLES:return adapters.version(pid,kind,identity,remote,seen)
     row = owned(pid, kind, identity)
@@ -59,8 +92,11 @@ def version(pid, kind, identity, remote=False, seen=None):
         upstream.append([typ,uid,refs.version_of(pid, typ, uid, remote, seen)])
     if kind == 'summary':
         from .material_summary import source
-        if source(row['file_id'])[2] != row['input_hash']:
-            raise HTTPException(409, '资料总结的原文已变化，请重新生成总结')
+        from .knowledge_units import parse_current
+        original,_,fingerprint=source(row['file_id'],refresh=False)
+        head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(row['file_id'],))
+        if (head and not parse_current(head,original)) or fingerprint != row['input_hash']:
+            raise HTTPException(409, '资料总结的原文或解析版本已变化，请重新生成总结')
     elif kind == 'analysis':
         if row['kind'] != 'advanced_statistics':
             raise HTTPException(422, '仅支持复用已执行的统计分析')

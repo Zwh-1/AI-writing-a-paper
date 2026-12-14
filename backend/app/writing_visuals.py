@@ -9,12 +9,21 @@ def insert_existing(pid, identities, available, paragraph,section_id=None,existi
     allowed={a['id']:a for a in available};out=[]
     new_ids=[aid for aid in dict.fromkeys(identities) if not any(n.get('attrs',{}).get('artifactId')==aid for n in existing_nodes)]
     if len(new_ids)>1:raise ValueError('每张首次插入的图表需要独立说明段落；已有图表可以在同段交叉引用')
+    pinned={}
+    from .asset_service import snapshot,version
+    from .visual_reuse import require as require_reuse
     for aid in dict.fromkeys(identities):
         if aid not in allowed:raise ValueError('模型引用了本次未提供的图表资源')
-        record=db.one('SELECT * FROM artifacts WHERE id=? AND project_id=?',(aid,pid))
-        if not record:raise ValueError('图表资源不存在或不属于当前项目')
-        meta=db.loads(record['metadata'],{})
         prior=next((n for n in existing_nodes if n.get('attrs',{}).get('artifactId')==aid),None)
+        vid=(prior or {}).get('attrs',{}).get('assetVersionId') or allowed[aid].get('asset_version_id')
+        frozen=version(pid,aid,vid) if vid else snapshot(pid,aid)
+        checked=require_reuse(pid,aid,frozen['id'],section_id,automatic=True,remote=True)
+        if allowed[aid].get('reuse_fingerprint') and allowed[aid]['reuse_fingerprint']!=checked['fingerprint']:
+            raise ValueError('图表复用依据在本次写作准备后已变化，请重新准备写作任务')
+        pinned[aid]=(frozen,prior)
+    for aid in dict.fromkeys(identities):
+        record,prior=pinned[aid]
+        meta=db.loads(record['metadata'],{})
         if prior:
             paragraph.setdefault('content',[]).extend([{'type':'text','text':'（见'},{'type':'crossReference','attrs':{'nodeId':db.uid(),'targetSectionId':section_id or '', 'targetId':prior['attrs']['nodeId']}},{'type':'text','text':'）'}])
             continue
@@ -26,6 +35,7 @@ def insert_existing(pid, identities, available, paragraph,section_id=None,existi
         else:
             node={'type':'figure','attrs':{'artifactId':aid,'nodeId':db.uid(),'caption':allowed[aid]['caption'],
                                          'figurePurpose':allowed[aid]['purpose'],'relatedSectionIds':meta.get('related_section_ids',[])}}
+        node['attrs']['assetVersionId']=record['id']
         node['attrs']['explanationNodeId']=paragraph['attrs']['nodeId']
         paragraph['attrs']['describesFigureId']=node['attrs']['nodeId']
         out.append(node)
@@ -97,8 +107,40 @@ def _check_physical_er(spec,provided_evidence):
         if not supported:raise ValueError('ER图关系或基数与已提供的外键、唯一性、可空性不一致')
 
 
-@db.atomic
 def compile_proposals(task,section,proposals,content,provided_evidence,*,manifest=None,local_editorial=False):
+    frozen=db.loads(task.get('payload'),{}).get('image_generation_policy') or {}
+    use_images=not local_editorial and frozen.get('default_method')=='chatgpt'
+    if use_images:
+        if db.transaction_active():raise RuntimeError('图片 API 请求不能在数据库写事务中执行')
+        return _compile_proposals(task,section,proposals,content,provided_evidence,manifest=manifest,use_images=True)
+    with db.transaction():
+        return _compile_proposals(task,section,proposals,content,provided_evidence,manifest=manifest,local_editorial=local_editorial)
+
+
+def _writing_image(task,section,request,manifest):
+    from . import image_generation,visual_generation
+    from .tasks import _validate_model_source_inputs,_validate_model_presend
+    from .visual_quality import target_context,GUIDANCE
+    from .image_briefs import prompt
+    _validate_model_source_inputs(task['project_id'],manifest or {})
+    _validate_model_presend(task,manifest or {})
+    frozen=db.loads(task['payload'],{})['image_generation_policy']
+    if frozen['config_hash']!=visual_generation.digest(image_generation.config()):
+        raise ValueError('生图设置已变化，请重新准备写作任务')
+    # Candidate paragraphs are not saved yet. The approved blueprint is the
+    # primary source; bind the section goal without selecting an old paragraph.
+    payload=image_generation._prepare(task['project_id'],{
+        'kind':request['spec']['kind'],'title':request['spec']['title'],
+        'instruction':'依据确认的结构蓝图绘制论文设计示意图，逐字保留元素与关系，不增加未提供内容。',
+        'current_spec':request['spec'],'explanation':request['explanation']})
+    payload.update(section_id=section['id'],related_section_ids=[section['id']],
+                   image_policy={k:v for k,v in frozen.items() if k!='config_hash'},image_source_manifest=manifest or {})
+    payload['target_context']=target_context(task['project_id'],payload)
+    payload['prepared_prompt']=prompt(payload['image_brief'])+'\n目标章节与小节：'+db.dumps(payload['target_context'])+'\n'+GUIDANCE
+    return visual_generation.image({**task,'payload':db.dumps({**db.loads(task['payload'],{}),**payload})})['asset']
+
+
+def _compile_proposals(task,section,proposals,content,provided_evidence,*,manifest=None,local_editorial=False,use_images=False):
     if not proposals:return content,[]
     from .paper_visuals import create_visual,validate_spec
     from .writing_agent.common import digest
@@ -126,11 +168,17 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
                 from .table_note_policy import candidate_problem as note_problem
                 problem=note_problem({'paragraphs':[{'text':explanation}],'visuals':[{'spec':spec}]},{'table_note_policy':policy})
                 if problem:raise ValueError(problem)
+        if spec['kind']=='three_line_table' and not local_editorial:
+            from .table_integrity import assess,require_supported,evidence_texts
+            table_checks=assess(spec,evidence_texts([e for e in provided_evidence if e['id'] in evidence_ids]),
+                current=spec if proposal.get('visual_plan_id') else None)
+            require_supported(table_checks)
+            proposal={**proposal,'_table_data_checks':table_checks}
         _check_physical_er(spec,[e for e in provided_evidence if e['id'] in evidence_ids])
         # Geometry and text fitting can fail even for valid JSON. Preflight the
         # whole batch before persisting its first asset.
         from .visual_generation import preflight
-        preflight(spec)
+        if spec['kind']=='three_line_table' or not use_images:preflight(spec)
         placements.append((index,at,evidence_ids,explanation,spec,proposal,suppressed))
     insertions={};before_insertions={}
     compiled=[]
@@ -144,17 +192,20 @@ def compile_proposals(task,section,proposals,content,provided_evidence,*,manifes
         if existing:
             paragraphs[at].setdefault('content',[]).extend([{'type':'text','text':'（见'},{'type':'crossReference','attrs':{'nodeId':db.uid(),'targetSectionId':section['id'],'targetId':existing['attrs']['nodeId']}},{'type':'text','text':'）'}])
             continue
-        request={'spec':spec,'explanation':explanation,
+        request={'spec':spec,'explanation':explanation,'section_id':section['id'],
             'figure_purpose':'design_schematic','related_section_ids':[section['id']],
             'request_id':'writing_'+digest([task['id'],section['id'],at,spec,sorted(evidence_ids),explanation])[:48]}
+        if proposal.get('_table_data_checks'):request['generation_quality']={'table_data_checks':proposal['_table_data_checks']}
         def create_owned(request):
+            generated=_writing_image(task,section,request,manifest) if use_images and spec['kind']!='three_line_table' else None
             # The graph validates inputs again before recording the result.
             # Publish ownership with the asset so it is never mistaken for an
             # unrelated change to the task's frozen visual inputs.
             with db.transaction():
-                asset=create_visual(task['project_id'],request)
+                asset=generated or create_visual(task['project_id'],request)
                 raw=db.one('SELECT metadata FROM artifacts WHERE id=? AND project_id=?',(asset['id'],task['project_id']))
                 meta=db.loads(raw['metadata'],{})
+                if local_editorial:meta['local_editorial']=True
                 if spec['kind']=='three_line_table' and not local_editorial:
                     meta['table_note_policy']={**policy,'suppressed_note':suppressed}
                 meta.update(writing_task_id=task['id'],evidence_ids=evidence_ids,needs_review=True,

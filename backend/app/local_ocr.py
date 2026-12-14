@@ -182,6 +182,9 @@ def page_ocr(page_id,language=None,force=False,defer_sync=False):
     page=db.one('SELECT p.*,f.project_id,f.sha256,f.extension,f.role FROM pages p JOIN files f ON f.id=p.file_id WHERE p.id=?',(page_id,))
     if not page:raise ValueError('页面不存在')
     file=db.one('SELECT * FROM files WHERE id=?',(page['file_id'],))
+    from .literature_library import managed
+    if managed(file) and db.one('SELECT 1 FROM knowledge_heads WHERE file_id=?',(file['id'],)):
+        raise ValueError('请从文献预处理的候选版本重试本页，已发布原文保持不变')
     if page['review_state'] in ('reviewed','not_applicable'):
         return {'page_id':page_id,'text':'','source_ids':[],'skipped':'保留人工核对或排除状态','diagnostic':{'ocr_state':'reviewed' if page['review_state']=='reviewed' else 'excluded','errors':[]},'external_requests':False}
     language=recognition_language(file,language)

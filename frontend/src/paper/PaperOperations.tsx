@@ -20,13 +20,14 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setData(null); setError("");
+    const controller = new AbortController();
+    setError("");
     const poll = async () => {
       let delay = 5000;
       try {
-        const next = await api(`/projects/${pid}/paper-writing/${task.id}/operations`, { timeout: 10000 });
+        const next = await api(`/projects/${pid}/paper-writing/${task.id}/operations`, { timeout: 10000, signal: controller.signal });
         if (!active) return;
-        setData(next); setError("");
+        setData({ ...next, task_id: task.id }); setError("");
         delay = ["queued", "running"].includes(next.status) ? 5000 : 15000;
       } catch (failure) {
         if (!active) return;
@@ -35,7 +36,7 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
       if (active) timer = setTimeout(() => void poll(), delay);
     };
     void poll();
-    return () => { active = false; clearTimeout(timer); };
+    return () => { active = false; controller.abort(); clearTimeout(timer); };
   }, [pid, task.id, task.status, task.result?.paper_hash]);
   useEffect(() => {
     let active = true;
@@ -44,9 +45,10 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
     return () => { active = false; };
   }, [pid, task.id, task.status]);
 
-  const coverage = data?.coverage;
-  const budget = data?.budget;
-  const transport = data?.transport;
+  const current = data?.task_id === task.id ? data : null;
+  const coverage = current?.coverage;
+  const budget = current?.budget;
+  const transport = current?.transport;
   const amounts = budget?.amounts ?? {};
   const labels: [string, string][] = [
     ["recorded_estimates", "已有金额记录"], ["inflight_reserved", "在途预留"],
@@ -60,23 +62,26 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
 
   return <section className="paper-operations" aria-label="论文执行与审查状态">
     <div className="paper-operations-head"><strong>执行与审查状态</strong>
-      {data && <span>{modes[transport?.mode] ?? data.phase}</span>}
+      <span>{current ? modes[transport?.mode] ?? current.phase : ["queued", "running"].includes(task.status) ? "正在同步执行状态" : "本轮执行已停止"}</span>
     </div>
     {error && <p className="paper-op-warning" role="status">状态读取暂未完成：{error}。已保存的任务继续保留。</p>}
-    {!data && !error && <p className="muted" role="status">正在读取已保存进度…</p>}
-    {data?.delivery?.enabled && <div className="paper-op-activity" aria-label="整篇交付时限">
+    {!current && <div role="status">
+      <p>已保存候选 {task.result?.paper_sections?.length ?? 0} / {task.result?.total_sections ?? task.payload?.snapshot?.sections?.length ?? "未知"} 部分</p>
+      <p className="muted">最后记录：{task.phase || "尚无阶段记录"}。{error ? "稍后自动重试读取详细状态。" : "正在补充读取审查与费用记录…"}</p>
+    </div>}
+    {current?.delivery?.enabled && <div className="paper-op-activity" aria-label="整篇交付时限">
       <strong>一天模式</strong>
-      <span>已用 {(data.delivery.elapsed_seconds / 3600).toFixed(1)} 小时</span>
-      <span>剩余 {(data.delivery.remaining_seconds / 3600).toFixed(1)} 小时</span>
-      <span>待核验候选 {data.delivery.pending_section_ids.length} 个</span>
-      <span>截止 {new Date(data.delivery.deadline_at).toLocaleString("zh-CN")}</span>
-      {data.delivery.completed && <p className="paper-note">模型审查草稿和Word/PDF已生成，全部页面自动检查已完成；作者人工复核仍待完成。</p>}
-      {data.delivery.export?.status === "queued" && <p className="paper-note">正在排队生成本次模型审查草稿的Word/PDF。</p>}
-      {["blocked", "needs_attention"].includes(data.delivery.export?.status) && <p className="paper-op-warning">交付仍需处理：{data.delivery.export.reason}</p>}
-      {!!data.delivery.export?.documents?.length && <p>{data.delivery.export.documents.map((row: Row) =>
+      <span>已用 {(current.delivery.elapsed_seconds / 3600).toFixed(1)} 小时</span>
+      <span>剩余 {(current.delivery.remaining_seconds / 3600).toFixed(1)} 小时</span>
+      <span>待核验候选 {current.delivery.pending_section_ids.length} 个</span>
+      <span>截止 {new Date(current.delivery.deadline_at).toLocaleString("zh-CN")}</span>
+      {current.delivery.completed && <p className="paper-note">模型审查草稿和Word/PDF已生成，全部页面自动检查已完成；作者人工复核仍待完成。</p>}
+      {current.delivery.export?.status === "queued" && <p className="paper-note">正在排队生成本次模型审查草稿的Word/PDF。</p>}
+      {["blocked", "needs_attention"].includes(current.delivery.export?.status) && <p className="paper-op-warning">交付仍需处理：{current.delivery.export.reason}</p>}
+      {!!current.delivery.export?.documents?.length && <p>{current.delivery.export.documents.map((row: Row) =>
         <a key={row.name} href={row.download_url} target="_blank" rel="noreferrer">{row.name} </a>)}</p>}
-      {data.delivery.closing_only && <p className="paper-note">进入收尾窗口，优先处理必要核验与阻塞，保留原有质量要求。</p>}
-      {data.delivery.deadline_exceeded && <p className="paper-op-warning">交付时限已到，候选和已有回执均已保存；未将待审稿计为完成。</p>}
+      {current.delivery.closing_only && <p className="paper-note">进入收尾窗口，优先处理必要核验与阻塞，保留原有质量要求。</p>}
+      {current.delivery.deadline_exceeded && <p className="paper-op-warning">交付时限已到，候选和已有回执均已保存；未将待审稿计为完成。</p>}
     </div>}
     {coverage && <>
       <dl className="paper-op-metrics">
@@ -108,8 +113,8 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
       <span>最近完整响应：{age(transport.last_completed_response_age_seconds)}</span>
       {transport.stalled && <p className="paper-op-warning">较长时间未取得正文进展；当前请求和费用记录保留，连接活动不代表审查完成。</p>}
     </div>}
-    {data?.connection_health?.state === "cooldown" && <p className="paper-op-warning" role="status">
-      当前连接连续出现结果未知，已暂停新请求，约 {data.connection_health.retry_after_seconds} 秒后可从检查点继续；原预留保留。
+    {current?.connection_health?.state === "cooldown" && <p className="paper-op-warning" role="status">
+      当前连接连续出现结果未知，已暂停新请求，约 {current.connection_health.retry_after_seconds} 秒后可从检查点继续；原预留保留。
     </p>}
     {budget && <>
       <dl className="paper-op-metrics paper-op-budget">
@@ -122,10 +127,10 @@ export default function PaperOperations({ pid, task }: { pid: string; task: Row 
           <div><dt>汇总账单及工具占用</dt><dd>{money(budget.groups_and_tools_occupation)} {budget.currency}</dd></div>
         </dl>
         <p className="paper-note">预算占用包含未核实预留；本地用量估算与服务商最终账单分别记录。</p>
-        {data?.forecast?.stages?.map((stage: Row) => <p key={stage.stage} className="paper-note">
+        {current?.forecast?.stages?.map((stage: Row) => <p key={stage.stage} className="paper-note">
           {stage.stage === "draft" ? "剩余起草" : "剩余翻译"}：{stage.remaining_units} 个单元，历史估算 {money(stage.estimate)} {budget.currency}（{stage.sample_count} 个已完成样本）。
         </p>)}
-        <p className="paper-note">{data?.forecast?.note}</p>
+        <p className="paper-note">{current?.forecast?.note}</p>
       </details>
     </>}
     {runtime && <p className={runtime.readiness?.ready ? "paper-note" : "paper-op-warning"}>

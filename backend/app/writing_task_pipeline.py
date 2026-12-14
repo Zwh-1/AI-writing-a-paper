@@ -178,6 +178,32 @@ def _run_chapter_pipeline(task,section,system,context,manifest,argument_plan,evi
     return run(task,section,initial,operations,validate,routes=routes or None)
 
 
+def freeze_prepared_inputs(task,context,manifest):
+    """Freeze newly read originals after local preparation, before any model call.
+
+    Cached project evidence remains pinned to its earlier inputs. Newly read
+    literature may require a parser upgrade and gets its own checked versions;
+    it must not inherit a snapshot taken before it was read.
+    """
+    from copy import deepcopy
+    from . import tasks,writing_live,writing_flow
+    from .resource_refs import source_files
+    old=deepcopy(manifest)
+    refs=[{'type':'evidence','id':identity,'version':version}
+          for identity,version in old.get('evidence_versions',{}).items()]
+    old['file_ids']=sorted(set(old.get('file_ids',[]))|set(source_files(task['project_id'],refs)))
+    tasks._validate_model_source_inputs(task['project_id'],old)
+    tasks._validate_model_presend(task,old)
+    result=deepcopy(old)
+    writing_flow.sync_manifest(task['project_id'],context,result)
+    tasks._validate_model_source_inputs(task['project_id'],result)
+    if old.get('live_input_versions') is not None:
+        observed=writing_live.versions(task['project_id'],task['id'])
+        writing_live.validate(task['project_id'],old,task['id'])
+        result['live_input_versions']=observed
+    return result
+
+
 @db.read_session()
 def _writing(task,payload):
     from . import tasks as _owner
@@ -186,6 +212,9 @@ def _writing(task,payload):
     from . import prompt_layout
     pid=task['project_id'];p,s=_owner.writing_preflight(pid,payload);package=_owner.db.one('SELECT * FROM rule_packages WHERE id=?',(payload.get('rule_package_id') or p['rule_package_id'],))
     _owner._assert_paper_preparation_deadline(task)
+    from .writing_task_context import root_for,frozen_budget,attach as attach_context_snapshot
+    budget_snapshot=frozen_budget(pid,root_for(task)[1],s['id'])
+    if budget_snapshot:s={**s,'target_words':budget_snapshot['section_budget']['target']}
     if not package or package['project_id']!=pid: raise ValueError('规则包不存在')
     if package['id']!=p['rule_package_id']:raise _owner.HTTPException(409,{'code':'RULE_PACKAGE_CHANGED','message':'任务规则包已变化，旧检查点和结果仍保留；请基于当前规则创建新任务'})
     from .paper_plan_runtime import container_candidate
@@ -211,10 +240,14 @@ def _writing(task,payload):
     query=project_query(task,s,payload.get('instruction',''))
     from .writing_live import prepare as prepare_live
     _owner._assert_paper_preparation_deadline(task)
+    from .ai_runtime.telemetry import record as timing,span
+    project_start=_owner.time.perf_counter()
     prepared=prepared_project(task,s,query)
     live_context,live_manifest,project_evidence=prepared if prepared is not None else prepare_live(pid,s,query,task['id'])
     _owner._assert_paper_preparation_deadline(task)
+    timing(task,'project_evidence','stage','completed',(_owner.time.perf_counter()-project_start)*1000,section_id=s['id'],reused=prepared is not None)
     _owner.event(task['id'],'检索并准备文献原文',18)
+    literature_start=_owner.time.perf_counter()
     project_files={item['payload'].get('file_id') for item in project_evidence if item['payload'].get('file_id')}
     query+=' '+str(live_context['thesis_core'].get('research_question',''))+' '+str(live_context['section_contract'].get('goal',''))
     from .knowledge_service import prepare_writing
@@ -234,6 +267,7 @@ def _writing(task,payload):
     else:
         knowledge_context={'sources':[],'knowledge_units':[],'gaps':[],'document_readings':[],'selected_unit_ids':[]} if unified_materials else prepare_writing(pid,query[:5000],s['id'],limit=8,budget_bytes=literature_budget)
     _owner._assert_paper_preparation_deadline(task)
+    timing(task,'literature_prepare','stage','completed',(_owner.time.perf_counter()-literature_start)*1000,section_id=s['id'])
     if independent_regeneration:
         # Legacy library adapters may return derived synthesis with originals.
         for key in ('knowledge_context','knowledge_refs','argument_plan'):
@@ -340,7 +374,7 @@ def _writing(task,payload):
     preservable={n['attrs']['nodeId']:n for n in old_blocks} if paper_candidate else protected
     rule_text='\n'.join(f"[{r['id']}] {r['statement']}" for r in content_rules)
     from .writing_rule_use import for_context as rule_applications
-    context={'project':{'title':p['title'],'brief':_owner.db.loads(p['brief'],{})},'section':s,'operation':payload.get('operation','generate'),'instruction':payload.get('instruction',''),'rules':rule_text,'facts':allowed_facts,'sources':[{'id':e['id'],'file_id':e['file_id'],'location':_owner.db.loads(e['locator'],{}),'text':e['text']} for e in evidence],'references':[{'id':r['id'],'file_id':r['file_id'],'metadata':_owner.db.loads(r['metadata'],{})} for r in refs],'existing_text':'\n'.join(_owner.documents.plain(n) for n in old_blocks), 'existing_blocks':[{'node_id':n.get('attrs',{}).get('nodeId'),'text':_owner.documents.plain(n),'protected':n.get('attrs',{}).get('nodeId') in protected} for n in old_blocks], 'terminology':terms,'outline':outline,'related_sections':related,'scope':'selected_paragraphs' if targets else 'section'}
+    context={'project':{'title':p['title'],'brief':_owner.db.loads(p['brief'],{})},'section':s,'operation':payload.get('operation','generate'),'instruction':payload.get('instruction',''),'rules':rule_text,'facts':allowed_facts,'sources':[{'id':e['id'],'file_id':e['file_id'],'location':_owner.db.loads(e['locator'],{}),'text':e['text']} for e in evidence],'references':[{'id':r['id'],'file_id':r['file_id'],'metadata':_owner.db.loads(r['metadata'],{})} for r in refs],'existing_text':'\n'.join(_owner.documents.plain(n) for n in old_blocks), 'existing_blocks':[{'node_id':n.get('attrs',{}).get('nodeId'),'text':_owner.documents.plain(n),'protected':n.get('attrs',{}).get('nodeId') in protected} for n in old_blocks], 'terminology':terms,'outline':outline,'related_sections':related,'scope':'selected_paragraphs' if targets else 'section','budget_snapshot':budget_snapshot}
     if independent_regeneration:
         allowed_facts=[]
         terms=[]
@@ -350,6 +384,7 @@ def _writing(task,payload):
             'historical_memory':False,'historical_synthesis':False,'historical_products':False,
             'original_sources_and_current_snapshot':True}
     context.update(continuity)
+    attach_context_snapshot(task,context,continuity_manifest)
     context['rule_applications']=rule_applications(content_rules,include_statement=True)
     context['rule_application_plan']=rule_plan_manifest(application_plan)
     context.update(live_context)
@@ -438,20 +473,31 @@ def _writing(task,payload):
     if quality_enabled(task):
         context['_ai_quality_version']=QUALITY
     _owner.event(task['id'],'整理素材与章节论证计划',29)
+    live_manifest=freeze_prepared_inputs(task,context,live_manifest)
     _owner._assert_paper_preparation_deadline(task)
     from .writing_agent.common import state as writing_state_head
     retrieval_head=writing_state_head(pid)
-    context,evidence_bundle,argument_plan,context_coverage=writing_flow.prepare(pid,s,context,knowledge_context,guidance,query,
+    with span(task,'retrieval_and_ranking',section_id=s['id']):
+        context,evidence_bundle,argument_plan,context_coverage=writing_flow.prepare(pid,s,context,knowledge_context,guidance,query,
         task=task,manifest={**live_manifest,'writing_state':{**continuity_manifest,'remote':True,
             'core_version_id':retrieval_head['core_version_id'],'target_snapshot_id':retrieval_head['target_snapshot_id'],
             'section_id':s['id'],'contract_version_id':retrieval_head['contracts'].get(s['id']),'rule_package_id':package['id']},
             'file_ids':sorted(file_ids),'rule_package_id':package['id']})
     _owner._assert_paper_preparation_deadline(task)
+    prompt_start=_owner.time.perf_counter()
     system+=' paper_plan.compiler为paper.plan.compiler.v1时每段用plan_task_ids返回实际任务id，任务编号不替代内容完成。不要跨小节合并段落，不重复生成已有小标题。'
     context.pop('_ai_quality_version',None)
     from .paper_plan_runtime import attach_context as attach_paper_plan
     attach_paper_plan(task,s,context,live_manifest,task_ids=payload.get('paper_plan_task_ids'),seed_id=payload.get('paper_plan_seed_execution'))
     from .ai_contracts.tasks import attach as attach_task_spec
+    from .citation_writing import packet,apply as apply_citations,prompt as citation_prompt
+    root=root_for(task)[1]
+    citation_plan=packet(pid,s['id'],payload.get('paper_plan_task_ids'),rid=root.get('citation_plan_revision_id') if root else 'current')
+    if citation_plan:
+        apply_citations(pid,s['id'],context,live_manifest,citation_plan)
+        file_ids.update(live_manifest['file_ids'])
+        live_manifest['file_ids']=sorted(file_ids)
+        system=citation_prompt(system)
     attach_task_spec(task,s,context,live_manifest)
     # Keep canonical reading records in the existing packer and allow-list path.
     # Model units use the same text with compact passage locations.
@@ -491,6 +537,9 @@ def _writing(task,payload):
             from .paper_work_units import patch_output
             patch_output(task,context_budget=error.detail['context_budget'])
         raise
+    if citation_plan:
+        from .citation_writing import validate_request
+        validate_request(context)
     evidence=knowledge_context['sources']
     if evidence_bundle:
         evidence_bundle=writing_retrieval.restrict(evidence_bundle,context)
@@ -598,9 +647,11 @@ def _writing(task,payload):
     _owner.event(task['id'],'写作上下文已就绪；正在检查本次费用预留',35,{'input_upper_bound':request_budget['input_upper_bound'],'deferred_documents':len(request_budget['deferred_documents'])})
     from .ai_runtime.telemetry import record as record_ai_timing
     record_ai_timing(task,'context_build','stage','completed',(_owner.time.perf_counter()-context_started)*1000)
+    timing(task,'prompt_assembly','stage','completed',(_owner.time.perf_counter()-prompt_start)*1000,section_id=s['id'])
     pipeline=_owner._run_chapter_pipeline(task,s,system,context,manifest,argument_plan,evidence_bundle,request_budget)
     compiler_inputs={'package':package,'refs':refs,'allowed_facts':allowed_facts,'knowledge_context':knowledge_context,'preservable':preservable,'live_context':live_context,'protected':protected,'old_blocks':old_blocks,'targets':targets,'all_blocks':all_blocks,'paper_candidate':paper_candidate,'brief':brief,'related':related,'terms':terms,'context_coverage':context_coverage}
-    result=_owner._compile_writing_result(task,payload,s,pipeline,compiler_inputs)
+    with span(task,'validate_candidate',section_id=s['id']):
+        result=_owner._compile_writing_result(task,payload,s,pipeline,compiler_inputs)
     if pipeline['writing_quality'].get('status')=='deferred':
         from .paper_delivery_graph import save_draft
         result=save_draft(task,s,pipeline,compiler_inputs,result)

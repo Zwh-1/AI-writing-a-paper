@@ -6,7 +6,7 @@ import threading
 from fastapi import HTTPException
 from . import db, documents, security, tasks, provider
 
-VERSION = 'visual.generation.v4'
+VERSION = 'visual.generation.v5'
 _CACHE = OrderedDict()
 _CACHE_BYTES = 0
 _CACHE_LIMIT = 48 * 1024 * 1024
@@ -89,6 +89,7 @@ def describe(pid, aid, version_id=None):
 
 
 def publish(pid, asset, *, quality=None):
+    if quality is not None and not isinstance(quality,dict):raise HTTPException(422,'图表质量信息无效')
     row = db.one('SELECT * FROM artifacts WHERE id=? AND project_id=?', (asset['id'], pid))
     if not row:
         raise HTTPException(404, '图表候选不属于当前项目')
@@ -98,6 +99,11 @@ def publish(pid, asset, *, quality=None):
                     visual_representation='raster' if is_raster(meta) else 'native_table' if meta.get('spec', {}).get('kind') == 'three_line_table' else 'structured')
         if quality is not None:
             meta['generation_quality'] = quality
+            if meta.get('spec',{}).get('kind')=='three_line_table' and quality.get('table_data_checks'):
+                meta['table_data_checks']=quality['table_data_checks']
+                from .visual_quality import attach
+                path=security.safe_object(row['sha256'])
+                attach(meta,path.read_bytes(),row['sha256'],(meta.get('visual_checks') or {}).get('before'))
         db.execute('UPDATE artifacts SET metadata=? WHERE id=?', (db.dumps(meta), row['id']))
     return describe(pid, row['id'])
 
@@ -129,6 +135,8 @@ def annotate_image(pid, asset, body, scope):
                 visual_scope=scope, visual_request_id=key, input_hash=fingerprint)
     current = describe(pid, asset['id'])
     if current['metadata'].get('egress') == 'local_only':meta['egress'] = 'local_only'
+    from .visual_quality import attach
+    attach(meta,security.safe_object(asset['sha256']).read_bytes(),asset['sha256'])
     aid = db.uid()
     db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)', (aid, pid, title, 'figure', asset['sha256'], db.dumps(meta), db.now()))
     return publish(pid, {'id': aid})
@@ -187,15 +195,22 @@ def plan(task):
               '所有连线必须引用存在的ID。'+guidance(payload['kind']))
     from .table_note_policy import resolve as note_policy,normalize as normalize_notes,GUIDANCE as note_guidance
     table_notes=note_policy(pid,payload.get('section_id')) if payload['kind']=='three_line_table' else {'auto_generate':False}
-    if payload['kind']=='three_line_table' and not table_notes['auto_generate']:system+=' '+note_guidance
+    if payload['kind']=='three_line_table':
+        from .table_integrity import GUIDANCE as data_guidance
+        system+=' '+data_guidance
+        if not table_notes['auto_generate']:system+=' '+note_guidance
     user = {'kind': payload['kind'], 'title': payload.get('title'), 'explanation': payload.get('explanation', ''), 'instruction': instruction, 'chapter_text': texts,
-            'figure_brief': for_prompt(brief), 'current_spec': current,
+            'figure_brief': for_prompt(brief), 'current_spec': current,'target_context':payload.get('target_context'),
             'schema_example': schema_example(payload['kind'])}
     if len(db.dumps(user)) > 50000:
         raise HTTPException(422, '绘图依据过长，请选择具体段落或缩小范围')
     if scope:
         from .visual_actions import assert_inputs
         assert_inputs(pid, payload)
+    from .visual_quality import GUIDANCE,prompt_check,require_prompt
+    system+=' '+GUIDANCE
+    before=prompt_check(payload,system+'\n'+db.dumps(user),texts)
+    require_prompt(before)
     response = tasks.model_call(task, system, db.dumps(user), {
         'operation': 'paper_visual', 'visual_context': context, 'figure_brief_hash': digest(brief),
         'visual_scope': scope, 'progress_phase': '正在根据当前内容生成图表结构', 'file_ids': []})
@@ -214,9 +229,25 @@ def plan(task):
     ungrounded = ungrounded_labels(spec, audit_texts, instruction)
     if ungrounded:
         missing.append('需核对未逐字命中依据的名称：'+'、'.join(ungrounded))
+    table_data=None
+    if spec['kind']=='three_line_table':
+        from .table_integrity import assess,require_supported
+        table_data=assess(spec,texts,current=current,instruction=instruction)
+        require_supported(table_data)
     # Layout failures are reported before any insertable artifact is published.
     preflight(spec, payload.get('delivery_spec'))
-    return {'spec': spec, 'missing_materials': missing,
+    from .visual_quality import output_check
+    if spec['kind']=='three_line_table':
+        from .paper_tables import table_document
+        from .paper_format import resolve as resolve_format
+        table_format=resolve_format(pid)['components'].get('table_body',{})
+        artifact_data=table_document(spec,table_format);preview_meta={'generator':'paper-visuals-v1','spec':spec,'table_format':table_format,'table_data_checks':table_data}
+    else:
+        bundle=render_bundle(spec,payload.get('delivery_spec'));artifact_data=bundle['png']
+        preview_meta={'generator':'paper-visuals-v1','spec':spec,'width':bundle['size'][0],'height':bundle['size'][1],
+                      **bundle['vector_metadata'],'delivery_spec':payload.get('delivery_spec') or {}}
+    after=output_check(preview_meta,artifact_data)
+    return {'visual_checks':{'before':before,'after':after},'table_data_checks':table_data,'spec': spec, 'missing_materials': missing,'prompt_checks':before,
             'table_note_policy':{**table_notes,'suppressed_note':suppressed} if spec['kind']=='three_line_table' else None,
             'grounding': {'checked_labels': True, 'ungrounded_labels': ungrounded,
                           'basis': '逐字核对来源及旧版本；不代表语义真实性已验证'},
@@ -228,6 +259,9 @@ def image(task):
     from .image_generation import _generate
     result = _generate(task)
     result['asset'] = publish(task['project_id'], result['asset'])
+    from .visual_quality import review_candidate
+    result['asset']=review_candidate(task,result['asset'],db.loads(task['payload'],{}))
+    result['visual_checks']=result['asset']['metadata'].get('visual_checks')
     return result
 
 
@@ -249,5 +283,8 @@ def external_image(pid, data, provenance, source_refs):
             'spec': {'kind': 'structure', 'title': data['name'][:100], 'render_engine': 'external-image'},
             'figure_purpose': 'design_schematic', 'alignment_status': 'pending_human_review',
             'classification': 'external_unverified', 'explanation': ''}
-    db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)', (aid, pid, data['name'], 'figure', security.put_blob(png), db.dumps(meta), db.now()))
+    sha=security.put_blob(png)
+    from .visual_quality import attach
+    attach(meta,png,sha)
+    db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)', (aid, pid, data['name'], 'figure', sha, db.dumps(meta), db.now()))
     return publish(pid, {'id': aid})

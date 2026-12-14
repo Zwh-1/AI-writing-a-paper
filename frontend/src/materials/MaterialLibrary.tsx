@@ -16,6 +16,7 @@ import { WorkspaceEmpty } from "../workspace/WorkspaceChrome";
 import MaterialSearchResults from "./MaterialSearchResults";
 import { navigateSources } from "../workspace/sourceNavigation";
 import { useSourceMetadata } from "../workspace/SourceWorkspace";
+import { navigateWorkspace } from "../workspace/WorkspaceContext";
 
 type Props = {
   pid: string;
@@ -56,6 +57,13 @@ export default function MaterialLibrary({
     },
     [],
   );
+  useEffect(() => {
+    searchVersion.current++;
+    setMatches(null);
+    setSearched("");
+    setError("");
+    setSearching(false);
+  }, [pid, fileId, role, state, includeInactive]);
   const searchOriginal = async () => {
     if (!query.trim() || searching) return;
     const version = ++searchVersion.current,
@@ -66,6 +74,9 @@ export default function MaterialLibrary({
       const result = await send(`/projects/${pid}/search`, {
         query: term,
         kind: "all",
+        file_ids: scopedFiles.map((file) => file.id),
+        include_inactive: includeInactive,
+        limit: 100,
       });
       if (version === searchVersion.current) {
         setMatches(result);
@@ -78,7 +89,7 @@ export default function MaterialLibrary({
       if (version === searchVersion.current) setSearching(false);
     }
   };
-  const current = useMemo(
+  const scopedFiles = useMemo(
     () =>
       files
         .filter(
@@ -95,10 +106,7 @@ export default function MaterialLibrary({
                     ) ||
                     file.parse_quality?.repair_needed ||
                     file.summary_state === "failed"
-                  : file.summary_state !== "completed")) &&
-            `${file.name} ${materialRoles[file.role] ?? ""}`
-              .toLowerCase()
-              .includes(query.trim().toLowerCase()),
+                  : file.summary_state !== "completed")),
         )
         .sort((a, b) =>
           sort === "name"
@@ -107,7 +115,13 @@ export default function MaterialLibrary({
               ? (b.pages ?? 0) - (a.pages ?? 0)
               : b.created_at.localeCompare(a.created_at),
         ),
-    [files, includeInactive, role, state, query, sort, fileId],
+    [files, includeInactive, role, state, sort, fileId],
+  );
+  const current = useMemo(
+    () => scopedFiles.filter((file) =>
+      `${file.name} ${materialRoles[file.role] ?? ""}`
+        .toLowerCase().includes(query.trim().toLowerCase())),
+    [scopedFiles, query],
   );
   const pages = Math.max(1, Math.ceil(current.length / pageSize)),
     currentPage = Math.min(page, pages);
@@ -165,6 +179,7 @@ export default function MaterialLibrary({
             </h2>
             <p>原件、AI 总结与用途集中管理，每份资料都能回到原文。</p>
           </div>
+          <button className="text-button" onClick={() => navigateWorkspace(pid,{page:"overview",view:"assistant",productType:"inbox"})}>智能归类<ArrowUpRight size={14}/></button>
           <button className="text-button" onClick={onUpload}>
             导入资料
             <ArrowUpRight size={14} />

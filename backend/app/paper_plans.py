@@ -34,7 +34,8 @@ def basis(pid):
     project = security.require_project(pid)
     state = db.one('SELECT * FROM writing_project_state WHERE project_id=?', (pid,)) or {}
     sections = db.rows("SELECT id,title,kind,parent_id,position,goal,target_words,dependencies FROM sections WHERE project_id=? AND state!='archived' ORDER BY position,id", (pid,))
-    return {'outline_revision': project['outline_revision'], 'sections': sections,
+    from .outline_binding import basis as outline_basis
+    return {**outline_basis(pid),'outline_revision': project['outline_revision'], 'sections': sections,
             'core_version_id': state.get('core_version_id'), 'target_snapshot_id': state.get('target_snapshot_id'),
             'rule_package_id': project['rule_package_id'], 'title': project['title'],
             'brief_hash': digest(project['brief']),
@@ -122,6 +123,8 @@ def structural(pid, raw):
         fail('PLAN_STRUCTURE_INVALID', '全文方案不符合有界结构契约', errors=error.errors(include_url=False, include_context=False, include_input=False))
     if len(db.dumps(plan).encode('utf-8')) > 2_000_000:
         fail('PLAN_CAPACITY_EXCEEDED', '方案超过单版本容量，请拆分不必要任务')
+    from .outline_binding import bind
+    bind(pid,plan)
     groups = {key: {row['id']: row for row in plan[key]} for key in ('nodes', 'tasks', 'requirements', 'visuals', 'preparations')}
     all_ids = []
     for key, rows in groups.items():
@@ -245,6 +248,7 @@ def structural(pid, raw):
     return plan
 
 
+@db.atomic
 def create(pid, raw, *, mode='outline', parent=None, task_id=None, source_lineage=None, frozen_basis=None, replace_lineage=False):
     security.require_project(pid)
     if frozen_basis is None:
@@ -257,13 +261,15 @@ def create(pid, raw, *, mode='outline', parent=None, task_id=None, source_lineag
     for key, value in (source_lineage or {}).items():
         sources.setdefault(key, {}).update(value)
     plan = structural(pid, raw)
+    scope=frozen_basis or basis(pid)
+    if scope.get('outline_revision_id')!=basis(pid).get('outline_revision_id'):fail('PLAN_OUTLINE_MISMATCH','提纲版本已变化',409)
     eids = {eid for req in plan['requirements'] for eid in req['evidence_ids']}
     heading_revisions=[active['current_revision_id'] for n in plan['nodes'] if n['heading_node_id'] for active in db.rows('SELECT current_revision_id FROM sections WHERE id=? AND project_id=?',(n['section_id'],pid)) if active['current_revision_id']]
     sources = lineage(pid, eids, revisions=heading_revisions, inherited=sources)
     validate_lineage(pid, sources, independent=mode == 'independent')
     identity = db.uid()
-    db.execute('INSERT INTO paper_plan_revisions(id,project_id,parent_id,protocol,mode,content,content_hash,basis,lineage,task_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-               (identity,pid,parent,PROTOCOL,mode,db.dumps(plan),digest(plan),db.dumps(frozen_basis or basis(pid)),db.dumps(sources),task_id,db.now()))
+    db.execute('INSERT INTO paper_plan_revisions(id,project_id,parent_id,protocol,mode,content,content_hash,basis,lineage,task_id,created_at,outline_revision_id,requirement_snapshot_id,outline_basis_hash,execution_protocol) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+               (identity,pid,parent,PROTOCOL,mode,db.dumps(plan),digest(plan),db.dumps(scope),db.dumps(sources),task_id,db.now(),scope.get('outline_revision_id'),scope.get('requirement_snapshot_id'),scope.get('outline_revision_id') and digest(scope['outline_meanings']),'paper.execution.v1' if scope.get('outline_revision_id') else None))
     result=get(pid,identity)
     if parent and not replace_lineage:
         from .paper_plan_preparation_receipts import inherit
@@ -322,8 +328,14 @@ def accept(pid, revision, expected_head, key):
     if digest(basis(pid)) != digest(plan['basis']):
         fail('PLAN_VERSION_CONFLICT','规划基准的目录、规则或研究范围已变化',409)
     validate_lineage(pid,plan['lineage'],independent=plan['mode']=='independent')
+    from .outline_binding import projection
+    author=projection(pid)
+    if author and plan.get('outline_revision_id')!=author['id']:fail('PLAN_OUTLINE_MISMATCH','全文方案不属于当前已投影提纲',409)
     from .paper_plan_sources import assert_current
     assert_current(pid)
+    from .outline_binding import projection
+    author=projection(pid)
+    if author and plan.get('outline_revision_id')!=author['id']:fail('PLAN_OUTLINE_MISMATCH','全文方案不属于当前已投影提纲',409)
     content = structural(pid,plan['content']); nodes={n['id']:n for n in content['nodes']}
     from .paper_plan_runtime import requirement_status
     requirement_map={r['id']:r for r in content['requirements']}
@@ -363,6 +375,9 @@ def accept(pid, revision, expected_head, key):
         sid=node['section_id']; section_tasks=[t for t in content['tasks'] if nodes[t['node_id']]['section_id']==sid]
         words=sum((t['words_min']+t['words_max'])//2 for t in section_tasks)
         parent=nodes[node['parent_id']]['section_id'] if node['parent_id'] else None
+        if plan.get('outline_revision_id'):
+            position=active[sid]['position'];words=active[sid]['target_words'] or words
+            dependencies[sid].update(db.loads(active[sid]['dependencies'],[]))
         db.execute('UPDATE sections SET title=?,kind=?,parent_id=?,position=?,goal=?,target_words=?,dependencies=? WHERE id=? AND project_id=?',
                    (node['title'],node['kind'],parent,position,node['purpose'],words,db.dumps(sorted(dependencies[sid])),sid,pid))
         contract={'goal':node['purpose'],'depends_on_sections':sorted(dependencies[sid]),'paper_plan_revision':revision,
@@ -381,7 +396,7 @@ def accept(pid, revision, expected_head, key):
     db.execute("UPDATE paper_plan_revisions SET state='accepted',adopted_output=?,accepted_at=? WHERE id=?",(db.dumps(adopted),db.now(),revision))
     db.execute('INSERT INTO paper_plan_heads(project_id,revision_id,generation) VALUES(?,?,1) ON CONFLICT(project_id) DO UPDATE SET revision_id=excluded.revision_id,generation=generation+1',(pid,revision))
     reused=0
-    if old_head and old_head['revision_id']!=revision:
+    if old_head and old_head['revision_id']!=revision and not get(pid,revision).get('outline_revision_id'):
         from .paper_plan_runtime import reuse_unchanged
         reused=reuse_unchanged(pid,get(pid,old_head['revision_id']),get(pid,revision))
         from .paper_plan_partial_rebase import reuse as reuse_partial
@@ -393,7 +408,13 @@ def accept(pid, revision, expected_head, key):
 
 
 def validate_current(pid, revision=None, *, remote=False, independent=False):
+    from .outline_execution import running_plan
+    frozen=running_plan(pid,revision,remote)
+    if frozen:return frozen
+    from .outline_binding import projection
+    author=projection(pid,True)
     plan=get(pid,revision) if revision else current(pid)
+    if author and (plan or {}).get('outline_revision_id')!=author['id']:fail('PLAN_OUTLINE_MISMATCH','请采用当前提纲对应的全文方案',409)
     if not plan:return None
     h=head(pid)
     if not h or h['revision_id']!=plan['id'] or plan['state']!='accepted':

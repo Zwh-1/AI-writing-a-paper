@@ -41,7 +41,7 @@ def numbers(text):
     return Counter(str(Decimal(n).normalize()) for n in re.findall(r'(?<![A-Za-z0-9.])\d+(?:\.\d+)?(?![A-Za-z0-9]|\.\d)', text))
 
 
-def review(output, plan=(), references=None, figure_policy=None):
+def review(output, plan=(), references=None, figure_policy=None, citation_plan=None):
     items = output.get('paper_sections', [])
     by_id = {s['section_id']: s for s in items}
     goals = {s['id']: s for s in plan}
@@ -70,8 +70,17 @@ def review(output, plan=(), references=None, figure_policy=None):
         doc = item['document']
         nodes = list(documents.nodes(doc))
         text = documents.plain(doc)
-        count = word_count(text)
-        target = goals.get(sid, {}).get('target_words', 0)
+        goal = goals.get(sid, {})
+        from .manuscript_counts import measure
+        count_rule=goal.get('counting_rule')
+        if not count_rule and goal.get('min_words') is not None:
+            from .manuscript_counts import DEFAULT_RULE as internal_rule
+            count_rule={**internal_rule,'scope':{k:v for k,v in internal_rule['scope'].items() if k not in ('included_kinds','exclude_node_types')}}
+        measured = measure(doc, goal.get('kind','body'), count_rule, item.get('revision_id')) if count_rule else None
+        count = measured['actual_count'] if measured else word_count(text)
+        target = goal.get('target_words', 0)
+        minimum = goal.get('min_words')
+        maximum = goal.get('max_words')
         citations = [n for n in nodes if n['type'] == 'citation']
         visuals = [n for n in nodes if n['type'] in ('figure', 'table')]
         citation_parents = {c.get('attrs', {}).get('nodeId'): p for p in nodes if p['type'] in ('paragraph', 'heading')
@@ -82,8 +91,24 @@ def review(output, plan=(), references=None, figure_policy=None):
             add('writing_'+str(finding.get('kind','quality')),finding.get('message','写作质量仍待核对'),[sid],
                 node_id=finding.get('node_id'),excerpt=finding.get('text',''),severity='error' if critical else 'warning',
                 action=finding.get('repair_query','按定位问题补读并局部修订'))
-        metrics.append({'section_id': sid, 'title': item['title'], 'words': count,
-                        'target_words': target, 'citations': len(citations), 'visuals': len(visuals)})
+        metric = {'section_id': sid, 'title': item['title'], 'words': count,
+                  'target_words': target, 'min_words': minimum, 'max_words': maximum,
+                  'citations': len(citations), 'visuals': len(visuals)}
+        if measured:
+            metric.update(budget_revision_id=goal.get('budget_revision_id'), count_breakdown=measured,
+                          school_requirement_status=count_rule.get('school_requirement_status','pending'))
+        if measured and not measured['included']:
+            metric.update(in_range=None, delta=None)
+        elif minimum is not None and maximum is not None:
+            metric['in_range'] = minimum <= count <= maximum
+            metric['delta'] = count - target
+            if count < minimum:
+                add('section_below_budget_min', f'本节约{count}字，低于预算下限{minimum}字', [sid],
+                    action='先检查是否遗漏必要论点；材料不足时记录缺口，不用重复内容凑字数。')
+            elif count > maximum:
+                add('section_above_budget_max', f'本节约{count}字，超过预算上限{maximum}字', [sid],
+                    action='定位重复或超出本章职责的段落，提出局部压缩或预算转移建议，不直接截断正文。')
+        metrics.append(metric)
         if item.get('degraded'):
             add('degraded_output', '本节模型未按JSON契约返回，已按纯文本保留：没有引用、来源与事实标注', [sid],
                 severity='error', action='重新生成本节，或人工补齐依据后再采用；不要直接当作有据正文提交。')
@@ -171,7 +196,12 @@ def review(output, plan=(), references=None, figure_policy=None):
         # A chapter can pass plain-text and word-count checks while carrying no
         # citation at all, or while its figures never made it into the document.
         # Both used to surface only at export, after the chapter was adopted.
-        if item['kind'] in ARGUMENT_KINDS:
+        if citation_plan:
+            required={c['id'] for c in citation_plan['claims'] if c['section_id']==sid and c['evidence_type']=='literature' and c['required'] and c['status']!='omit'}
+            mapped={(n.get('attrs',{}).get('claimMapping') or {}).get('plan_claim_id') for n in citations}
+            if required-mapped:
+                add('citation_claim_gap',f'本章有 {len(required-mapped)} 条必需论点尚未对应原文', [sid],action='请对照引用计划逐项核查。')
+        elif item['kind'] in ARGUMENT_KINDS:
             if books and count >= 500 and not citations:
                 add('section_without_citation', '本章没有引用任何文献，论证缺少来源支撑', [sid],
                     severity='error',
@@ -195,7 +225,7 @@ def review(output, plan=(), references=None, figure_policy=None):
                     'ratio': round(len(used) / len(books), 4)}
         # Registered-but-never-cited books used to pass silently and the
         # reference list then shrank to the handful that happened to be cited.
-        if coverage['ratio'] < .6:
+        if not citation_plan and coverage['ratio'] < .6:
             add('bibliography_coverage_low',
                 '全书仅引用 %d/%d 篇书目，文献表会随字数缩水' % (coverage['cited'], coverage['total']),
                 [item['section_id'] for item in items], severity='error',

@@ -1,0 +1,13 @@
+.writing-context-sheet { display:grid; gap:14px; font-size:14px; line-height:1.65; overflow-wrap:anywhere; min-width:0 }
+.writing-context-sheet :is(p,h3) { margin:0 }
+.writing-context-sheet :is(summary,button) { cursor:pointer }
+.writing-context-sheet summary { font-weight:600 }
+.writing-context-sheet .wc-fields,.writing-context-sheet .wc-readout { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)) }
+.writing-context-sheet .wc-readout>div { display:grid; gap:6px; border:1px solid var(--border,#d9e2e5); border-radius:10px; padding:14px }
+.writing-context-sheet .wc-readout strong { font-size:16px }
+.writing-context-sheet .wc-alert { padding:9px 14px; border-left:3px solid #b27a24; background:#b27a2410 }
+.writing-context-sheet .actions { justify-content:flex-end; flex-wrap:wrap }
+.writing-context-sheet.wc-trace { display:block; padding:14px; margin:10px 0; border:1px solid var(--border,#d9e2e5); border-radius:10px }
+.writing-context-sheet.wc-trace p,.writing-context-sheet.wc-trace details { margin:9px 0 }
+.writing-context-sheet pre { white-space:pre-wrap }
+.writing-context-sheet select { max-width:100% }

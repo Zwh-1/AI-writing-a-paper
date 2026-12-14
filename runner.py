@@ -35,6 +35,9 @@ if __name__=='__main__':
         import uvicorn
         from app.config import HOST,PORT
         uvicorn.run('app.main:app',host=HOST,port=PORT,log_level='warning',access_log=False)
+    elif mode=='execution-server':
+        import uvicorn
+        uvicorn.run('services.execution_service:app',host='127.0.0.1',port=int(os.environ.get('PAPER_EXECUTION_PORT','8770')),log_level='warning',access_log=False)
     elif mode=='collaboration-server':
         import uvicorn
         uvicorn.run('app.collaboration:app',host=os.environ.get('PAPER_COLLAB_BIND','127.0.0.1'),port=int(os.environ.get('PAPER_COLLAB_PORT','8774')),log_level='warning',access_log=False,forwarded_allow_ips=os.environ.get('PAPER_PROXY_IPS','127.0.0.1'))

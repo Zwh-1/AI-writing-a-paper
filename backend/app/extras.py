@@ -100,6 +100,9 @@ def confirm_citation(cid,body:dict):
     if not c:raise HTTPException(404,'引用不存在')
     support=body.get('support')
     if support not in ('human_confirmed','partial','unsupported','unknown'):raise HTTPException(422,'核查状态无效')
+    from .citation_sources import head as citation_head
+    project=db.one('SELECT s.project_id FROM revisions r JOIN sections s ON s.id=r.section_id WHERE r.id=?',(c['revision_id'],))
+    if project and citation_head(project['project_id'])['revision_id']:raise HTTPException(409,'请从引用规划核对实际表述和原文')
     if support=='human_confirmed' and not db.loads(c['source_ids'],[]):raise HTTPException(422,'请先关联具体原文；没有原文不能标记为已确认支持')
     db.execute('UPDATE citations SET support=? WHERE id=?',(support,cid));db.audit(None,'citation_review',{'citation_id':cid,'support':support,'note':body.get('note','')});return {'support':support}
 @router.post('/citations/{cid}/check')
@@ -151,6 +154,8 @@ def research_map(pid):
 
 @router.post('/projects/{pid}/outline/accept-candidate')
 def accept_outline(pid,body:dict):
+    from .outline_workspace import guard
+    guard(pid)
     from .schemas import OutlineCandidate
     security.require_project(pid)
     task=db.one("SELECT * FROM tasks WHERE id=? AND project_id=? AND kind='outline_ai' AND status='succeeded'",(body['task_id'],pid))

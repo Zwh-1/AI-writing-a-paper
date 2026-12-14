@@ -1,3 +1,4 @@
+import {submitWriting} from '../writing/submission';
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, send } from "../client";
 import { registerWriter, downloadDraft } from "../editor/saveCoordinator";
@@ -855,7 +856,7 @@ export default function PaperPlanWorkspace({
                       const ready = selectedTasks.filter((t) => selectedStatus.get(t.id)?.ready);
                       const chosen = ready.filter((t) => taskSelection[t.id]);
                       const checkpoint = data?.partial_checkpoints?.find((r) => r.section_id === selectedNode.section_id);
-                      return send(`/sections/${selectedNode.section_id}/writing-tasks`, {base_revision_id: section?.current_revision_id || null, operation: "generate", ...(chosen.length ? {paper_plan_task_ids: chosen.map((t) => t.id)} : {}), ...(checkpoint ? {paper_plan_seed_execution: checkpoint.id, paper_plan_continue: true} : {}), ...(budget ? {budget_limit: Number(budget)} : {})});
+                      return submitWriting(pid,selectedNode.section_id,{base_revision_id: section?.current_revision_id || null, operation: "generate", ...(chosen.length ? {paper_plan_task_ids: chosen.map((t) => t.id)} : {}), ...(checkpoint ? {paper_plan_seed_execution: checkpoint.id, paper_plan_continue: true} : {}), ...(budget ? {budget_limit: Number(budget)} : {})});
                     }, "已创建就绪任务的写作候选，健康成果将保留；未完成任务仍单独记录")}>起草选中或就绪任务</button>
                     <button
                       className="btn"

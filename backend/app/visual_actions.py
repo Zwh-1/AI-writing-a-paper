@@ -123,6 +123,8 @@ def _candidate(pid, body, scope):
 
 def assert_inputs(pid, payload):
     assert_scope(pid, payload['visual_scope'])
+    from .visual_quality import assert_target
+    assert_target(pid,payload)
     if payload.get('source_artifact_id'):
         generation.describe(pid, payload['source_artifact_id'], payload.get('reference_asset_version_id'))
         from .paper_visuals import check_context
@@ -146,7 +148,8 @@ def prepare(pid, body):
     if kind == 'three_line_table':
         method = 'structured'
     elif method == 'auto':
-        method = 'image' if reference and reference['representation'] == 'raster' else 'structured'
+        from .image_generation import config
+        method = 'image' if reference and reference['representation'] == 'raster' or config()['default_method']=='chatgpt' else 'structured'
     if reference and reference['representation'] == 'raster' and method != 'image':
         raise HTTPException(422, '当前图片没有可编辑结构，请选择图片生成或修改')
     if source_spec and kind != source_spec['kind']:
@@ -171,6 +174,7 @@ def prepare(pid, body):
         image_payload = _prepare(pid, {**payload, 'current_spec': None if reference and generation.is_raster(reference['metadata']) else spec})
         payload.update(image_payload)
         payload['image_config_hash'] = generation.digest(config())
+        if body.get('method')=='image':payload['image_policy']['fallback_method']='none'
     else:
         from .paper_visuals import check_context, source_context
         payload['source_context'] = source_context(pid, {**value['source_context'], 'source_artifact_id': (reference or {}).get('id'),
@@ -179,11 +183,19 @@ def prepare(pid, body):
         from .figure_standards import PROTECTED
         if payload['figure_purpose'] in PROTECTED:
             raise HTTPException(422, '真实结果与截图请使用原始数据或实际产物，不用设计示意图替代')
+    from .visual_quality import prompt_check,require_prompt,review_available,target_context
+    payload['target_context']=target_context(pid,payload)
+    before=prompt_check(payload,payload.get('prepared_prompt') or generation.db.dumps(payload),
+        [p.get('text','') for p in scope.get('passages',[])])
+    require_prompt(before)
+    payload['prompt_checks']=before
+    payload['quality_review_enabled']=review_available(method=='image' or kind!='three_line_table')
     payload['request_hash'] = generation.digest({k: v for k, v in body.items() if k not in ('request_id', 'brief_hash')})
     return {'brief_hash': generation.digest(payload), 'payload': payload,
             'method': method, 'kind': kind, 'title': title, 'scope': scope,
-            'calls': 1, 'paid_request': False,
-            'summary': '图片生成或修改：1次图片请求；按已配置费用依据预留' if method == 'image' else '文字模型生成结构：1次文字请求；本机渲染不增加模型调用',
+            'calls': 1+int(payload['quality_review_enabled']), 'max_image_attempts':5 if method=='image' else 0, 'paid_request': False, 'prompt_checks':before,
+            'summary': 'ChatGPT 优先生图：成功即停止；最多5次明确失败后才启用已设置的结构绘图回退，每次按预算检查；结果未知时暂停' if method == 'image' else '文字模型生成结构：1次文字请求；本机渲染不增加模型调用',
+            'review_summary':'生成后独立审查：1次模型请求，计入原任务预算' if payload['quality_review_enabled'] else '生成后执行本地检查；视觉或来源语义仍需核对',
             'source_asset': value['asset'], 'spec': source_spec}
 
 
@@ -225,7 +237,12 @@ def execute(task):
             'parent_asset_version_id': payload.get('reference_asset_version_id'),
             'figure_purpose': payload['figure_purpose'], 'related_section_ids': payload['related_section_ids'],
             'request_id': 'visual_'+task['id'], 'visual_scope': payload['visual_scope'],
-            'generation_quality': {'grounding': result['grounding'], 'missing_materials': result['missing_materials'], 'source_changed': stale, 'table_note_policy':result.get('table_note_policy')}})
+            'prompt_checks':result['prompt_checks'],'target_context':payload.get('target_context'),
+            'generation_quality': {'grounding': result['grounding'], 'table_data_checks':result.get('table_data_checks'), 'missing_materials': result['missing_materials'], 'source_changed': stale, 'table_note_policy':result.get('table_note_policy')}})
+    if payload['method']!='image':
+        from .visual_quality import review_candidate
+        result['asset']=review_candidate(task,result['asset'],payload)
+    result['visual_checks']=result['asset']['metadata'].get('visual_checks')
     result.update(schema_version='visual.result.v1', visual_scope=payload['visual_scope'])
     return result
 
@@ -349,6 +366,11 @@ def apply(pid: str, body: dict):
         raise HTTPException(409, '图表版本已变化，请重新核对')
     if body.get('confirmed') is not True:
         raise HTTPException(422, '请核对当前图表及其目标位置后采用')
+    from .visual_quality import assert_adoptable
+    assert_adoptable(asset['metadata'],asset['sha256'])
+    from .visual_quality import assert_target
+    if asset['metadata'].get('visual_target'):
+        assert_target(pid,{'visual_scope':scope,'target_context':asset['metadata']['visual_target']})
     quality = asset['metadata'].get('generation_quality', {})
     if quality.get('source_changed') or asset['metadata'].get('alignment_status') == 'source_changed':
         raise HTTPException(409, '生成期间依据发生变化，请根据当前内容重新生成')

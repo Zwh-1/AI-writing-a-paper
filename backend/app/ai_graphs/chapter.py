@@ -35,6 +35,14 @@ def node_input(value):
     return result
 
 
+def local_read_scope(namespace,stages,initial):
+    # Only this explicitly local source-reading stage may be recomputed for
+    # new inputs. Paid drafting/review receipts keep their original fencing.
+    if namespace=='retrieval:initial' and [name for name,_ in stages]==['retrieve_and_read_materials']:
+        return ':read-inputs-'+digest(node_input(initial))
+    return ''
+
+
 def run(task, section, initial, stages, validate,*,namespace='chapter',routes=None):
     from ..task_agents import call
     def assigned(name,operation,value):
@@ -58,6 +66,7 @@ def run(task, section, initial, stages, validate,*,namespace='chapter',routes=No
     from .checkpoints import saver as checkpoint_saver
     from ..ai_runtime.langsmith_tracing import trace_context
     run_id = task['id']+':'+section['id']+('' if namespace=='chapter' else ':'+namespace)
+    run_id += local_read_scope(namespace,stages,initial)
     # Existing resume endpoints explicitly record confirmed, uncheckpointed
     # responses. A confirmed regeneration gets a new namespace, while old
     # receipts and all outstanding budget holds remain intact.

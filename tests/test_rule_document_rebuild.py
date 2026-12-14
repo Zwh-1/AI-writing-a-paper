@@ -28,6 +28,10 @@ def fake_model(monkeypatch,unknown=False,whole_unit=False):
             text=unit['text']
             quote=text.strip() if whole_unit else '摘要必须说明研究方法。' if '摘要必须说明研究方法。' in text else text.strip()
             items.append({'unit_id':unit['id'],'quote':quote,'purpose':'recommendation','scope':'abstract','conditions':[],'reason':'依据完整原文中的明确表述。','confidence':.99})
+            # A complete model response also classifies surrounding non-rule text.
+            at=text.find(quote)
+            for remainder in (text[:at],text[at+len(quote):]):
+                if remainder.strip():items.append({'unit_id':unit['id'],'quote':remainder.strip(),'purpose':'knowledge','scope':'global','conditions':[],'reason':'保留周边课程讲解，不作为独立要求。','confidence':.99})
         return {'text':db.dumps({'covered_unit_ids':data['target_unit_ids'],'needs_context':[],'items':items}),'run_id':None}
     monkeypatch.setattr(tasks,'model_call',call)
     return calls
@@ -288,7 +292,8 @@ def test_unresolved_meaning_keeps_whole_original_as_unverified_candidate(client,
         return {'text':db.dumps({'items':[],'needs_context':body['target_unit_ids']})}
     monkeypatch.setattr(tasks,'model_call',fake)
     result=run(pid)
-    assert result['complete']
+    assert not result['complete'] and result['processing_complete'] and not result['semantic_complete']
+    assert result['publication_blockers'][0]['code']=='RULE_SEMANTIC_REVIEW_INCOMPLETE'
     current=rule_workspace.entries(pid)
     assert len(current)==1 and current[0]['state']=='candidate' and current[0]['modality']=='pending'
     assert current[0]['statement']=='摘要必须说明研究方法。'

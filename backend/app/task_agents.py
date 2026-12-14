@@ -31,7 +31,7 @@ LONG_KINDS=frozenset({
     'knowledge_refresh','knowledge_synthesize','knowledge_answer','knowledge_query',
     'knowledge_maintenance','knowledge_assess','knowledge_semantic_check','knowledge_compare',
     'knowledge_graphrag_build','knowledge_graphrag_query','deep_research',
-    'semantic_review','support_check','writing_diagnostic','writing_numeric_benchmark',
+    'semantic_review','support_check','outline_candidate_v2','writing_diagnostic','writing_numeric_benchmark',
     'writing_diagnostic_comparison','writing_disagreement','writing_arbitration',
     'writing_policy_evaluation','writing_blind_score','writing_real_diagnostic',
     'writing_real_diagnostic_review','writing_position_swap','agent_paper_review',

@@ -31,9 +31,9 @@ def _query(query, limit):
 
 
 def _score(text, query):
-    from .parsers import tokens
-    terms = set(tokens(query).split())
-    return len(terms & set(tokens(str(text)).split()))
+    from .search_query import lexical_terms
+    terms = set(lexical_terms(query))
+    return len(terms & set(lexical_terms(str(text))))
 
 
 def _ref(pid, kind, identity, remote, **locator):
@@ -42,14 +42,41 @@ def _ref(pid, kind, identity, remote, **locator):
     return value
 
 
-def _preview(pid, ref, title, text, channel, remote, **extra):
+def _preview(pid, ref, title, text, channel, remote, *, query='', **extra):
     # All callers resolve ref through _ref() immediately before building a
     # preview. Revalidating an identical rule-package handle for every rule
     # traverses all package sources hundreds of times without reading more.
+    from .search_query import excerpt
     return {'id': ref['id'], 'title': title, 'source_ref': ref,
-            'kind': ref['type'], 'channel': channel, 'preview_text': text[:240],
+            'kind': ref['type'], 'channel': channel, 'preview_text': excerpt(text,query),
             'characters': len(text), 'read_scope': 'search_preview_not_evidence',
             'semantic_support': 'not_checked', **extra}
+
+
+def _planned_literature_files(pid, sid, operation, remote):
+    """Return None when no confirmed plan exists; otherwise its allowed files."""
+    from .citation_sources import head as citation_head
+    if not citation_head(pid).get('revision_id'):
+        return None
+    from .citation_writing import packet as citation_packet
+    plan=citation_packet(pid,sid,remote=remote,operation=operation)
+    if plan is None:
+        return None
+    approved=set(plan['reference_ids'])
+    return list(dict.fromkeys(row['file_id'] for row in db.rows(
+        'SELECT id,file_id FROM bibliography WHERE project_id=? AND file_id IS NOT NULL',(pid,))
+        if row['id'] in approved))
+
+
+def _file_for_ref(pid, ref):
+    kind,identity=ref['type'],ref['id']
+    if kind=='file':return identity
+    if kind=='source':
+        row=db.one('SELECT file_id FROM sources WHERE id=?',(identity,))
+    elif kind=='unit':
+        row=db.one('SELECT p.file_id FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE u.id=?',(identity,))
+    else:return None
+    return row['file_id'] if row else None
 
 
 @db.read_session()
@@ -77,21 +104,52 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     if source_refs is not None:
         refs.validate(pid, source_refs, remote=remote)
     allowed = {(r['type'], r['id']) for r in source_refs or []}
+    document_files=None
+    if source_refs is not None:
+        document_files=[]
+        for kind,identity in sorted(allowed):
+            if kind=='file':document_files.append(identity)
+            elif kind in ('source','unit'):
+                sql=('SELECT file_id FROM sources WHERE id=?' if kind=='source' else
+                     'SELECT p.file_id FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE u.id=?')
+                owner=db.one(sql,(identity,))
+                if owner:document_files.append(owner['file_id'])
+        document_files=list(dict.fromkeys(document_files))
+    # A confirmed chapter plan is an authorization boundary for literature
+    # discovery, not merely a prompt hint. It prevents writing-time RAG from
+    # silently pulling a plausible but unapproved paper into the chapter.
+    planned_literature_files=_planned_literature_files(pid,sid,operation,remote)
+    if planned_literature_files is not None and source_refs is not None:
+        outside=[]
+        for ref in source_refs:
+            fid=_file_for_ref(pid,ref)
+            if fid:
+                original=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(fid,pid))
+                if original and policy.is_research(original) and fid not in planned_literature_files:
+                    outside.append(ref)
+        if outside:
+            raise HTTPException(409,'手动指定的文献不在本章节已确认引用计划中；请先更新并确认计划')
+    literature_files=document_files
+    if planned_literature_files is not None:
+        literature_files=(planned_literature_files if literature_files is None else
+                          [fid for fid in literature_files if fid in set(planned_literature_files)])
     hits = []; gaps = []; started = time.perf_counter()
+    if planned_literature_files is not None and not planned_literature_files and 'literature' in channels:
+        gaps.append({'reason':'本章节已确认的引用计划没有允许使用的文献；请补充并确认引用计划，或确认本章无需文献。','channel':'literature','code':'NO_PLANNED_LITERATURE'})
     from .optimization import enabled
     v2=enabled('retrieval');pool_limit=30 if v2 else limit
     def recall_literature():
         hits=[];gaps=[]
-        if 'literature' in channels:
+        if 'literature' in channels and literature_files!=[]:
             from .knowledge_service import search as lookup
-            result = lookup(pid, query[:5000], pool_limit, remote=remote)
+            result = lookup(pid, query[:5000], pool_limit, remote=remote,**({'file_ids':literature_files} if literature_files is not None else {}))
             for hit in result['items']:
                 kind = 'unit' if hit.get('knowledge_unit_id') else 'source'
                 identity = hit.get('knowledge_unit_id') or hit['id']
                 try:
                     ref = _ref(pid, kind, identity, remote, file_id=hit['file_id'])
                     hits.append(_preview(pid, ref, hit.get('reference_title') or hit['name'],
-                                         hit.get('text', ''), 'literature', remote,
+                                         hit.get('text', ''), 'literature', remote, query=query,
                                          locator=hit.get('locator', {}), file_id=hit['file_id'],
                                          upstream={k:hit[k] for k in ('fusion_rank','rerank_rank','rerank_score','ranking_locator') if k in hit},matched_chunks=hit.get('matched_chunks',[])))
                 except HTTPException as exc:
@@ -100,14 +158,14 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
         return hits,gaps
     def recall_guidance():
         hits=[];gaps=[]
-        if 'guidance' in channels:
+        if 'guidance' in channels and document_files!=[]:
             from .parsers import keyword_search
-            for hit in keyword_search(pid, query, kind='guidance', limit=30, remote=remote):
+            for hit in keyword_search(pid, query, kind='guidance', limit=30, remote=remote,**({'file_ids':document_files} if document_files is not None else {})):
                 original = db.one('SELECT * FROM files WHERE id=? AND project_id=?', (hit['file_id'], pid))
                 if not original or not policy.source_context(original, 'guidance')['allowed_for_intent']:continue
                 try:
                     ref = _ref(pid, 'source', hit['id'], remote, file_id=hit['file_id'])
-                    hits.append(_preview(pid, ref, hit['name'], hit['text'], 'guidance', remote,
+                    hits.append(_preview(pid, ref, hit['name'], hit['text'], 'guidance', remote, query=query,
                                          file_id=hit['file_id'], locator=db.loads(hit['locator'], {}),
                                          guidance_score=hit.get('guidance_score'),evidence_cluster=hit.get('evidence_cluster'),
                                          document_profile=hit.get('document_profile'),ranking_basis=hit.get('ranking_basis'),
@@ -153,7 +211,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                     if not _score(text, query) and 'score' not in row and ('evidence', item['id']) not in allowed:continue
                     ref = _ref(pid, 'evidence', item['id'], remote)
                     hits.append(_preview(pid, ref, item['payload'].get('title') or item['kind'], text,
-                                         'project', remote, evidence_kind=item['kind'],_full_score=_score(text,query)))
+                                         'project', remote, query=query, evidence_kind=item['kind'],_full_score=_score(text,query)))
                 except HTTPException as exc:
                     if exc.status_code not in (403, 404, 409):raise
         return hits,gaps
@@ -174,7 +232,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                         record = db.one('SELECT data FROM studio_records WHERE id=?', (row['id'],))
                         if remote and db.loads(record['data'], {}).get('egress') == 'local_only':continue
                     value = content(pid, ref, remote)
-                    hits.append(_preview(pid, ref, value['title'], value['text'], 'products', remote))
+                    hits.append(_preview(pid, ref, value['title'], value['text'], 'products', remote, query=query))
                 except HTTPException as exc:
                     if exc.status_code not in (403, 404, 409, 422):raise
                 if sum(h['channel'] == 'products' for h in hits) >= pool_limit:break
@@ -188,7 +246,7 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
                 from .rules import applicable
                 ref = _ref(pid, 'rule_package', package['id'], remote)
                 for rule in applicable(package, section, operation):
-                    hits.append(_preview(pid, ref, '已发布论文规则', rule['statement'], 'rules', remote,
+                    hits.append(_preview(pid, ref, '已发布论文规则', rule['statement'], 'rules', remote, query=query,
                                          rule_id=rule['id'], modality=rule['modality']))
         return hits,gaps
     from .ai_runtime.fanout import run as recall
@@ -196,6 +254,26 @@ def search(pid, sid, query, *, limit=8, channels=None, source_refs=None, remote=
     for channel in ["literature","guidance","project","products","rules"]:
         selected_hits,selected_gaps=branches[channel];hits.extend(selected_hits);gaps.extend(selected_gaps)
     if source_refs is not None:
+        # Explicit paragraph handles must survive automatic top-k recall and
+        # source-to-unit canonicalization. Resolve their own current content.
+        selected_hits=[]
+        for ref in source_refs:
+            if ref['type'] not in ('source','unit'):continue
+            if ref['type']=='source':
+                value=db.one('SELECT s.*,f.name FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(ref['id'],pid))
+            else:
+                value=db.one('SELECT p.file_id FROM knowledge_units u JOIN knowledge_parses p ON p.id=u.parse_id WHERE u.id=? AND p.project_id=?',(ref['id'],pid))
+            if not value:continue
+            original=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(value['file_id'],pid))
+            channel='literature' if policy.is_research(original) else 'guidance'
+            if channel not in channels:continue
+            intent='research' if channel=='literature' else 'guidance'
+            if not policy.source_context(original,intent)['allowed_for_intent']:continue
+            if ref['type']=='unit':value=units.get(pid,ref['id'],remote,intent=intent)
+            locator=value['locator'] if isinstance(value['locator'],dict) else db.loads(value['locator'],{})
+            selected_hits.append(_preview(pid,ref,value['name'],value['text'],channel,remote,
+                query=query,file_id=value['file_id'],locator=locator))
+        hits=selected_hits+hits
         hits = [h for h in hits if (h['source_ref']['type'], h['source_ref']['id']) in allowed or
                 h.get('file_id') and ('file', h['file_id']) in allowed]
     if v2:return _rank_v2(pid,sid,query,hits,gaps,channels,limit,started)
@@ -324,6 +402,7 @@ def _empty_patch():
 def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, remote=True):
     """Resolve exact source handles. Client previews/text are never accepted."""
     _section(pid, sid); query = _query(query, 8)
+    planned_literature_files=_planned_literature_files(pid,sid,operation,remote)
     from .quality_experiments import scoped_refs
     experiment_scope=scoped_refs(pid)
     if not isinstance(candidates, list) or len(candidates) > 40 or type(max_chars) is not int or not 200 <= max_chars <= 200000:
@@ -335,6 +414,11 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
         ref = candidate.get('source_ref', candidate)
         if experiment_scope is not None and not any(all(ref.get(k)==r.get(k) for k in ('type','id','version')) for r in experiment_scope):raise HTTPException(403,'材料超出实验登记范围')
         refs.validate(pid, [ref], remote=remote)
+        if planned_literature_files is not None and ref.get('type') in ('file','source','unit'):
+            fid=_file_for_ref(pid,ref)
+            original=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(fid,pid)) if fid else None
+            if original and policy.is_research(original) and fid not in planned_literature_files:
+                raise HTTPException(409,'所选文献不在本章节已确认引用计划中；请先更新并确认计划')
         key = (ref['type'], ref['id'],candidate.get('rule_id'))
         if key in seen:continue
         seen.add(key); kind, identity = key[:2]
@@ -386,17 +470,14 @@ def read(pid, sid, candidates, query, *, operation='generate', max_chars=24000, 
                                 entry['document_profile']=profile({**original,'file_id':original['id'],'source_file':original['name'],'page_text':context})
                             else:gaps.append({'source_ref':ref,'reason':'原页上下文超出剩余预算，本片段不认证语义完整'})
                 if kind == 'unit':
-                    read_kwargs={}
-                    from .optimization import enabled
-                    if enabled('reading') and len(source['text'])>remaining:
-                        matched=candidate.get('upstream',{}).get('ranking_locator') or next(iter(candidate.get('matched_chunks',[])),{})
-                        at=matched.get('char_start',matched.get('start_cp'))
-                        if at is not None and remaining>=200:
-                            start=max(0,min(at-400,len(source['text'])-remaining));read_kwargs={'start':start,'end':min(len(source['text']),start+remaining)}
-                    checked = units.read(pid, identity, remote=remote, before=0, after=0, max_chars=min(40000,max(200, remaining)), intent=intent,**read_kwargs)
-                    if checked['status'] != 'read':
-                        gaps.append({'source_ref': ref, 'reason': checked.get('action', '完整单元超过剩余预算，未裁剪')});continue
+                    # Search hits are navigation only: read bounded neighbours before writing.
+                    checked = units.read(pid, identity, remote=remote, before=1, after=1,
+                                         max_chars=min(40000, max(200, remaining)), intent=intent)
+                    if checked['status'] != 'read' or not checked.get('requested_scope_complete', False):
+                        gaps.append({'source_ref': ref, 'reason': checked.get('action', '\u547d\u4e2d\u5355\u5143\u6216\u90bb\u63a5\u539f\u6587\u4e0d\u5b8c\u6574\uff0c\u672a\u4f5c\u4e3a\u8bc1\u636e\u63d0\u4f9b')});continue
                     entry['text'] = checked['text']; entry['read_scope'] = checked.get('scope', 'complete_unit')
+                    entry['context_requirements'] = checked.get('context_requirements', [])
+                    entry['requested_scope_complete'] = checked['requested_scope_complete']
                     entry['reading_receipt_ref']=checked.get('reading_receipt_ref')
                     if intent == 'research':additions['knowledge_units'].append(checked)
                 elif intent == 'research':

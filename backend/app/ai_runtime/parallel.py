@@ -43,7 +43,8 @@ def http_slot(task):
 
 def _scope(task):
     scope = _SCOPE.get()
-    return scope if scope and scope['owner'] == (task['id'], task.get('attempt', 0)) else None
+    identity=(task['id'],task.get('attempt',0))
+    return scope if scope and (scope['owner']==identity or identity in scope.get('related',set())) else None
 
 
 def register_run(task, run_id):
@@ -52,6 +53,7 @@ def register_run(task, run_id):
     if scope:
         with scope['lock']:
             scope['runs'].add(run_id)
+            scope.setdefault('run_owners',{})[run_id]=(task['id'],task.get('attempt',0))
 
 
 def active_run_ids(task):
@@ -59,12 +61,35 @@ def active_run_ids(task):
     if not scope:
         return set()
     with scope['lock']:
-        identities = tuple(scope['runs'])
-    # A failed/unknown or unpriced completed response is never an exemption.
-    return {row['id'] for row in db.rows(
-        "SELECT id FROM generation_runs WHERE task_id=? AND project_id=? "
-        "AND status IN ('pending','sent') AND json_extract(manifest,'$.task_attempt')=?",
-        (task['id'], task['project_id'], task.get('attempt', 0))) if row['id'] in identities}
+        identities=dict(scope.get('run_owners',{}))
+    # Only requests registered in this live scope/epoch are exempt. Settled,
+    # unknown, historical and superseded workers remain under expense policy.
+    rows=db.rows("""SELECT g.id,g.task_id,t.attempt,t.status AS task_status,
+        json_extract(g.manifest,'$.task_attempt') AS run_attempt FROM generation_runs g
+        JOIN tasks t ON t.id=g.task_id WHERE g.project_id=? AND g.status IN ('pending','sent')""",(task['project_id'],))
+    return {row['id'] for row in rows if row['task_status']=='running'
+            and identities.get(row['id'])==(row['task_id'],row['attempt']) and row['run_attempt']==row['attempt']}
+
+
+@contextmanager
+def related_task(parent,child):
+    """Explicitly share only a verified live parent's request slots and siblings."""
+    scope=_scope(parent)
+    if scope is None:
+        yield
+        return
+    saved=db.one('SELECT project_id,status,attempt,payload FROM tasks WHERE id=?',(child['id'],))
+    owner=db.one('SELECT status,attempt FROM tasks WHERE id=?',(parent['id'],))
+    if (not saved or not owner or owner['status']!='running' or owner['attempt']!=parent.get('attempt',0)
+            or saved['project_id']!=parent['project_id'] or saved['status']!='running'
+            or saved['attempt']!=child.get('attempt',0)
+            or db.loads(saved['payload'],{}).get('parent_task_id')!=parent['id']):
+        raise InterruptedError('并发子任务与当前父任务身份不一致')
+    identity=(child['id'],child.get('attempt',0))
+    with scope['lock']:scope.setdefault('related',set()).add(identity)
+    try:yield
+    finally:
+        with scope['lock']:scope['related'].discard(identity)
 
 
 def run(task, operations, *, coordinators=False, on_result=None, serial_keys=None, maximum=None):
@@ -94,7 +119,9 @@ def run(task, operations, *, coordinators=False, on_result=None, serial_keys=Non
         scope = {'owner': (task['id'], task.get('attempt', 0)), 'stopped': Event(),
                  'slots': BoundedSemaphore(maximum), 'lock': Lock(), 'runs': set()}
         token = _SCOPE.set(scope)
-    stopped = scope['stopped']
+    # A handled error in one file's nested stage must not poison all sibling
+    # coordinators. This invocation still stops its own queued operations.
+    stopped = Event()
     def invoke(operation):
         if stopped.is_set():
             raise CancelledError()
@@ -161,7 +188,7 @@ def _raise_errors(task,errors):
     unknown=next((error for error in errors if isinstance(error,provider.ProviderError) and error.unknown),None)
     if unknown:raise unknown
     from .receipts import unacknowledged_runs
-    if unacknowledged_runs(task):
+    if unacknowledged_runs(task,executing=active_run_ids(task)):
         raise provider.ProviderError('并行核验仍有未确认的远端请求，已保留原结果和费用预留',unknown=True) from errors[0]
     raise errors[0]
 

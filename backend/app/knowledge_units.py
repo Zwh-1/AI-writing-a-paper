@@ -92,7 +92,7 @@ def index_chunks(uid, text):
 
 def file_record(pid, fid, allow_material=False):
     security.require_project(pid)
-    row = db.one("SELECT f.* FROM files f WHERE f.id=? AND f.project_id=? AND f.active=1"+('' if allow_material else ' AND '+research_sql()), (fid, pid))
+    row = db.one("SELECT f.* FROM files f WHERE f.id=? AND f.project_id=? AND f.active=1"+('' if allow_material else ' AND '+research_sql(inventory=True)), (fid, pid))
     if not row:
         raise HTTPException(404, '当前研究文献不存在')
     return row
@@ -104,7 +104,7 @@ def input_stamp(original):
     from .document_observations import VERSION
     # Locator metadata can contain complete layout observations (hundreds of MB
     # across a project). Ordinary literature fingerprints never used it.
-    sources=db.rows("SELECT id,text,method FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id", (original['id'],))
+    sources=db.rows("SELECT id,text,method FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout','native_complete','ocr_complete') ORDER BY id", (original['id'],))
     mapping=db.setting('document_observation_supersessions',{})
     source_ids={s['id'] for s in sources}
     related={key:value for key,value in mapping.items() if key in source_ids}
@@ -113,7 +113,7 @@ def input_stamp(original):
     if original['role']!='rules' and not related:
         value=input_digest(base)
     else:
-        locators=db.rows("SELECT id,locator FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout') ORDER BY id",(original['id'],))
+        locators=db.rows("SELECT id,locator FROM sources WHERE file_id=? AND method NOT IN ('document_rule_context','advanced_layout','native_complete','ocr_complete') ORDER BY id",(original['id'],))
         value=input_digest([VERSION,base,[(s['id'],s['locator']) for s in locators],related,
                    db.rows('SELECT id,images FROM pages WHERE file_id=? ORDER BY page_number',(original['id'],))])
     if cache is not None:cache[key]=value
@@ -139,6 +139,7 @@ def _get_uncached(pid, uid, remote=False, intent='research'):
         raise HTTPException(404, '证据单元不属于当前项目')
     current = row['head_id'] == row['parse_id'] and parse_current(row)
     policy=source_context({'id':row['file_id'],'role':row['role'],'extension':row['extension']},intent)
+    if intent=='research' and not policy['allowed_for_intent']:current=False
     if remote and not policy['allowed_for_intent']:raise HTTPException(403,'该资料未获准用于本次阅读用途')
     if remote and (not current or row['review_state'] == 'excluded' or not security.file_allows_remote(row['file_id'], pid)):
         raise HTTPException(403, '证据单元已过期、已排除或其来源禁止外发')
@@ -182,6 +183,9 @@ def invalidate_file(pid,fid,note):
 
 def build(pid, fid, strategy='paragraphs', engine=structure.ENGINE, activate=True, allow_material=False):
     original = file_record(pid, fid,allow_material)
+    from .literature_library import managed, published_parse
+    if activate and managed(original):
+        return parse_detail(pid, published_parse(pid, fid)['id'])
     with security.safe_object(original['sha256']).open('rb') as content:
         if hashlib.file_digest(content, 'sha256').hexdigest() != original['sha256']:
             raise HTTPException(409, '原件哈希校验失败，不能建立新解析版本')
@@ -232,6 +236,9 @@ def parse_detail(pid, identity):
 @db.atomic
 def activate_parse(pid, identity):
     parse = db.one('SELECT * FROM knowledge_parses WHERE id=? AND project_id=?', (identity, pid))
+    if parse:
+        from .literature_library import guard_activation
+        guard_activation(pid, identity)
     if not parse or not parse_current(parse):
         raise HTTPException(409, '该解析版本的原文已变化，不能设为当前版本')
     prior = db.one('SELECT parse_id FROM knowledge_heads WHERE file_id=?', (parse['file_id'],))
@@ -316,11 +323,17 @@ def _read_uncached(pid, uid, remote=False, before=1, after=1, max_chars=16000, s
     if start is not None or end is not None:
         if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(item['text']):
             raise HTTPException(422, '原文区间无效')
-        permitted = [{'id': uid, 'ordinal': item['ordinal'], 'text': item['text'][start:end], 'locator': item['locator'], 'range_start': start, 'range_end': end}]
+        from .document_context import read_locator
+        locator=read_locator(item['locator'],start,end,len(item['text']))
+        permitted = [{'id': uid, 'ordinal': item['ordinal'], 'text': item['text'][start:end], 'locator': locator, 'range_start': start, 'range_end': end}]
     total = sum(len(r['text']) for r in permitted)
     base = {'unit_id': uid, 'unit_hash': item['content_hash'], 'parse_id': item['parse_id'], 'file_id': item['file_id'], 'file_hash': item['file_hash'],
             'locator': item['locator'], 'current': item['current'], 'review_state': item['review_state'], 'issues': item['issues'],
             'disputes': item['disputes'], 'semantic_support': 'claim_specific_check_required', 'requested_characters': total}
+    if start is not None:base['locator']=locator
+    from .document_context import requirements
+    base['heading_path']=item['heading_path']
+    base['context_requirements']=requirements(pid,item['parse_id'],[{**row,'unit_id':row['id']} for row in permitted],remote=remote,intent=intent)
     if observation_scope(item['locator']):base['observation_scope']=observation_scope(item['locator'])
     base.update(requested_scope_complete=not omitted,semantic_context_status='unassessed',semantic_context_complete=None,
                 material_use=item['material_use'],content_roles=item['content_roles'],omitted_context_ids=omitted,
@@ -457,7 +470,7 @@ def overview(pid: str):
     from . import retrieval,model_install
     cfg=retrieval.config(pid);ready=model_install.status(cfg['model'])['ready'];namespace=retrieval.model_key(cfg['model']) if ready else ''
     active_ids={r['id'] for r in rows['items'] if r['current'] and r['review_state']!='excluded'}
-    indexed=db.rows('SELECT ch.unit_id,(SELECT count(*) FROM knowledge_unit_vectors v WHERE v.chunk_id=ch.id AND v.model=? AND v.text_hash=ch.text_hash) AS indexed FROM knowledge_unit_chunks ch JOIN knowledge_units u ON u.id=ch.unit_id JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=?',(namespace,pid))
+    indexed=db.rows('SELECT ch.unit_id,(SELECT count(*) FROM knowledge_unit_vectors v WHERE v.chunk_id=ch.id AND v.model IN (SELECT value FROM json_each(?)) AND v.text_hash=ch.text_hash) AS indexed FROM knowledge_unit_chunks ch JOIN knowledge_units u ON u.id=ch.unit_id JOIN knowledge_parses p ON p.id=u.parse_id WHERE p.project_id=?',(db.dumps(retrieval.compatible_model_keys(cfg['model']) if ready else []),pid))
     counts['search_windows']=sum(r['unit_id'] in active_ids for r in indexed)
     counts['indexed_windows']=sum(r['unit_id'] in active_ids and bool(r['indexed']) for r in indexed)
     return {'total': rows['total'], **counts, 'files': db.rows("SELECT f.id,f.name,f.status,h.parse_id FROM files f LEFT JOIN knowledge_heads h ON h.file_id=f.id WHERE f.project_id=? AND "+research_sql()+" AND f.active=1 ORDER BY f.name", (pid,)), 'task':db.one("SELECT id,status,phase,progress FROM tasks WHERE project_id=? AND kind='evidence_knowledge_build' AND status IN ('queued','running') ORDER BY created_at LIMIT 1",(pid,)), 'engines': [{'id': structure.ENGINE, 'available': True, 'external_requests': False}, {'id': 'legacy', 'available': True, 'external_requests': False}], 'strategies': sorted(structure.STRATEGIES)}

@@ -23,11 +23,11 @@ def initialize(task):
     from .optimization import for_task
     from .paper_delivery_policy import policy as delivery_policy
     delivery=delivery_policy(task)
-    if not task['project_id'] or not for_task(task) and not delivery:return
+    settings=db.setting('task_execution_policy',{})
+    if not task['project_id'] or not for_task(task) and not delivery and not (settings.get('queue_timeout_seconds') or settings.get('first_content_seconds')):return
     policy={'version':'task.deadline.v1','work_unit_seconds':30,'task_deadline_at':None,
             'transport_idle_seconds':900,'background_max_wait_seconds':120,'task_class':class_for(task['kind'],task.get('payload'))}
-    settings=db.setting('task_execution_policy',{})
-    for key in ('work_unit_seconds','transport_idle_seconds','background_max_wait_seconds'):
+    for key in ('work_unit_seconds','transport_idle_seconds','background_max_wait_seconds','queue_timeout_seconds','first_content_seconds'):
         if key in settings:policy[key]=settings[key]
     if settings.get('total_timeout_seconds') is not None:policy['task_deadline_at']=time.time()+settings['total_timeout_seconds']
     if delivery:policy['task_deadline_at']=min(policy['task_deadline_at'] or float('inf'),delivery['deadline_at'])
@@ -98,7 +98,7 @@ def fenced_yield(task,not_before=None):
 
 def activity_marker(task):
     execution=db.one('SELECT * FROM ai_task_execution WHERE task_id=?',(task['id'],))
-    transport=db.one('SELECT d.last_transport_activity_at,a.created_at,d.prepared_blob,a.state FROM provider_attempt_details d JOIN provider_attempts a ON a.id=d.attempt_id WHERE d.task_id=? ORDER BY a.created_at DESC,a.ordinal DESC LIMIT 1',(task['id'],))
+    transport=db.one('SELECT a.id AS attempt_id,d.last_transport_activity_at,a.created_at,d.prepared_blob,a.state FROM provider_attempt_details d JOIN provider_attempts a ON a.id=d.attempt_id WHERE d.task_id=? ORDER BY a.created_at DESC,a.ordinal DESC LIMIT 1',(task['id'],))
     return execution,transport
 
 
@@ -107,15 +107,35 @@ def stop_reason(execution,transport,now=None):
     if not execution:return None
     if execution['task_deadline_at'] and now>=execution['task_deadline_at']:return 'task_deadline'
     if execution['next_eligible_at'] and now<execution['next_eligible_at']:return None
+    policy=db.loads(execution['policy_blob'],{})
+    if policy.get('first_content_seconds') and first_content_expired(execution['task_id'],policy['first_content_seconds'],now):return 'first_content_timeout'
     if transport and transport['state'] in ('send_started','response_received'):
         from datetime import datetime
         from . import security
         prepared=db.loads(security.safe_object(transport['prepared_blob']).read_text(encoding='utf-8'),{})
         limit=prepared.get('stage_limits',{}).get('timeout_seconds',600)
         if now-datetime.fromisoformat(transport['created_at']).timestamp()>=limit:return 'attempt_deadline'
-        policy=db.loads(execution['policy_blob'],{})
         if transport['last_transport_activity_at'] and now-transport['last_transport_activity_at']>=policy.get('transport_idle_seconds',900):return 'transport_idle'
     return None
+
+
+def first_content_expired(tid,seconds,now):
+    from datetime import datetime
+    pending=db.rows("""SELECT e.created_at FROM writing_events e JOIN provider_attempts a ON a.id=e.attempt_id
+        JOIN tasks t ON t.id=e.task_id AND t.attempt=e.epoch AND t.status='running' AND t.cancel_requested=0
+        WHERE e.task_id=? AND e.kind='send_started' AND json_extract(e.payload,'$.stream')=1
+        AND a.state IN ('send_started','response_received') AND NOT EXISTS (
+          SELECT 1 FROM writing_events next WHERE next.attempt_id=e.attempt_id AND
+          (next.kind IN ('first_content','usage','attempt_finished') OR (next.kind='headers' AND json_extract(next.payload,'$.stream')=0)))""",(tid,))
+    return any(now-datetime.fromisoformat(row['created_at']).timestamp()>=seconds for row in pending)
+
+
+def expire_queued(connection,now):
+    from datetime import datetime
+    for row in connection.execute("""SELECT t.id,t.updated_at,e.policy_blob FROM tasks t JOIN ai_task_execution e ON e.task_id=t.id
+        WHERE t.status='queued' AND json_extract(e.policy_blob,'$.queue_timeout_seconds') IS NOT NULL""").fetchall():
+        if now-datetime.fromisoformat(row['updated_at']).timestamp() >= db.loads(row['policy_blob'])['queue_timeout_seconds']:
+            connection.execute("UPDATE tasks SET status='failed',execution_state='failed_known',acceptance_state='failed',error='排队超时，本次尚未发送',updated_at=? WHERE id=? AND status='queued'",(db.now(),row['id']))
 
 
 def request_stop(task,reason):
@@ -146,6 +166,7 @@ def ready(task_id=None,*,task_class,project_exclusive=True,now=None):
 def choose(connection,task_id=None,now=None,*,task_class=None,project_exclusive=False):
     global _BURST
     now=time.time() if now is None else now
+    expire_queued(connection,now)
     rows=connection.execute("SELECT t.*,e.task_class,e.policy_blob FROM tasks t LEFT JOIN ai_task_execution e ON e.task_id=t.id WHERE t.status='queued' AND (e.next_eligible_at IS NULL OR e.next_eligible_at<=?)"+
         (' AND t.id=?' if task_id else '')+' ORDER BY t.created_at,t.id',(now,task_id) if task_id else (now,)).fetchall()
     if project_exclusive:

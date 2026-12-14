@@ -117,7 +117,7 @@ export default function ResearchBriefEditor({ project, onSave }: { project: any;
     event.preventDefault(); if (saving || command.busy || awaitingHandle) return;
     setSaving(true);
     try {
-      const ok = await onSave({ title: draft.title, target_words: Number(draft.target_words), budget: Number(draft.budget),
+      const ok = await onSave({ title: draft.title, budget: Number(draft.budget),
         brief: { ...project.brief, ...Object.fromEntries([...researchFields, ...personalFields].map(([, key]) => [key, draft[key]])) } });
       if (ok) persist(null);
     } finally { setSaving(false); }
@@ -149,7 +149,7 @@ export default function ResearchBriefEditor({ project, onSave }: { project: any;
     <label className="field"><span>论文题目</span><input name="title" required maxLength={300} value={draft.title} onChange={event => change('title', event.target.value)} /></label>
     <div className="form-grid">{researchFields.map(([label, key]) => <label className="field" key={key}><span>{label}</span><textarea aria-label={label} name={key} rows={4} value={draft[key]} onChange={event => change(key, event.target.value)} /></label>)}</div>
     <div className="form-grid">{personalFields.map(([label, key]) => <label className="field" key={key}><span>{label}</span><input name={key} value={draft[key]} onChange={event => change(key, event.target.value)} /></label>)}
-      <label className="field"><span>目标字数</span><input type="number" name="target_words" value={draft.target_words} onChange={event => change('target_words', event.target.value)} /></label>
+      <label className="field"><span>目标字数</span><output>{project.target_words} 字 · 在提纲的篇幅预算中调整</output></label>
       <label className="field"><span>API 项目预算</span><input type="number" step="0.01" name="budget" value={draft.budget} onChange={event => change('budget', event.target.value)} /></label>
     </div>
     <button className="btn primary" type="submit" disabled={saving || command.busy || awaitingHandle}><Save size={15} />{saving ? '正在保存…' : '保存简报'}</button>

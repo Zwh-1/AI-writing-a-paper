@@ -52,7 +52,7 @@ def validate_execution(body):
     return checker,value,operations
 
 def infer(statement,scope='global'):
-    text=statement.replace(' ','');result={'checker':'manual','value':None,'rule_key':'','scope':scope}
+    text=re.sub(r'\s+','',statement);result={'checker':'manual','value':None,'rule_key':'','scope':scope}
     def number(raw):
         if raw.isdigit():return int(raw)
         vals={'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10}

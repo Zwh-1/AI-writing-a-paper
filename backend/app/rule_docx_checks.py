@@ -125,12 +125,22 @@ def check(path,fmt,section_index=None):
             item=borders.find(qn('w:'+edge)) if borders is not None else None
             actual=float(item.get(qn('w:sz')))/8 if item is not None and item.get(qn('w:sz')) else None
             add('table.'+edge+'.points',actual,table_style['outer_rule_points'],{'table':index,'component':'table_body'})
+        raw_rows=list(table._tbl.tr_lst);header_count=0
+        for raw_row in raw_rows:
+            marker=raw_row.find(qn('w:trPr')+'/'+qn('w:tblHeader'))
+            if marker is None or marker.get(qn('w:val'),'true') in ('0','false','off'):break
+            header_count+=1
         for ri,row in enumerate(table.rows):
             for ci,cell in enumerate(row.cells):
                 for pi,para in enumerate(cell.paragraphs):inspect(para,{k:v for k,v in table_style.items() if k not in {'bold','alignment','first_line_chars'}},{'table':index,'row':ri,'cell':ci,'paragraph':pi,'component':'table_body'})
-                if ri==0 and 'header_rule_points' in table_style:
-                    edge=cell._tc.find(qn('w:tcPr')+'/'+qn('w:tcBorders')+'/'+qn('w:bottom'))
-                    add('table.header.points',float(edge.get(qn('w:sz')))/8 if edge is not None else None,table_style['header_rule_points'],{'table':index,'cell':ci})
+        if 'header_rule_points' in table_style:
+            if not header_count:add('table.header.points',0,table_style['header_rule_points'],{'table':index,'reason':'missing_contiguous_header'})
+            else:
+                for ci,cell in enumerate(raw_rows[header_count-1].tc_lst):
+                    edge=cell.find(qn('w:tcPr')+'/'+qn('w:tcBorders')+'/'+qn('w:bottom'))
+                    try:actual=float(edge.get(qn('w:sz')))/8 if edge is not None and edge.get(qn('w:sz')) and edge.get(qn('w:val'))=='single' else 0
+                    except (TypeError,ValueError):actual=0
+                    add('table.header.points',actual,table_style['header_rule_points'],{'table':index,'row':header_count-1,'cell':ci})
     if components.get('table_continuation'):
         checks.append({'key':'table.continuation_pagination','result':'unknown','method':'requires_rendered_page_boundary','reason':'跨页续表位置和编号需核对最终分页，不以OOXML重复表头替代分页验证'})
     return {'checks':checks,'pass':sum(c['result']=='pass' for c in checks),'fail':sum(c['result']=='fail' for c in checks),'unknown':sum(c['result']=='unknown' for c in checks),'artifact_sha256':hashlib.sha256(path.read_bytes()).hexdigest()}

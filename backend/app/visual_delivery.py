@@ -114,11 +114,11 @@ def svg_pdf(data,width_mm):
     from reportlab.lib.colors import toColor
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-    root=etree.fromstring(data);_,_,width,height=map(float,root.get('viewBox').split())
+    root=etree.fromstring(data);origin_x,origin_y,width,height=map(float,root.get('viewBox').split())
     scale=width_mm*72/25.4/width;stream=io.BytesIO()
     canvas=Canvas(stream,pagesize=(width*scale,height*scale))
     if 'STSong-Light' not in pdfmetrics.getRegisteredFontNames():pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
-    canvas.translate(0,height*scale);canvas.scale(scale,-scale)
+    canvas.translate(0,height*scale);canvas.scale(scale,-scale);canvas.translate(-origin_x,-origin_y)
     for node in root:
         tag=etree.QName(node).localname
         canvas.saveState()

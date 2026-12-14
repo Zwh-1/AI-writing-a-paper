@@ -218,5 +218,10 @@ def code_projection(pid,query='',limit=60):
     if not snapshot:return {'nodes':[],'edges':[],'snapshot_id':None,'scope':'no_target_snapshot'}
     rows=db.rows('SELECT * FROM code_units WHERE project_id=? AND snapshot_id=? ORDER BY relative_path,line_start LIMIT 5000',(pid,snapshot))
     chosen=sorted(rows,key=lambda r:-relevance(r['symbol']+' '+r['relative_path'],query))[:limit];ids={r['id'] for r in chosen}
-    edges=[r for r in db.rows('SELECT * FROM code_edges WHERE snapshot_id=?',(snapshot,)) if r['from_unit_id'] in ids and r['to_unit_id'] in ids][:100]
+    if ids:
+        selected=db.dumps(sorted(ids))
+        edges=db.rows('SELECT * FROM code_edges WHERE from_unit_id IN (SELECT value FROM json_each(?)) '
+                      'AND to_unit_id IN (SELECT value FROM json_each(?)) AND snapshot_id=? LIMIT 100',
+                      (selected,selected,snapshot))
+    else:edges=[]
     return {'nodes':chosen,'edges':edges,'snapshot_id':snapshot,'scope':'target_snapshot_code_structure_not_runtime_proof','truncated':len(rows)>limit}

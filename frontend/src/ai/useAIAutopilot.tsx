@@ -11,6 +11,7 @@ import { api, send } from "../client";
 import { useSourceBillingGate } from "../workspace/SourceWorkspace";
 import type { Row } from "../workspace/types";
 import { availableBudget } from "./autopilotBudget";
+import { useAutopilotStream } from "./useAutopilotStream";
 
 export type AIDomain = "materials" | "rules";
 export type Coverage = {
@@ -20,6 +21,8 @@ export type Coverage = {
   ai_percent: number;
   automatic_percent: number;
   target_met: boolean;
+  unread_visual_pages?: number;
+  coverage_complete?: boolean;
 };
 export type AIException = {
   kind: "material" | "rule";
@@ -39,11 +42,13 @@ export type AIException = {
   };
 };
 export type AutopilotReport = {
+  target_met?: boolean;
   materials: Coverage;
   rules: Coverage;
   extraction?: Coverage;
   exceptions: AIException[];
   exception_count: number;
+  completion_gaps?: { target_percent: number; materials_remaining: number; rules_remaining: number; original_comparison_rules: number; sources_remaining: number; unread_visual_pages: number; reasons: { reason: string; count: number }[] };
   tasks: Row[];
   policy: Row;
   budget: {
@@ -56,6 +61,7 @@ export type AutopilotReport = {
     pending_bill_reserved?: number;
   };
   pricing?: Row;
+  original_review?: { configured: boolean; model?: string; supports_images: boolean; pricing_ready: boolean; probe: { ready?: boolean; reason?: string; http_status?: number } };
   model_ready: boolean;
   note: string;
 };
@@ -63,7 +69,7 @@ export const taskStatusLabels: Record<string, string> = {
   queued: "等待执行",
   running: "正在自动处理",
   succeeded: "本轮处理已完成",
-  incomplete: "处理结果已保存",
+  incomplete: "本轮尚未完成，已有结果已保存",
   budget_blocked: "等待预算核对",
   outcome_unknown: "远端结果待核实",
   failed: "本轮处理遇到问题",
@@ -77,6 +83,7 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
   const [pending, setPending] = useState<string | null>(null),
     [budget, setBudget] = useState(0);
   const [message, setMessage] = useState("");
+  const [originalReviewBudget, setOriginalReviewBudget] = useState(5);
   const [autoPublish, setAutoPublish] = useState(true),
     [followImports, setFollowImports] = useState(true);
   const initialized = useRef(false),
@@ -96,10 +103,14 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
   const updated = useRef(onUpdated);
   updated.current = onUpdated;
   const request = useRef<AbortController | null>(null);
-  const load = useCallback(async () => {
+  const flight = useRef<{ pid: string; promise: Promise<void>; controller: AbortController } | null>(null);
+  const load = useCallback((force = false) => {
+    if (!force && flight.current?.pid === pid && !flight.current.controller.signal.aborted)
+      return flight.current.promise;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
+    const promise = (async () => {
     try {
       const value: AutopilotReport = await api(
         `/projects/${pid}/ai-autopilot`,
@@ -134,11 +145,16 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
       signature.current = next;
     } catch (failure) {
       if (!controller.signal.aborted) setLoadError((failure as Error).message);
+    } finally {
+      if (flight.current?.controller === controller) flight.current = null;
     }
+    })();
+    flight.current = { pid, promise, controller };
+    return promise;
   }, [pid]);
+  useEffect(() => () => request.current?.abort(), [pid]);
   useEffect(() => {
     void load();
-    return () => request.current?.abort();
   }, [load, tick]);
   const active = data?.tasks.find((task) =>
     ["queued", "running"].includes(task.status),
@@ -156,6 +172,7 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
       clearTimeout(timer);
     };
   }, [active?.id, load]);
+  const live = useAutopilotStream(pid, active?.id ?? data?.tasks[0]?.id, () => { void load(true); updated.current(); });
   const perform = async (name: string, work: () => Promise<any>) => {
     if (actionLock.current) return;
     actionLock.current = true;
@@ -164,7 +181,10 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
     setMessage("");
     try {
       const result = await work();
-      await load();
+      if (result?.id && result?.status) setData(previous => previous && ({
+        ...previous, tasks: [result, ...previous.tasks.filter(task => task.id !== result.id)],
+      }));
+      await load(true);
       if (result?.message) setMessage(result.message);
       updated.current();
     } catch (failure) {
@@ -205,6 +225,9 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
       setError("");
       setBudget(available);
     },
+    originalReviewBudget,
+    setOriginalReviewBudget,
+    reviewOriginals: () => perform("originals", () => send(`/projects/${pid}/ai-autopilot/repair-exceptions`, { original_review: true, original_review_budget: originalReviewBudget })),
     autoPublish,
     setAutoPublish,
     followImports,
@@ -213,6 +236,7 @@ function useController(pid: string, tick: number, onUpdated: () => void) {
     available,
     canStart,
     billingGate,
+    live,
     load,
     start: () => {
       if (canStart)

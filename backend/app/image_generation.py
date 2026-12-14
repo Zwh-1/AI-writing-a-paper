@@ -15,7 +15,8 @@ router=APIRouter()
 PROFILE='image-generation'
 MODEL='gpt-image-2'
 DEFAULT={'base_url':'https://api.hanhegufei.online','model':MODEL,'size':'2048x1152','quality':'high',
-         'timeout_seconds':600,'max_request_cost':2.0,'image_price':None,'currency':'USD'}
+         'timeout_seconds':600,'max_request_cost':2.0,'image_price':None,'currency':'USD',
+         'default_method':'chatgpt','fallback_method':'structured','chatgpt_failure_limit':5}
 SIZES={'2048x1152','1152x2048','1536x1536','1536x1024','1024x1536','1024x1024'}
 
 class ImageResponseError(ValueError):
@@ -45,6 +46,8 @@ def save_settings(body:dict):
     if not isinstance(supplied,dict):raise HTTPException(422,'生图接口设置须为对象')
     if supplied.get('model',MODEL)!=MODEL:raise HTTPException(422,'本生图接口固定使用 gpt-image-2')
     cfg={**config(),**{k:v for k,v in supplied.items() if k in DEFAULT},'model':MODEL}
+    from .image_policy import validate_settings
+    validate_settings(cfg)
     if not isinstance(cfg['base_url'],str):raise HTTPException(422,'请填写生图 API 基础地址')
     url=urlsplit(cfg['base_url'].strip())
     if url.scheme!='https' or not url.hostname or url.username or url.password or url.query or url.fragment:
@@ -110,7 +113,8 @@ def enqueue_image(pid,body:dict):
 @router.post('/projects/{pid}/paper-visuals/image-brief')
 def preview_brief(pid,body:dict):
     payload=_prepare(pid,body)
-    return {'brief':payload['image_brief'],'prompt':payload['prepared_prompt'],'paid_request':False}
+    return {'brief':payload['image_brief'],'prompt':payload['prepared_prompt'],'paid_request':False,'prompt_checks':payload['prompt_checks'],
+            'review_request_count':int(payload['quality_review_enabled'])}
 
 
 @router.get('/projects/{pid}/paper-visuals/positions/{sid}')
@@ -176,7 +180,17 @@ def _prepare(pid,body):
     if context.get('source_asset_version_id'):payload['reference_asset_version_id']=context['source_asset_version_id']
     from .image_briefs import build,prompt
     payload['image_brief']=build(pid,payload)
-    payload['prepared_prompt']=prompt(payload['image_brief'])
+    from .visual_quality import GUIDANCE,prompt_check,require_prompt,review_available,target_context
+    payload['target_context']=target_context(pid,payload)
+    payload['prepared_prompt']=prompt(payload['image_brief'])+'\n目标章节与小节：'+db.dumps(payload['target_context'])+'\n'+GUIDANCE
+    payload['prompt_checks']=prompt_check(payload,payload['prepared_prompt'])
+    require_prompt(payload['prompt_checks'])
+    payload['quality_review_enabled']=review_available(True)
+    from .image_policy import policy
+    from .visual_generation import digest
+    payload['image_policy']=policy(cfg)
+    if body.get('method')=='image':payload['image_policy']['fallback_method']='none'
+    payload['image_config_hash']=digest(cfg)
     return payload
 
 
@@ -250,6 +264,11 @@ def generate(task):
 
 
 def _generate(task):
+    from .image_policy import generate
+    return generate(task,_generate_once)
+
+
+def _generate_once(task):
     from .paper_visuals import check_context,source_context,_asset_result
     payload=db.loads(task['payload'],{});pid=task['project_id'];context=payload['source_context']
     from .figure_standards import assert_ai_allowed,metadata as figure_metadata
@@ -258,10 +277,19 @@ def _generate(task):
     if not payload.get('image_brief'):payload=_prepare(pid,payload)
     assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
     cfg,key=snapshot();check_context(pid,context)
+    def check_writing_sources():
+        if 'image_source_manifest' in payload:
+            tasks._validate_model_source_inputs(pid,payload['image_source_manifest'])
+            tasks._validate_model_presend(task,payload['image_source_manifest'])
+    check_writing_sources()
     from .expense_evidence import resolve_config,preflight
     cfg=resolve_config(pid,cfg,key)
     if cfg['currency']!=provider.config().get('currency','USD'):raise BudgetExceeded('生图费用币种与项目预算币种不同')
     prompt=_prompt(pid,payload);reference=None
+    from .visual_quality import prompt_check,require_prompt,assert_target
+    assert_target(pid,payload)
+    before=prompt_check(payload,prompt)
+    require_prompt(before)
     reference_mode=payload['image_brief'].get('reference_mode','legacy')
     if payload.get('source_artifact_id') and reference_mode!='structure_generate':
         asset=_input_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))
@@ -278,7 +306,7 @@ def _generate(task):
         'credential_hash':key_hash(key),'operation':'image_edit' if reference is not None else 'image_generate',
         'visual_context':context,'prompt_blob':security.put_blob(prompt.encode('utf-8')),
         'outgoing_context_hash':hashlib.sha256(prompt.encode()).hexdigest(),'source_artifact_id':payload.get('source_artifact_id'),
-        'image_brief':payload['image_brief']}
+        'image_brief':payload['image_brief'],'image_route_key':payload.get('image_route_key')}
     from .task_agents import bind_manifest
     manifest=bind_manifest(task,manifest)
     if reference is not None:manifest['reference_blob']=security.put_blob(reference)
@@ -298,12 +326,14 @@ def _generate(task):
         assert_ai_allowed(pid,payload.get('figure_purpose','design_schematic'))
         assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
         check_context(pid,context)
+        check_writing_sources()
         if payload.get('source_artifact_id'):_input_asset(pid,payload['source_artifact_id'],payload.get('reference_asset_version_id'))
         if payload.get('visual_scope'):
             from .visual_actions import assert_inputs
             assert_inputs(pid,payload)
         tasks.event(task['id'],'正在使用 gpt-image-2 '+('修改图片' if reference is not None else '生成图片'),45)
-        db.execute("UPDATE generation_runs SET status='sent' WHERE id=?",(identity,));sent=True
+        manifest['image_api_attempted']=True
+        db.execute("UPDATE generation_runs SET status='sent',manifest=? WHERE id=?",(db.dumps(manifest),identity));sent=True
         with provider.request_scope(cfg,key):data=request_image(cfg,key,prompt,reference)
         received=True
         manifest['response_evidence']=data.get('_response_evidence',{})
@@ -315,6 +345,7 @@ def _generate(task):
         manifest['image_output_quality']=image_quality
         alignment_status='pending_human_review';alignment_message='需逐项核对图片与目标段落'
         try:
+            assert_target(pid,payload)
             assert_current(pid,payload['image_brief'],strict_revision=not bool(payload.get('visual_scope')))
             if payload.get('visual_scope'):assert_inputs(pid,payload)
         except HTTPException as error:
@@ -325,12 +356,17 @@ def _generate(task):
         metadata={'generator':'paper-image-v1','render_engine':MODEL,'renderer_version':'gpt-image-2-v1','spec':spec,**figure_metadata(pid,payload),
                   'egress':'selected_content','source_revision_ids':context['revision_ids'],'parent_artifact_id':payload.get('source_artifact_id'),
                   'media_type':'image/png','width':size[0],'height':size[1],'requested_size':cfg['size'],'quality':cfg['quality'],
-                  'image_output_quality':image_quality,
+                  'image_output_quality':image_quality,'explanation':payload.get('explanation',''),
+                  'source_spec':payload.get('current_spec'),
                   'generation_run_id':identity,'task_id':task['id'],'prompt_blob':manifest['prompt_blob'],
                   'revised_prompt':revised if isinstance(revised,str) else None,'image_brief':payload['image_brief'],
                   'alignment_status':alignment_status,'alignment_message':alignment_message,'prompt_version':payload['image_brief']['version']}
+        if task.get('kind') in ('write','write_paper','agent_step'):metadata['writing_task_id']=task['id']
         if payload.get('visual_scope') is not None:metadata['visual_scope']=payload['visual_scope']
         if payload.get('reference_asset_version_id'):metadata['parent_asset_version_id']=payload['reference_asset_version_id']
+        if payload.get('target_context'):metadata['visual_target']=payload['target_context']
+        from .visual_quality import attach
+        attach(metadata,png,sha,before)
         aid=db.uid()
         with db.transaction():
             db.execute('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)',(aid,pid,payload['title'],'figure',sha,db.dumps(metadata),db.now()))
@@ -345,10 +381,14 @@ def _generate(task):
         received=received or isinstance(error,ImageResponseError)
         before_send=isinstance(error,(httpx.ConnectError,httpx.ConnectTimeout))
         unknown=sent and not received and not before_send and (not isinstance(error,provider.ProviderError) or error.unknown)
+        manifest['image_safe_failure']=bool(sent and (before_send or provider.safe_fallback_failure(error)))
         status='completed_invalid' if received else 'failed_before_send' if not sent or before_send else 'outcome_unknown' if unknown else 'rejected'
         # A received response may be charged even when its image bytes are invalid.
         db.execute('UPDATE generation_runs SET status=?,error=?,manifest=? WHERE id=?',(status,security.redact(str(error).replace(key,'[已隐藏密钥]')),db.dumps(manifest),identity))
-        if isinstance(error,httpx.RequestError):raise provider.ProviderError('生图连接失败' if before_send else '生图请求已发送，远端结果未知；请核对后重试',unknown=unknown) from error
+        if isinstance(error,httpx.RequestError):
+            failure=provider.ProviderError('生图连接失败' if before_send else '生图请求已发送，远端结果未知；请核对后重试',unknown=unknown)
+            failure.safe_failure=before_send
+            raise failure from error
         raise
     finally:
         provider._CLIENT_REQUEST_ID.reset(trace_token)

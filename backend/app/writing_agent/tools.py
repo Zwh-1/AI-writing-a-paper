@@ -156,7 +156,7 @@ def _execute(pid,step_id,name,arguments,call_id,snapshot_id):
             for entry in data.get('primary_evidence',[]):
                 ref=entry.get('source_ref',{});kind=ref.get('type');observed=None
                 if kind=='unit':
-                    observed=evidence.sync_unit(pid,ref['id'],{'before':0,'after':0,'max_chars':maximum})
+                    observed=evidence.sync_unit(pid,ref['id'],{'before':1,'after':1,'max_chars':maximum})
                 elif kind=='source':observed=evidence.sync_source(pid,ref['id'],'literature')
                 elif kind=='reading':observed=evidence.sync_reading(pid,ref['id'])
                 elif kind=='evidence':observed=evidence.get(pid,ref['id'],True)

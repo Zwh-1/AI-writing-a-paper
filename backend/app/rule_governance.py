@@ -27,7 +27,7 @@ def local_candidates(source):
     flowing=source.get('method')=='windows_ocr' or str(source.get('source_file','')).lower().endswith('.pdf')
     for _,_,line in units(source['text'],flowing):
         line=line.strip()
-        if 8<=len(line)<=12000 and DIRECTIVE.search(line) and DOMAIN.search(line):
+        if 8<=len(line)<=12000 and DIRECTIVE.search(re.sub(r'\s+','',line)) and DOMAIN.search(re.sub(r'\s+','',line)):
             result.append({'source_id':source['id'],'quote':line,'statement':line,'modality':'pending','scope':'global','category':'content'})
     return result
 
@@ -35,36 +35,38 @@ def local_candidates(source):
 def review_one(rule,source,policy,semantic=False,evidence=None):
     from .rule_ai import exact_quote
     from .rule_text_integrity import inspect_rule
-    statement=rule['statement'].strip()
+    statement=rule['statement'].strip();signal=re.sub(r'\s+','',statement)
     if source.get('source_file','').startswith('MCP规则候选-'):return 'needs_resolution',{},['工具提取文本不是原出处，需关联真实原件或由用户明确新增要求']
     origin=db.loads(source.get('locator'),{}).get('extraction_origin') or source.get('method')
     if origin in {'windows_ocr','unverified_image_transcript','visual_transcription'}:
         return 'needs_resolution',{},['原图文字观察尚未逐字核对，不能仅凭OCR字面表达自动确认规范']
+    if source.get('source_kind') in ('grading_criteria','research_publication','writing_sample'):
+        return 'conditional_reference',{},['来源类型 '+source['source_kind']+' 保留为有来源的条件参考，未推定为本项目通用写作要求']
     integrity=inspect_rule(rule,source)
     if integrity['needs_attention']:return 'needs_resolution',{},[integrity['issue'],'条款完整性尚未通过，不按片段自动确认或归档']
     if rule['modality'] in ('example','counterexample'):
         return 'example',{},['保留原有正反例分类，不作为论文约束启用']
     rubric=bool(re.search(r'等级|评分|评价',source.get('source_file','')))
-    if GRADE.search(statement):
+    if GRADE.search(signal):
         return 'conditional_reference',{},['评分等级或评价指标保留为条件参考；未推定本项目必须达到某一等级']
     quote=exact_quote(source['text'],evidence if semantic and evidence is not None else statement)
     if quote is None:return 'needs_resolution',{},['表述并非原文逐字条款，保留自动复核；未以相似度冒充证据']
     position=source['text'].find(quote);context=source['text'][max(0,position-80):position+len(quote)]
-    if EXAMPLE.search(context):
+    if EXAMPLE.search(re.sub(r'\s+','',context)):
         return 'example',{},['保留正反例，不作为论文约束自动启用']
-    if not semantic and (not DIRECTIVE.search(statement) or not DOMAIN.search(statement)):
+    if not semantic and (not DIRECTIVE.search(signal) or not DOMAIN.search(signal)):
         return 'knowledge',{},['知识说明或缺少明确规范表达，不作为硬性要求']
     from .rule_applicability import reference_use
     special=reference_use(statement)
     if special:return 'conditional_reference',{},[special[1]]
-    if len(statement)>280 or CONDITIONAL.search(statement):
+    if len(statement)>280 or CONDITIONAL.search(signal):
         return 'needs_resolution',{},['复杂条件或多段要求需要局部复核']
     if db.one('SELECT expression FROM rule_conditions WHERE rule_id=?',(rule['id'],)):
         return 'needs_resolution',{},['保留已有适用条件，交由局部复核']
     selected_authority=authority(rule['project_id'],source,policy,rule)
     if selected_authority=='reference':return 'knowledge',{},['该来源按项目政策仅作知识参考']
     inferred=rule_engine.infer(statement,rule['scope'])
-    modality='recommended' if re.search(r'建议|宜|可以',statement) or selected_authority!='binding' or not DIRECTIVE.search(statement) else 'mandatory'
+    modality='recommended' if re.search(r'建议|宜|可以',signal) or selected_authority!='binding' or not DIRECTIVE.search(signal) else 'mandatory'
     reasons=['原文依据可逐字定位，语义审核保留数字、否定与限定条件' if semantic else '条款逐字存在于当前原文，保留数字、否定与限定条件','来源为约束依据' if selected_authority=='binding' else '课程资料按建议启用，未推定为学校强制要求']
     category='format' if inferred['checker']=='format_value' else rule['category']
     return 'machine_verified',{'state':'machine_verified','modality':modality,'scope':inferred['scope'],'checker':inferred['checker'],'rule_key':inferred['rule_key'],'value':db.dumps(inferred['value']),'category':category},reasons
@@ -79,7 +81,7 @@ def review_project(pid,source_ids=None):
     from .rule_generations import visible
     policy=source_policy(pid);counts={};changed=[]
     selected=set(source_ids) if source_ids is not None else None
-    sources={s['id']:s for s in db.rows("SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 AND f.role='rules' AND f.status='ready' AND (p.id IS NULL OR p.review_state!='not_applicable')",(pid,))}
+    sources={s['id']:s for s in db.rows("SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,sp.kind AS source_kind,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN file_source_profiles sp ON sp.file_id=f.id LEFT JOIN pages p ON p.id=s.page_id WHERE f.project_id=? AND f.active=1 AND f.role='rules' AND f.status='ready' AND (p.id IS NULL OR p.review_state!='not_applicable')",(pid,))}
     for rule in visible(pid,db.rows("SELECT * FROM rules WHERE project_id=? AND state IN ('candidate','machine_verified','reference_only') ORDER BY created_at,id",(pid,))):
         sid=rule['source_id']
         if selected is not None and sid not in selected:continue
@@ -88,6 +90,8 @@ def review_project(pid,source_ids=None):
         from .rule_text_integrity import inspect_rule
         complete=not inspect_rule(rule,source)['needs_attention']
         prior=db.one('SELECT * FROM rule_decisions WHERE rule_id=? AND restored=0 ORDER BY id DESC LIMIT 1',(rule['id'],))
+        if source.get('source_kind') in ('grading_criteria','research_publication','writing_sample') and prior and ('来源类型 '+source['source_kind']) not in prior['reasons']:prior=None
+        if prior and rule['checker']=='manual' and rule_engine.infer(rule['statement'],rule['scope'])['checker']!='manual' and not db.setting('rule_human_overlay:'+pid+':'+rule['id']):prior=None
         if complete and prior and prior['source_hash']==source_hash(source) and db.loads(prior['after_row'])==rule and rule['state']=='candidate' and prior['outcome'] in ('knowledge','example','conditional_reference'):
             db.execute("UPDATE rules SET state='reference_only' WHERE id=?",(rule['id'],))
             after=db.one('SELECT * FROM rules WHERE id=?',(rule['id'],))
@@ -162,13 +166,16 @@ def restore(pid,decision_id):
 
 def machine_valid(rule):
     row=db.one('SELECT * FROM rule_decisions WHERE rule_id=? AND restored=0 ORDER BY id DESC LIMIT 1',(rule['id'],))
-    source=db.one('SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=?',(rule['source_id'],))
+    source=db.one('SELECT s.*,f.sha256 AS file_sha256,f.name AS source_file,sp.kind AS source_kind,p.text AS page_text FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN file_source_profiles sp ON sp.file_id=f.id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=?',(rule['source_id'],))
     return machine_matches(rule,row,source)
 
 
 def machine_matches(rule,row,source,receipt_snapshot=None,signature_inputs=None):
     if not row or row['outcome']!='machine_verified':return False
     if not source or row['source_hash']!=source_hash(source):return False
+    if source.get('source_kind') in ('grading_criteria','research_publication','writing_sample'):return False
+    from .rule_source_context import requires_original_comparison
+    if requires_original_comparison(source):return False
     from .rule_text_integrity import inspect_rule
     if inspect_rule(rule,source)['needs_attention']:return False
     from . import ai_autopilot as auto
@@ -211,23 +218,47 @@ def page_hash(page):return hashlib.sha256(db.dumps([page['text'],[(s['id'],sourc
 
 def page_covered(page):
     row=db.one('SELECT * FROM rule_page_checks WHERE page_id=?',(page['id'],))
+    from .rule_extraction_coverage import VERSION as coverage_version
+    from .material_visual_coverage import unread_pages
+    if any(p['page_id']==page['id'] for p in unread_pages(page['file_id'])):return False
+    if row and (row['method']=='complete_source_work_items' or row['method'].startswith('document-rule')) and not row['method'].endswith(':'+coverage_version):return False
     return bool(row and row['outcome']=='machine_covered' and row['content_hash']==page_hash(page))
 
 
-def update_page_coverage(pid):
+def update_page_coverage(pid,task=None):
     from .rule_pipeline import source_scope
-    grouped={}
-    for source in source_scope(pid):grouped.setdefault(source['page_id'],[]).append(source)
-    for page_id,sources in grouped.items():
-        if not page_id:continue
-        complete=True
-        for source in sources:
-            rows=db.rows("SELECT part_start,part_end FROM rule_work_items WHERE project_id=? AND source_id=? AND source_hash=? AND state IN ('completed_empty','completed_with_rules') ORDER BY part_start",(pid,source['id'],source_hash(source)))
-            end=0
-            for row in rows:
-                if row['part_start']>end:break
-                end=max(end,row['part_end'])
-            if end<len(source['text']):complete=False;break
-        if complete:
-            page=db.one('SELECT * FROM pages WHERE id=?',(page_id,))
-            if page and page['text'].strip():db.execute('INSERT OR REPLACE INTO rule_page_checks VALUES(?,?,?,?,?)',(page_id,page_hash(page),'complete_source_work_items','machine_covered',db.now()))
+    from .rule_extraction_coverage import VERSION as coverage_version,current_receipt
+    # One projection per table keeps large workspaces off thousands of separate
+    # connections, without holding a write transaction over the whole project.
+    with db.read_session():
+        grouped={}
+        for source in source_scope(pid):
+            if source['page_id']:grouped.setdefault(source['page_id'],[]).append(source)
+        if not grouped:return
+        page_ids=db.dumps(list(grouped))
+        work={}
+        for row in db.rows("SELECT source_id,source_hash,part_start,part_end,result FROM rule_work_items WHERE project_id=? AND state IN ('completed_empty','completed_with_rules') ORDER BY part_start",(pid,)):
+            if current_receipt(row):work.setdefault((row['source_id'],row['source_hash']),[]).append(row)
+        pages={p['id']:p for p in db.rows('SELECT id,text FROM pages WHERE id IN (SELECT value FROM json_each(?))',(page_ids,))}
+        page_sources={}
+        for source in db.rows('SELECT s.*,f.sha256 AS file_sha256 FROM sources s JOIN files f ON f.id=s.file_id WHERE s.page_id IN (SELECT value FROM json_each(?)) ORDER BY s.id',(page_ids,)):
+            page_sources.setdefault(source['page_id'],[]).append((source['id'],source_hash(source)))
+        progress=None
+        if task:
+            from .ai_autopilot_progress import PreparationProgress
+            progress=PreparationProgress(task,'核对原页覆盖',len(grouped),35)
+        for index,(page_id,sources) in enumerate(grouped.items(),1):
+            if progress:progress.update(index)
+            complete=True
+            for source in sources:
+                end=0
+                for row in work.get((source['id'],source_hash(source)),[]):
+                    if row['part_start']>end:break
+                    end=max(end,row['part_end'])
+                if end<len(source['text']):complete=False;break
+            page=pages.get(page_id)
+            if complete and page and page['text'].strip():
+                fingerprint=hashlib.sha256(db.dumps([page['text'],page_sources.get(page_id,[])]).encode()).hexdigest()
+                db.execute('INSERT OR REPLACE INTO rule_page_checks VALUES(?,?,?,?,?)',(page_id,fingerprint,'complete_source_work_items:'+coverage_version,'machine_covered',db.now()))
+            elif not complete:
+                db.execute("DELETE FROM rule_page_checks WHERE page_id=? AND method LIKE 'complete_source_work_items%'",(page_id,))

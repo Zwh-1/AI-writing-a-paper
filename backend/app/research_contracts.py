@@ -88,5 +88,6 @@ MODELS = {'note':Note,'agent':Agent,'conversation':Conversation,'message':Messag
 
 def validate_record(kind, data):
     if kind not in MODELS or not isinstance(data,dict):raise HTTPException(422,'研究记录类型或内容无效')
-    try:return MODELS[kind].model_validate(data).model_dump(exclude_unset=True)
+    # Investigation readers need stable optional fields, even for topic-only creates.
+    try:return MODELS[kind].model_validate(data).model_dump(exclude_unset=kind!='investigation')
     except ValidationError as error:raise HTTPException(422,{'code':'INVALID_RESEARCH_RECORD','message':'研究记录字段类型无效','fields':[{'loc':list(e['loc']),'type':e['type']} for e in error.errors()]}) from error

@@ -1,3 +1,7 @@
+import {CitationReviewPanel} from "../citations/CitationPlanning";
+import {ContextPreview} from '../writing/WritingContext';
+import {RecentWriting} from '../writing/WritingPreview';
+import {submitWriting} from '../writing/submission';
 import { listenWorkspace } from "../workspace/WorkspaceContext";
 import SourceViewer from "../materials/SourceViewer";
 import RichEditor from "./ThesisEditor";
@@ -38,6 +42,7 @@ export default function Writing() {
     error: sectionsError,
     reload: reloadSections,
   } = useLoad("/projects/" + pid + "/sections", tick);
+  const [contextRequest,setContextRequest]=useState<Row|null>(null);
   const [sid, setSidRaw] = useState(
     new URLSearchParams(window.location.search).get("section") ||
       localStorage.getItem("paper_section") ||
@@ -161,6 +166,13 @@ export default function Writing() {
     );
   return (
     <>
+      {contextRequest && contextRequest.pid===pid && contextRequest.section_id===sid && <ContextPreview pid={pid} body={contextRequest} onClose={()=>setContextRequest(null)}
+        onSubmit={async request=>{
+          const session=await ensureInvestigation(pid,{topic:request.instruction.trim()||request.title,section_id:sid,goal:'quick_write'});
+          const {title:_,pid:_pid,...inputs}=request;
+          await submitWriting(pid,sid,{...investigationRequest(session),...inputs});
+          notify('写作任务已创建，完成后可在任务中心核对来源和候选稿');refresh();
+        }}/>}
       <PageTitle
         title="正文编辑"
         workspace="editor"
@@ -194,6 +206,7 @@ export default function Writing() {
           </>
         }
       />
+      <CitationReviewPanel pid={pid} sectionId={sid} />
       <div className="writing-controls" aria-label="编辑布局">
         <button
           type="button"
@@ -227,6 +240,7 @@ export default function Writing() {
           专注模式
         </button>
       </div>
+      <RecentWriting pid={pid} sid={sid}/>
       <div
         className={`writing-layout ${showChapters ? "" : "without-chapters"} ${showEvidence ? "" : "without-evidence"}`}
       >
@@ -275,28 +289,8 @@ export default function Writing() {
               onSaveState={setSaveState}
               onGenerate={async (targetNodeIds: string[] = []) => {
                 const latest = await api("/sections/" + sid + "/content");
-                await act(
-                  async () => {
-                    const session = await ensureInvestigation(pid, {
-                      topic: instruction.trim() || latest.section.title,
-                      section_id: sid,
-                      goal: "quick_write",
-                    });
-                    return send("/sections/" + sid + "/writing-tasks", {
-                      ...investigationRequest(session),
-                      operation:
-                        latest.section.kind === "abstract_en"
-                          ? "translate"
-                          : operation,
-                      base_revision_id: latest.section.current_revision_id,
-                      instruction,
-                      target_node_ids: targetNodeIds,
-                    });
-                  },
-                  latest.section.kind === "abstract_en"
-                    ? "英文摘要翻译候选已创建；请在任务中心审阅后采用"
-                    : "写作任务已创建；完成后在任务中心审阅候选稿",
-                );
+                setContextRequest({pid,section_id:sid,title:latest.section.title,operation:latest.section.kind==='abstract_en'?'translate':operation,
+                  base_revision_id:latest.section.current_revision_id,instruction,target_node_ids:targetNodeIds});
               }}
               operation={
                 content.section.kind === "abstract_en" ? "translate" : operation

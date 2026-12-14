@@ -1,3 +1,4 @@
+import {CitationReviewPanel} from "../citations/CitationPlanning";
 import { useEffect, useMemo, useState } from "react";
 import {
   ClipboardCheck,
@@ -108,6 +109,7 @@ export default function Review() {
           </>
         }
       />
+      <CitationReviewPanel pid={pid} />
       <SectionTabs
         id="review"
         label="审阅检查工作区"

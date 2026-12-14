@@ -125,14 +125,49 @@ def patch(pid,fid,body:dict):
     if f['extension']!='.docx':raise HTTPException(422,'需要DOCX文件')
     output,receipt=ooxml_preserve.patch_docx(security.safe_object(f['sha256']).read_bytes(),body.get('package_sha256'),body.get('patches'),body.get('formula_patches'));new,_=parsers.register_file(pid,Path(f['name']).stem+'-保真修订.docx',output,'draft',f['egress']);security.link_derivation(new['id'],fid,'docx_preserving_patch');tasks.enqueue(pid,'parse',{'file_id':new['id']});return record(pid,'docx_preserve',{'file_id':fid},{'file_id':new['id'],**receipt})
 @router.get('/projects/{pid}/advanced/files/{fid}')
-def file_download(pid,fid):project(pid);f=file_record(pid,fid);return FileResponse(security.safe_object(f['sha256']),filename=f['name'])
+def file_download(pid,fid):
+    project(pid);f=file_record(pid,fid)
+    from .literature_library import authorize_original_download
+    f=authorize_original_download(pid,fid)
+    return FileResponse(security.safe_object(f['sha256']),filename=f['name'])
+def _preview_run(task,run_id):
+    args=(task['id'],task['project_id'])
+    sql='SELECT id,status FROM generation_runs WHERE task_id=? AND project_id=?'
+    if run_id:
+        row=db.one(sql+' AND id=?',(*args,run_id))
+        if not row:raise HTTPException(404,'调用不属于此任务')
+        return row
+    return db.one(sql+' ORDER BY created_at DESC,rowid DESC LIMIT 1',args)
+
 @router.get('/tasks/{tid}/stream')
-def stream(tid,after:int=0):
+def stream(tid,after:int=0,run_id:str|None=None):
     task=db.one('SELECT * FROM tasks WHERE id=?',(tid,))
     if not task:raise HTTPException(404,'任务不存在')
-    project(task['project_id']);row=db.one('SELECT * FROM generation_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1',(tid,))
+    project(task['project_id']);row=_preview_run(task,run_id)
     if not row:return {'chunks':[],'status':task['status'],'run_id':None}
-    return {'run_id':row['id'],'status':row['status'],'chunks':db.rows('SELECT seq,text,kind,created_at FROM stream_chunks WHERE run_id=? AND seq>? ORDER BY seq LIMIT 500',(row['id'],after)),'requires_manual_recovery':row['status']!='completed'}
+    from .writing_stream import CredentialMask
+    chunks=db.rows('SELECT seq,text,kind,created_at FROM stream_chunks WHERE run_id=? AND seq>? ORDER BY seq LIMIT 500',(row['id'],after))
+    mask=CredentialMask()
+    if chunks and mask.keys:
+        # Check the preceding suffix even when a credential spans a page boundary.
+        size=max(map(len,mask.keys))
+        prefix=''
+        if after:
+            previous=db.rows('SELECT text FROM stream_chunks WHERE run_id=? AND seq<=? AND length(text)>0 ORDER BY seq DESC LIMIT ?',
+                             (row['id'],after,size))
+            prefix=''.join(r['text'] for r in reversed(previous))[-size:]
+        text=prefix+''.join(chunk['text'] for chunk in chunks)
+        for key in mask.keys:
+            text=text.replace(key,'•'*len(key))
+        # No partial key may be committed to a browser while the next page is pending.
+        mask.feed(text)
+        if mask.pending and (row['status'] in ('pending','sent') or len(chunks)==500):
+            text=text[:-len(mask.pending)]+'•'*len(mask.pending)
+        offset=len(prefix)
+        for chunk in chunks:
+            end=offset+len(chunk['text']);chunk['text']=text[offset:end];offset=end
+    return {'run_id':row['id'],'status':row['status'],'chunks':chunks,'requires_manual_recovery':row['status']!='completed'}
+
 @router.post('/projects/{pid}/sync/operation')
 def operation(pid,body:dict):project(pid);result=synchronization.apply_operation(pid,'local',body);return __import__('fastapi.responses',fromlist=['JSONResponse']).JSONResponse(result,status_code=result['status_code'])
 @router.get('/projects/{pid}/sync/conflicts')
@@ -195,17 +230,17 @@ def stream_download(rid):
     row=db.one('SELECT * FROM generation_runs WHERE id=?',(rid,))
     if not row:raise HTTPException(404,'生成记录不存在')
     project(row['project_id']);text=''.join(r['text'] for r in db.rows('SELECT text FROM stream_chunks WHERE run_id=? ORDER BY seq',(rid,)))
-    return Response(text,media_type='text/plain',headers={'Content-Disposition':'attachment; filename="recovered-stream.txt"'})
+    return Response(security.redact_text(text),media_type='text/plain',headers={'Content-Disposition':'attachment; filename="recovered-stream.txt"'})
 
 @router.post('/tasks/{tid}/recover-stream')
-def recover_stream(tid):
+def recover_stream(tid,run_id:str|None=None):
     task=db.one('SELECT * FROM tasks WHERE id=?',(tid,))
     if not task:raise HTTPException(404,'任务不存在')
-    project(task['project_id']);run=db.one('SELECT * FROM generation_runs WHERE task_id=? ORDER BY created_at DESC LIMIT 1',(tid,))
+    project(task['project_id']);run=_preview_run(task,run_id)
     if not run:raise HTTPException(422,'尚无生成记录')
     rows=db.rows('SELECT text FROM stream_chunks WHERE run_id=? ORDER BY seq',(run['id'],));text=''.join(r['text'] for r in rows)
     if not text:raise HTTPException(422,'没有已到达的文本片段')
-    f,new=parsers.register_file(task['project_id'],'恢复片段-'+run['id']+'.txt',text.encode(),'draft','local_only')
+    f,new=parsers.register_file(task['project_id'],'恢复片段-'+run['id']+'.txt',security.redact_text(text).encode(),'draft','local_only')
     if new:tasks.enqueue(task['project_id'],'parse',{'file_id':f['id']})
     return {'file_id':f['id'],'chunks':len(rows),'network_requests':0,'automatically_accepted':False,'egress':'local_only'}
 

@@ -4,6 +4,7 @@ from collections import Counter
 from . import db,provider,security,source_payload,rule_governance
 
 VERSION='autopilot-semantic-grounding-v1'
+VALIDATION_VERSION='source-context-revalidation-v2'
 CHECKS=('numbers_preserved','negation_preserved','scope_preserved','grade_preserved','strength_preserved')
 INSTRUCTION='''补充复核任务 rules_grounding：判断候选的完整语义是否由给定原文支持，可选择多个原文单元，不能仅因不是逐字引用判失败。
 返回 {"decisions":[{"id":"给定ID","purpose":"requirement|recommendation|conditional|knowledge|example|counterexample|heading|noise|uncertain","relation":"entailed|contradicted|uncertain","evidence_ids":["给定单元ID"],"numbers_preserved":true,"negation_preserved":true,"scope_preserved":true,"grade_preserved":true,"strength_preserved":true,"reason":"说明候选与原文对应关系以及条件","confidence":0.98}]}。
@@ -63,7 +64,7 @@ def build(rule,source,fingerprint,feedback=''):
 
 def context_hash(item):
     from .ai_autopilot import digest
-    return digest([VERSION,{key:item[key] for key in ('statement','modality','authority','evidence_units')}])
+    return digest([VERSION,VALIDATION_VERSION,{key:item[key] for key in ('statement','modality','authority','evidence_units')}])
 
 
 def restore_literal_context(rule,source):
@@ -99,6 +100,7 @@ def validate(rule,source,item,decision):
     lookup={u['id']:u for u in item['evidence_units']}
     if any(i not in lookup for i in ids):raise ValueError('补充证据编号不在本次原文范围内')
     selected=[lookup[i] for i in ids];text='\n'.join(u['text'] for u in selected)
+    rebuilt=None
     for unit in selected:
         if unit.get('kind')=='tagged_table':
             from . import pdf_rule_contexts
@@ -106,7 +108,14 @@ def validate(rule,source,item,decision):
             if not file or file['id']!=source['file_id'] or file['sha256']!=unit['file_sha256'] or not security.file_allows_remote(file['id'],rule['project_id']):raise ValueError('补充表格原件或权限已变化')
             actual=next((r for r in pdf_rule_contexts.extract(file) if r['id']==unit['id']),None)
             if not actual or actual['text']!=unit['text'] or actual['grade']!=unit['grade']:raise ValueError('补充表格内容与原件不一致')
-        elif not exact_quote(source['text']+'\n'+(source.get('page_text') or ''),unit['text']):raise ValueError('补充依据不能在当前来源定位')
+        elif not exact_quote(source['text']+'\n'+(source.get('page_text') or ''),unit['text']):
+            # model_context reconstructs complete observations and original-slide
+            # notes; those may legitimately span several stored source slices.
+            # Rebuild from the current file and page, never trust caller text.
+            if rebuilt is None:rebuilt={u['id']:u for u in units(source,rule['statement'])}
+            actual=rebuilt.get(unit['id'])
+            if not actual or actual['text']!=unit['text'] or actual.get('kind')!=unit.get('kind'):
+                raise ValueError('补充依据不能在当前来源定位')
     claimed=numbers(rule['statement']);available=numbers(text)
     for (value,unit),count in claimed.items():
         candidates=sum(n for (v,u),n in available.items() if v==value and (u==unit or not unit))
@@ -121,16 +130,24 @@ def validate(rule,source,item,decision):
     return {'version':VERSION,'relation':'entailed','checks':{key:True for key in CHECKS},'evidence_units':selected,'quote':text,'evidence_ids':ids,'resolved_purpose':'conditional' if grade_reference else decision['purpose'],'purpose_policy':'评分语义已经AI核实；项目未选择目标等级，按程序政策保留条件参考' if grade_reference and decision['purpose']!='conditional' else None}
 
 
-def review_pending(task,job_id):
+def review_pending(task,job_id,exclude_file_ids=None):
     from .rule_generations import visible
     from . import tasks
     from . import ai_autopilot as a
     from .rule_pipeline import finalize_billing
     pid=task['project_id'];pending=[];notes=[];completed=0
-    for rule in visible(pid,db.rows('SELECT * FROM rules WHERE project_id=? ORDER BY created_at,id',(pid,))):
-        source=a.rule_source(rule);fp=a.rule_fingerprint(rule,source);old=a.receipt(pid,'rule',rule['id'])
+    from .ai_autopilot_progress import PreparationProgress
+    rules=visible(pid,db.rows('SELECT * FROM rules WHERE project_id=? ORDER BY created_at,id',(pid,)))
+    preparation=PreparationProgress(task,'准备完整原文补充复核',len(rules),91)
+    for index,rule in enumerate(rules,1):
+        preparation.update(index)
+        source=a.rule_source(rule)
+        if source and source.get('file_id') in (exclude_file_ids or ()):continue
+        fp=a.rule_fingerprint(rule,source);old=a.receipt(pid,'rule',rule['id'])
         if old.get('state') in ('unknown','conflict'):continue
         if old.get('fingerprint')==fp and old.get('completed'):continue
+        from .rule_source_context import requires_original_comparison
+        if requires_original_comparison(source) and old.get('ai_covered'):continue
         if not source or not source.get('active') or a.unknown_request(pid,fp):continue
         if source['file_id'] and not security.file_allows_remote(source['file_id'],pid):continue
         rule=restore_literal_context(rule,source);fp=a.rule_fingerprint(rule,source)
@@ -178,3 +195,44 @@ def review_pending(task,job_id):
             if isinstance(error,BudgetExceeded):break
         finally:finalize_billing(task)
     return {'selected':len(pending),'completed':completed,'notes':notes}
+
+
+def replay_saved(pid):
+    """Validate saved decisions against current originals, never dispatch HTTP."""
+    from . import ai_autopilot as a
+    from .rule_generations import visible
+    from collections import Counter
+    fixed=[];pending=[];reasons=Counter()
+    with db.read_session():
+        for rule in visible(pid,db.rows('SELECT * FROM rules WHERE project_id=? ORDER BY created_at,id',(pid,))):
+            source=a.rule_source(rule)
+            if not source or not source.get('active'):continue
+            fp=a.rule_fingerprint(rule,source);old=a.receipt(pid,'rule',rule['id'])
+            if old.get('fingerprint')==fp and old.get('completed'):continue
+            # Replay reads original inputs but cannot turn unverified OCR into
+            # source comparison. Leave those decisions and unknowns untouched.
+            from .rule_source_context import requires_original_comparison
+            if requires_original_comparison(source):
+                reasons['original_comparison']+=1;continue
+            if old.get('state') in ('unknown','conflict') or a.unknown_request(pid,fp):
+                reasons['remote_or_conflict']+=1;continue
+            try:
+                item=build(rule,source,fp,old.get('reason',''))
+                candidates=[]
+                attempt=old.get('grounding_attempt',{})
+                if old.get('fingerprint')==fp and attempt.get('decision'):
+                    candidates.append((attempt['decision'],attempt.get('run_id'),attempt.get('model')))
+                candidates.extend(a.saved_decisions(pid,'rules_grounding',rule['id'],fp))
+                for choice,run_id,model in candidates:
+                    try:
+                        proof=validate(rule,source,item,choice)
+                        a.apply_rule(pid,rule,source,{**choice,'quote':proof['quote']},proof['quote'],
+                                     attempt.get('task_id') or old.get('task_id'),run_id,model or 'saved_response',grounding=proof)
+                        fixed.append(rule['id']);break
+                    except ValueError as error:reasons[str(error)]+=1
+                else:pending.append(rule['id'])
+            except (ValueError,OSError) as error:
+                pending.append(rule['id']);reasons[str(error)]+=1
+    result={'fixed_ids':fixed,'remaining_ids':pending,'reasons':dict(reasons),'new_generation_requests':0}
+    db.audit(pid,'saved_grounding_revalidated',result)
+    return result

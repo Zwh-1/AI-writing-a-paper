@@ -52,6 +52,7 @@ def _compact_text_view(original, legacy, targets):
         return {_COMPACT_REF:[source_indices[pointer],start,end]}
     for key in ('rules','existing_text','instruction'):
         register(_pointer((key,)))
+    register('/current_section_context/text')
     register('/investigation/topic')
     for key in ('paper_draft_sections','related_sections'):
         for index,_ in enumerate(original.get(key,[])):register(_pointer((key,index,'text')))
@@ -120,7 +121,17 @@ def compact_model_context(context):
              'writing_examples','project_evidence','research_products',
              'existing_blocks','candidate_revision_context','paper_revision',
              'manuscript_state','available_visuals','rule_applications',
-             'chapter_materials','project_grounding','evidence_bundle','section_evidence_policy','section_evidence_assessment'}
+             'chapter_materials','project_grounding','evidence_bundle','section_evidence_policy','section_evidence_assessment',
+             # Secondary navigation views carry exact copies of the current
+             # prose. Share identical text while every
+             # revision, node, range and evidence=False marker stays distinct.
+             'section_catalogue','manuscript_anchor_index',
+             # Plans and project descriptions repeat literal task instructions
+             # and rule clauses. References share text only: all task/visual
+             # dependencies, conditions, scope and source IDs remain records.
+             'writing_brief','paper_plan','argument_plan','rule_application_plan',
+             'project_input_gaps','evidence_gaps','guidance_gaps','section_contract',
+             'outline','paper_context','project','thesis_core'}
     # Repeated applicability objects are secondary views of the literal rules.
     # Keep every field and exception in a shared literal value, with exact rule
     # indices identifying the aliases. This changes no canonical/local records.
@@ -147,6 +158,8 @@ def compact_model_context(context):
     # substring, preserving all record IDs, conditions and interpretation.
     for key in ('rules','existing_text','instruction'):
         register((key,),context.get(key))
+    current=context.get('current_section_context')
+    if isinstance(current,dict):register(('current_section_context','text'),current.get('text'))
     investigation=context.get('investigation')
     if isinstance(investigation,dict):
         register(('investigation','topic'),investigation.get('topic'))
@@ -350,7 +363,19 @@ def pack(context, knowledge, system, cfg):
     required_files = {u['file_id'] for u in original_units
                       if u.get('reading_id') and u['reading_id'] not in automatic_readings or u['unit_id'] in knowledge['selected_unit_ids']}
     required_files.update(r['file_id'] for r in knowledge.get('document_readings', []) if r['reading_id'] not in automatic_readings)
-    optional_project=set(context.get('automatic_project_evidence_ids',[]))
+    accepted=context.get('paper_plan')
+    plan_required={eid for requirement in accepted.get('requirements',[])
+                   for eid in requirement.get('evidence_ids',[])} if isinstance(accepted,dict) else set()
+    plan_required.update((context.get('citation_plan') or {}).get('evidence_ids',[]))
+    present={row['id'] for row in context.get('project_evidence',[])}
+    if plan_required-present:
+        raise HTTPException(409,{'code':'PLAN_CONTEXT_INCOMPLETE',
+            'message':'实际请求缺少计划所要求的原始依据，不能仅按目录写作',
+            'missing_evidence_ids':sorted(plan_required-present)})
+    # A search hit becomes mandatory when the accepted plan binds it. Its
+    # earlier automatic-discovery label must not permit any packing pass to
+    # remove it; an oversized mandatory request still fails closed.
+    optional_project=set(context.get('automatic_project_evidence_ids',[]))-plan_required
     required_files.update(e['file_id'] for e in context.get('project_evidence',[]) if e.get('file_id') and e['id'] not in optional_project)
 
     # Version hashes, parser geometry and duplicate passage locations remain in
@@ -403,6 +428,10 @@ def pack(context, knowledge, system, cfg):
     if wire_bound()+output>packing_limit:
         section=context.get('section',{})
         context['section']={k:section[k] for k in ('id','title','kind','goal','target_words','parent_id','dependencies') if k in section}
+        # The budget snapshot is a first-class writing constraint. Keep it in
+        # the frozen task context so later outline edits cannot change a run.
+        if context.get('budget_snapshot'):
+            context['budget_snapshot']={k:context['budget_snapshot'][k] for k in ('budget_revision_id','counting_rule_id','section_budget','reserve_available') if k in context['budget_snapshot']}
         if context.get('paper_context'):
             context['paper_context']={k:v for k,v in context['paper_context'].items() if k!='sections'}
         if context.get('continuity'):
@@ -414,11 +443,16 @@ def pack(context, knowledge, system, cfg):
         context['literature_documents']=[]
         if context.get('section_contract'):
             context['section_contract']={k:v for k,v in context['section_contract'].items() if k!='evidence_ids'}
-        if context.get('paper_plan'):
+        if isinstance(context.get('paper_plan'),list):
             # The current task already has its exact writing_brief and argument
             # cards. Other chapters need goals/dependencies, not a second copy
             # of every generic paragraph template. No prose or evidence is cut.
+            if any(not isinstance(row,dict) for row in context['paper_plan']):
+                raise HTTPException(422,{'code':'WRITING_PLAN_INVALID','message':'旧版章节计划结构无效，请重新读取计划'})
             context['paper_plan']=[{k:v for k,v in row.items() if k!='paragraph_plan'} for row in context['paper_plan']]
+        # Accepted full-paper plans are dictionaries containing actual tasks,
+        # requirements and dependencies. They are mandatory, not legacy
+        # paragraph templates, and remain intact under budget pressure.
 
     def compact_gaps():
         grouped={}
@@ -554,7 +588,7 @@ def pack(context, knowledge, system, cfg):
         gap({'kind': 'automatic_guidance_deferred', 'file_id': example.get('file_id'),
              'reason': '自动写作示例超过本次上下文剩余预算，已整篇延后'})
 
-    automatic=set(context.pop('automatic_project_evidence_ids',[]))
+    automatic=set(context.pop('automatic_project_evidence_ids',[]))-plan_required
     selected_ids={e['id'] for e in context.get('project_evidence',[])}
     if automatic and (not fits() or selected_ids!={e['id'] for e in project_candidates}):
         candidates=project_candidates
@@ -582,6 +616,28 @@ def pack(context, knowledge, system, cfg):
         context['writing_examples'].remove(example)
         gap({'kind':'automatic_guidance_deferred','file_id':example.get('file_id'),
              'reason':'自动写作示例超过本次上下文剩余预算，已整篇延后'})
+    # Hierarchical writing already permits deferred navigation excerpts. Only
+    # apply that policy to the catalogue: never to full/current/dependency text
+    # or original evidence. The versioned catalogue and read tool remain, and
+    # every omitted excerpt is explicitly marked as not supplied.
+    if not fits() and context.get('section_catalogue'):
+        from .writing_continuity import fit_optional
+        previous=(context.get('deferred_chapter_navigation') or {}).get('sections',[])
+        catalogue={row['section_id']:row for row in context['section_catalogue']}
+        navigation_manifest={'navigation_omissions':[row['section_id'] for row in previous]}
+        def navigation_fits():
+            omitted=navigation_manifest['navigation_omissions']
+            if omitted:
+                context['deferred_chapter_navigation']={
+                    'sections':[{key:catalogue[identity][key] for key in
+                                 ('section_id','revision_id','title') if key in catalogue[identity]}
+                                for identity in omitted],
+                    'scope':'catalogue_only','evidence':False,'read_tool':'read_section',
+                    'notice':'这些其他章的自动导航选段因预算延后，当前仅提供版本目录；需要时按版本补读，不能宣称已通读或据未提供原文作结论。'}
+            return fits()
+        fit_optional({'section_catalogue':context['section_catalogue']},
+                     navigation_manifest,navigation_fits)
+
     actual_files={e['file_id'] for e in context.get('sources',[])}|{u['file_id'] for u in context.get('knowledge_units',[])}|{e['file_id'] for e in context.get('project_evidence',[]) if e.get('file_id')}
     context['references']=[r for r in context.get('references',[]) if r['file_id'] in actual_files]
 
@@ -593,6 +649,7 @@ def pack(context, knowledge, system, cfg):
               'reserved_followup_input': followup_reserve, 'packing_context_limit': packing_limit,
               'component_bytes': sizes, 'deferred_documents': deferred,
               'automatic_project_evidence_ids': sorted(automatic),
+              'deferred_chapter_navigation':(context.get('deferred_chapter_navigation') or {}).get('sections',[]),
               'canonical_component_bytes':canonical_sizes,
               'wire_compaction':{'schema':wire.get(WIRE_FIELD,{}).get('schema',WIRE_SCHEMA),
                   'text_references':wire.get(WIRE_FIELD,{}).get('text_reference_count',len(wire.get(WIRE_FIELD,{}).get('text_references',[]))),

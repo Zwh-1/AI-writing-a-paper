@@ -863,6 +863,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/exports/{eid}/publish",
+    "/exports/{export_id}/actions/publish",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/projects/{pid}/research-runs",
     "/projects/{project_id}/research/runs",
     [
@@ -963,6 +970,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/evidence-knowledge/versions/{identity}/activate",
     "/projects/{project_id}/knowledge/sources/versions/{resource_id}/actions/activate",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/literature-library/versions/{identity}/publish",
+    "/projects/{project_id}/literature-library/versions/{resource_id}/actions/publish",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/literature-library/versions/{identity}/restore",
+    "/projects/{project_id}/literature-library/versions/{resource_id}/actions/restore",
     [
       "POST"
     ]
@@ -1299,6 +1320,20 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     ]
   ],
   [
+    "/projects/{pid}/paper-writing/{tid}/adopt-compatible",
+    "/projects/{project_id}/writing/papers/{task_id}/adopt-compatible",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/resume-preflight",
+    "/projects/{project_id}/writing/papers/{task_id}/resume-preflight",
+    [
+      "GET"
+    ]
+  ],
+  [
     "/projects/{pid}/knowledge-base/chunks/{source_id}",
     "/projects/{project_id}/knowledge/search-index/chunks/{source_id}",
     [
@@ -1310,6 +1345,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/reading/documents/{file_id}/locate-images",
     [
       "GET"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/cancel-snapshot",
+    "/projects/{project_id}/writing/papers/{task_id}/cancel-snapshot",
+    [
+      "POST"
     ]
   ],
   [
@@ -1385,6 +1427,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
   [
     "/projects/{pid}/document-reading/sessions/{identity}/findings",
     "/projects/{project_id}/reading/sessions/{resource_id}/findings",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/paper-writing/{tid}/compatibility",
+    "/projects/{project_id}/writing/papers/{task_id}/compatibility",
     [
       "POST"
     ]
@@ -1611,6 +1660,13 @@ export const API_ROUTES: readonly (readonly [string, string, readonly string[]])
     "/projects/{project_id}/writing/checks/{candidate_id}/run",
     [
       "POST"
+    ]
+  ],
+  [
+    "/projects/{pid}/ai-autopilot/tasks/{tid}/events",
+    "/projects/{project_id}/automation/tasks/{task_id}/events",
+    [
+      "GET"
     ]
   ],
   [

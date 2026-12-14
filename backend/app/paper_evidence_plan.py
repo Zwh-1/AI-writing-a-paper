@@ -40,7 +40,19 @@ def prepare_paper(task,output):
         check(task)
         question=query(task,section,body.get('instruction',''))
         key=_plan_key(task,section,question)
-        if plan['sections'].get(section['id'],{}).get('key')==key:continue
+        cached=plan['sections'].get(section['id'],{})
+        if cached.get('key')==key:
+            from fastapi import HTTPException
+            try:
+                reused=prepared(task,section,question)
+            except HTTPException as error:
+                if error.status_code!=409 or not isinstance(error.detail,dict) or error.detail.get('code')!='WRITING_INPUT_CHANGED':
+                    raise
+                plan.setdefault('superseded_sections',[]).append({
+                    'section_id':section['id'],**deepcopy(cached),'reason':'WRITING_INPUT_CHANGED',
+                    'attempt':task.get('attempt'),'superseded_at':db.now()})
+            else:
+                if reused is not None:continue
         tasks.event(task['id'],'集中准备章节代码与证据：'+section['title'],3)
         context,manifest,originals=writing_live.prepare(task['project_id'],section,question,task['id'])
         manifest={**manifest,'writing_task_id':task['id']}
@@ -65,10 +77,25 @@ def prepared(task,section,question):
             or packet.get('project_id')!=task['project_id'] or packet.get('task_id')!=task['id']):
         from fastapi import HTTPException
         raise HTTPException(409,'整篇证据准备检查点身份不一致')
-    from . import tasks
-    tasks._validate_model_source_inputs(task['project_id'],packet['manifest'])
-    tasks._validate_model_presend(task,packet['manifest'])
-    return deepcopy((packet['context'],packet['manifest'],packet['originals']))
+    from . import tasks,writing_live
+    manifest=deepcopy(packet['manifest'])
+    # This cache holds located project evidence, not future literature reads.
+    # Pin every original it actually reused before refreshing the envelope.
+    if manifest.get('live_input_versions') is not None:
+        from .resource_refs import source_files
+        original_refs=[{'type':'evidence','id':row['id'],'version':row['origin_version']}
+                       for row in packet['originals']]
+        manifest['file_ids']=sorted(set(manifest.get('file_ids',[])) |
+                                    set(source_files(task['project_id'],original_refs)))
+    tasks._validate_model_source_inputs(task['project_id'],manifest)
+    tasks._validate_model_presend(task,manifest)
+    if manifest.get('live_input_versions') is not None:
+        observed=writing_live.versions(task['project_id'],task['id'])
+        # Keep actual cached inputs authoritative, including formatting and
+        # access changes during the live observation. No old blob is rewritten.
+        writing_live.validate(task['project_id'],manifest,task['id'])
+        manifest['live_input_versions']=observed
+    return deepcopy((packet['context'],manifest,packet['originals']))
 
 
 def _scope(task, context, grounding):

@@ -1,0 +1,6 @@
+.task-recovery-billing.alert.compact { display: block; overflow-wrap: anywhere; }
+.task-recovery-billing > strong { display: block; line-height: 1.7; }
+.task-recovery-billing p { margin: 10px 0 0; line-height: 1.7; }
+.task-recovery-billing ul { margin: 10px 0 0; padding-inline-start: 22px; }
+.task-recovery-billing li { margin: 6px 0; line-height: 1.7; }
+.task-recovery-summary small { overflow-wrap: anywhere; line-height: 1.65; }

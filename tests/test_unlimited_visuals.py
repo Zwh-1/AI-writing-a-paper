@@ -118,6 +118,8 @@ def test_missing_table_plans_cannot_be_silently_dropped():
 
 
 def test_native_word_can_contain_more_than_twenty_tables_and_figures(env,monkeypatch):
+    # This export test explicitly exercises the deterministic structured method.
+    db.set_setting('image_generation_provider',{'default_method':'structured'})
     from docx import Document
     m=chapter_materials.empty('snapshot');rows=[]
     for i in range(42):

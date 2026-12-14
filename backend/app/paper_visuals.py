@@ -86,6 +86,7 @@ def validate_spec(raw):
         if not isinstance(headers,list) or not 1<=len(headers)<=10:
             raise ValueError('三线表须有1–10列')
         spec['headers'] = [_text(x,'表头',100) for x in headers]
+        if len(set(spec['headers']))!=len(headers):raise ValueError('表头名称不能重复，请明确区分列的含义和单位')
         if not isinstance(rows,list) or not 1<=len(rows)<=100:
             raise ValueError('三线表须有1–100行数据')
         spec['rows'] = []
@@ -266,10 +267,10 @@ def preview(pid, body:dict):
     security.require_project(pid)
     spec = validate_spec(body.get('spec'))
     if spec['kind'] == 'three_line_table':
-        return {'spec':spec,'node':table_node(spec),'renderer_version':7}
+        return {'spec':spec,'node':table_node(spec),'renderer_version':8}
     data, size = render_diagram(spec)
     return {'spec':spec,'image':'data:image/png;base64,'+base64.b64encode(data).decode(),'width':size[0],'height':size[1],
-            'render_hash':hashlib.sha256(data).hexdigest(),'renderer_version':7}
+            'render_hash':hashlib.sha256(data).hexdigest(),'renderer_version':8}
 
 
 @router.post('/projects/{pid}/paper-visuals/explanation-draft')
@@ -335,16 +336,25 @@ def _store_visual(pid, body:dict):
             return _asset_result({**found,'metadata':meta})
     existing=prior()
     if existing:return existing
+    from .visual_quality import prompt_check,require_prompt,target_context
+    target=target_context(pid,body) or body.get('target_context')
+    before=prompt_check({'kind':spec['kind'],'instruction':body.get('instruction','按明确结构生成图表'),
+        'current_spec':spec,'source_context':context,'target_context':target},db.dumps(spec))
+    require_prompt(before)
     aid = db.uid()
     metadata = {'generator':'paper-visuals-v1','spec':spec,'egress':'selected_content',**annotations,
                 'source_revision_ids':sorted(set(revision_ids)),'parent_artifact_id':parent,'illustrative':not revision_ids,
-                'visual_request_id':request_id,'input_hash':fingerprint,'renderer_version':7,'delivery_spec':delivery}
+                'visual_request_id':request_id,'input_hash':fingerprint,'renderer_version':8,'delivery_spec':delivery}
+    if target:metadata['visual_target']=target
     if body.get('visual_scope') is not None:metadata['visual_scope']=body['visual_scope']
     if parent_version:metadata['parent_asset_version_id']=parent_version
     if parent and (original['metadata'].get('egress') == 'local_only' or visual_asset(pid,parent)['metadata'].get('egress') == 'local_only'):
         metadata['egress'] = 'local_only'
     if spec['kind'] == 'three_line_table':
-        data, kind = table_document(spec), 'table'
+        from .paper_format import resolve as resolve_format
+        table_format=resolve_format(pid)['components'].get('table_body',{})
+        metadata['table_format']=table_format
+        data, kind = table_document(spec,table_format), 'table'
         node = table_node(spec,aid)
         metadata['media_type'] = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     else:
@@ -363,6 +373,8 @@ def _store_visual(pid, body:dict):
         metadata['delivery_quality']=quality(metadata)
         node = {'type':'figure','attrs':{'artifactId':aid,'caption':spec['title'],'nodeId':db.uid()}}
     sha = security.put_blob(data)
+    from .visual_quality import attach
+    attach(metadata,data,sha,before)
     with db.transaction():
         existing=prior()
         if existing:return existing
@@ -387,6 +399,8 @@ def annotate_visual(pid,aid,body:dict):
     new_id=db.uid();meta['parent_artifact_id']=aid
     meta.pop('visual_request_id',None);meta.pop('input_hash',None)
     meta.update(annotation_request_id=request_id,annotation_input_hash=fingerprint)
+    from .visual_quality import attach
+    attach(meta,security.safe_object(old['sha256']).read_bytes(),old['sha256'])
     with db.transaction():
         existing=db.one("SELECT * FROM artifacts WHERE project_id=? AND json_extract(metadata,'$.annotation_request_id')=?",(pid,request_id)) if request_id else None
         if existing:
@@ -447,6 +461,11 @@ def ai_task(pid, body:dict):
     kind = body.get('kind')
     if not isinstance(kind,str) or kind not in KINDS:
         raise ValueError('图表类型无效')
+    from .image_generation import config as image_config,enqueue_image
+    method=body.get('method','auto')
+    if method not in ('auto','image','structured'):raise HTTPException(422,'图表生成方式无效')
+    if kind!='three_line_table' and (method=='image' or method=='auto' and image_config()['default_method']=='chatgpt'):
+        return enqueue_image(pid,body)
     instruction = _text(body.get('instruction',''),'配图要求',4000,True)
     inherited=body.get('source_context')
     context = source_context(pid,inherited)

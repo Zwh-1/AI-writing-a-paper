@@ -21,6 +21,7 @@ class AbstractPlan(Strict):
 class PlanNode(Strict):
     id: Identity
     section_id: Identity
+    outline_node_id: Identity | None = None
     title: Annotated[str, Field(min_length=1, max_length=300)]
     kind: Annotated[str, Field(min_length=1, max_length=60)] = 'body'
     parent_id: Identity | None = None

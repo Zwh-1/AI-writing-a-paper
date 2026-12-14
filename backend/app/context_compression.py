@@ -2,7 +2,7 @@
 import re
 from . import db,security,documents,memory_store
 
-VERSION='context.extractive.v1'
+VERSION='context.extractive.v2'
 
 
 def store(pid,kind,identity,version,representation,value,refs,state='current'):
@@ -27,9 +27,11 @@ def chapter(section,revision,*,budget=900,query=''):
         for index,node in enumerate(db.loads(revision['document'],{}).get('content',[])):
             text=documents.plain(node).strip()
             if node.get('type') not in ('paragraph','heading') or not text:continue
-            roles=[role for role,pattern in [('constraint',r'不得|不能|不应|仅限|必须|局限|范围'),('result',r'结论|结果|发现'),('definition',r'定义|术语|称为'),('open_question',r'待补|待验证|尚未|未完成')] if re.search(pattern,text)]
+            roles=[role for role,pattern in [('method',r'采用|方法|算法|步骤|实验设计'),('claim',r'说明|表明|提出|认为'),('constraint',r'仅当|若|条件|未能|不得|不能|不应|仅限|必须|局限|范围'),('result',r'结论|结果|发现'),('definition',r'定义|术语|称为'),('open_question',r'待补|待验证|尚未|未完成')] if re.search(pattern,text)]
             blocks.append({'paragraph_index':index,'node_id':node.get('attrs',{}).get('nodeId'),'text':text,
-                           'roles':roles,'numbers':re.findall(r'\d+(?:\.\d+)?(?:%|％)?',text)})
+                           'roles':roles,'content_hash':memory_store.digest(node),
+                           'citations':[n.get('attrs',{}).get('citationId') for n in documents.nodes(node) if n.get('type')=='citation'],
+                           'conditions':re.findall(r'[^。！？；]*(?:仅当|若|限定|条件|不得|未能|尚未|不适用)[^。！？；]*',text),'numbers':re.findall(r'\d+(?:\.\d+)?(?:%|％)?',text)})
         atlas={'schema':VERSION,'section_id':section['id'],'revision_id':version,'blocks':blocks,
                'content_hash':memory_store.digest(revision['text']),'evidence':False,'method':'exact_author_blocks'}
         from .resource_refs import make
@@ -43,7 +45,7 @@ def chapter(section,revision,*,budget=900,query=''):
     chosen.sort(key=lambda block:block['paragraph_index'])
     selected={b['paragraph_index'] for b in chosen}
     return {'section_id':section['id'],'revision_id':version,'title':section['title'],
-            'extracts':[{k:b[k] for k in ('paragraph_index','node_id','text')} for b in chosen],
+            'extracts':[{k:b[k] for k in ('paragraph_index','node_id','text','roles','numbers','citations','conditions','content_hash')} for b in chosen],
             'scope':'selected_whole_paragraphs','evidence':False,'complete':len(chosen)==len(blocks),
             'content_hash':atlas['content_hash'],'artifact_id':existing['id'],
             'omitted_paragraph_indexes':[b['paragraph_index'] for b in blocks if b['paragraph_index'] not in selected],

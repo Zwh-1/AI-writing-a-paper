@@ -1,3 +1,4 @@
+import CitationPlanning from "../citations/CitationPlanning";
 import { apiUrl } from "../client";
 import { useEffect, useState } from "react";
 import {
@@ -23,6 +24,7 @@ import {
 } from "./ReferenceDialogs";
 import "./referencesWorkspace.css";
 import "./referenceWorkbench.css";
+import LiteratureProcessing from "./LiteratureProcessing";
 import ReferenceLibrary from "./ReferenceLibrary";
 import ConnectedLiterature from "./ConnectedLiterature";
 import Reader from "../reading/Reader";
@@ -55,6 +57,7 @@ import {
 } from "../workspace/sourceNavigation";
 
 type ReferenceView =
+  | "prereading"
   | "library"
   | "reading"
   | "evidence"
@@ -63,13 +66,16 @@ type ReferenceView =
   | "manage"
   | "parallel"
   | "intake"
+  | "processing"
   | "discover"
   | "assistant"
   | "notes";
 const referenceViews = [
+  {key:"prereading",label:"预阅读",icon: BookOpen},
   { key: "library", label: "文献书目", icon: BookOpen },
   { key: "reading", label: "问题阅读", icon: FileText },
   { key: "parallel", label: "对照阅读", icon: BookOpen },
+  { key: "processing", label: "全文预处理", icon: ScanText },
   { key: "intake", label: "文献接入", icon: Plus },
   { key: "discover", label: "文献发现", icon: BookOpen },
   { key: "assistant", label: "学术对话", icon: FileText },
@@ -87,9 +93,9 @@ const referenceTabs = [
   { key: "terms", label: "术语表", icon: Languages },
 ] as const;
 const referenceGroup = (view: ReferenceView): ReferenceView =>
-  ["intake", "discover"].includes(view)
+  ["intake", "discover", "processing"].includes(view)
     ? "library"
-    : view === "parallel"
+    : view === "parallel" || view === "prereading"
       ? "reading"
       : view === "manage"
         ? "knowledge"
@@ -228,6 +234,7 @@ function ReferencesWorkspaceContent({
           {primaryView === "library" &&
             [
               ["library", "文献书目"],
+              ["processing", "全文预处理"],
               ["intake", "文献接入"],
               ["discover", "文献发现"],
             ].map(([id, label]) => (
@@ -243,6 +250,7 @@ function ReferencesWorkspaceContent({
           {primaryView === "reading" &&
             [
               ["reading", "问题阅读"],
+              ["prereading", "预阅读"],
               ["parallel", "对照阅读"],
             ].map(([id, label]) => (
               <button
@@ -352,6 +360,7 @@ function ReferencesWorkspaceContent({
               </button>
             </div>
           )}
+          {view === "processing" && <LiteratureProcessing key={pid} pid={pid} tick={tick} fileId={route.location.fileId} onSource={(file,page)=>setSource({...file,initialPage:page})} />}
           {view === "intake" && <ConnectedLiterature pid={pid} tick={tick} />}
           {view === "discover" && (
             <ConnectedLiterature pid={pid} tick={tick} discover />
@@ -419,6 +428,7 @@ function ReferencesWorkspaceContent({
               }}
             />
           )}
+          {view === "prereading" && <CitationPlanning key={pid} pid={pid} initial="read" />}
           {view === "reading" && (
             <section>
               <DocumentReadingPanel
@@ -490,6 +500,7 @@ function ReferencesWorkspaceContent({
             <section>
               <ResearchMatrix pid={pid} tick={tick} />
               <ReferenceLibrary
+                onProcessing={(file) => route.update({view: "processing", fileId:file.id})}
                 references={references.data ?? []}
                 files={files.data ?? []}
                 tick={tick}

@@ -6,7 +6,7 @@ import hashlib,json,importlib.metadata
 @lru_cache(maxsize=1)
 def native_contract():
     root=Path(__file__).resolve().parents[1];files={};packages={}
-    for name in ('backend/app/pdf_extraction.py','backend/app/document_structure.py','backend/app/docx_reading.py','services/pdf_layout.py','services/document_tables.py','services/chart_geometry.py','services/parser_versions.py'):
+    for name in ('backend/app/pdf_extraction.py','backend/app/document_structure.py','backend/app/docx_reading.py','backend/app/docx_structure.py','backend/app/document_context.py','backend/app/text_structure.py','services/pdf_layout.py','services/document_tables.py','services/chart_geometry.py','services/parser_versions.py'):
         path=root/name
         if path.is_file():files[name]=hashlib.sha256(path.read_bytes()).hexdigest()
     for name in ('pypdf','pdfplumber','pypdfium2','python-docx'):

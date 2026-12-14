@@ -373,6 +373,12 @@ def completion(task,body):
                            'citation_intents':[{'claim_id':'c1','reference_id':'实际文献ID','source_ids':[]}]},
                    evidence_bundle=writing_retrieval.for_model(bundle))
     manifest={'evidence_bundle':bundle,'section_id':section['id'],'base_revision_id':body['revision_id']}
+    from .citation_writing import packet,apply as apply_citations,INSTRUCTION as citation_instruction
+    plan=packet(pid,section['id'])
+    if plan:
+        apply_citations(pid,section['id'],context,manifest,plan)
+        context['instruction']+=citation_instruction
+        bundle['compatibility']['file_ids']=sorted(set(bundle['compatibility']['file_ids'])|set(manifest['file_ids']))
     writing_flow.sync_manifest(pid,context,manifest)
     value,run=call(task,'completion',context,bundle['compatibility']['file_ids'],source_refs=bundle['compatibility']['resource_refs'],manifest_extra=manifest)
     if revision_permissions(pid,body['revision_id'])!=permission_stamp:raise ValueError('正文来源权限已变化')

@@ -31,7 +31,8 @@ def test_compound_constraints_default_comments_and_auto_increment_are_not_lost()
     plan=chapter_visual_plans.build({'kind':'system_design'},value)[0];spec=plan['spec']
     assert spec['note']==''
     assert '联合唯一（issuer_id, external_id）' in plan['paragraph_task']
-    assert all('唯一' not in row[2] for row in spec['rows'])
+    assert all(' / 唯一' not in row[2] and not row[2].startswith('唯一') for row in spec['rows'])
+    assert '联合唯一（issuer_id, external_id）' in spec['rows'][1][2]
     assert spec['rows'][3][-1]=='审核状态'
 
 
@@ -52,14 +53,14 @@ def test_non_unique_referenced_columns_do_not_establish_a_single_parent():
     assert not any(p['spec']['kind']=='er' for p in chapter_visual_plans.build({'kind':'system_design'},value))
 
 
-def test_summary_keeps_relationship_keys_and_business_status_instead_of_copying_schema():
+def test_field_table_keeps_all_declared_fields_including_business_status():
     fields=', '.join('extra'+str(i)+' VARCHAR(100)' for i in range(25))
     value=materials('CREATE TABLE records(id INT PRIMARY KEY, '+fields+", status VARCHAR(20) DEFAULT 'pending');")
     spec=chapter_visual_plans.build({'kind':'system_design'},value)[0]['spec']
-    assert len(spec['rows'])<len(value['database_tables'][0]['fields'])
+    assert len(spec['rows'])==len(value['database_tables'][0]['fields'])
     assert {'id','status'}<={row[0] for row in spec['rows']}
     assert spec['note']==''
-    assert '仅列关键字段' in chapter_visual_plans.build({'kind':'system_design'},value)[0]['paragraph_task']
+    assert '仅列关键字段' not in chapter_visual_plans.build({'kind':'system_design'},value)[0]['paragraph_task']
 
 
 def test_chapters_do_not_repeat_the_same_static_page_map(structured_project):
@@ -152,6 +153,7 @@ def table_proposal(title='字段与条件'):
 
 
 def test_failed_render_preflight_leaves_no_assets_or_mutated_paragraph(env,monkeypatch):
+    db.set_setting('image_generation_provider',{'default_method':'structured'})
     from app import paper_visual_render
     task=tasks.enqueue(env['pid'],'write',{'section_id':env['sid']})
     content=documents.text_document('说明。')['content'];original=deepcopy(content)

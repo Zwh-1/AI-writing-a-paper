@@ -57,7 +57,19 @@ def check_pages(folder):
                 (char['x0'] < -2 or char['top'] < -2 or char['x1'] > page.width+2 or char['bottom'] > page.height+2)]
             picture=page.to_image(resolution=90)
             picture.save(folder/f'page-{index:03d}.png')
-            report['pages'].append({'page':index,'characters':len(page.chars),
+            warnings=[];boxes=[];positions=set()
+            if not page.images and not any(c.get('text','').strip() for c in page.chars):warnings.append('疑似空白页')
+            for ch in page.chars:
+                if not ch.get('text','').strip():continue
+                key=round(ch['x0']),round(ch['top'])
+                if key in positions and len(boxes)<24:boxes.append([ch['x0'],ch['top'],ch['x1'],ch['bottom']])
+                positions.add(key)
+            if boxes:warnings.append('文字位置重叠，请核对')
+            if any(im['x0']<-2 or im['top']<-2 or im['x1']>page.width+2 or im['bottom']>page.height+2 for im in page.images):warnings.append('图片可能越界')
+            lines=(page.extract_text() or '').splitlines()
+            if lines and (lines[-1].startswith('表') or lines[0].startswith('图') and not page.images):warnings.append('请核对题注与图表是否分离')
+            report['pages'].append({'page':index,'characters':len(page.chars),'warnings':warnings,'boxes':boxes,'width':page.width,'height':page.height,
+                                    'fonts':sorted({c.get('fontname','') for c in page.chars}),
                                     'outside_page_characters':len(outside),'rendered':True})
     report['passed']=all(row['outside_page_characters']==0 for row in report['pages'])
     report['page_count']=len(report['pages'])
@@ -82,7 +94,7 @@ def finish(task,result):
         if not list(folder.glob('*.docx')) or not (folder/'论文.pdf').is_file():
             raise ValueError('原生Word/PDF尚未同时生成')
         conversion=db.loads((folder/'检查报告.json').read_text(encoding='utf-8'),{})
-        if conversion.get('pdf_status')!='generated':
+        if conversion.get('pdf_status') not in ('generated','generated_from_final_docx'):
             raise ValueError('PDF尚未由Word原生转换，未声明Word分页验收完成')
         qa=check_pages(folder)
         (folder/'逐页自动检查.json').write_text(db.dumps(qa),encoding='utf-8')
@@ -96,6 +108,9 @@ def finish(task,result):
         receipt['visual_verification']='automated_all_pages_checked'
         manifest['checks']=receipt['checks'];manifest['delivery_receipt']=receipt
         (folder/'交付回执.json').write_text(db.dumps(receipt),encoding='utf-8')
+        if manifest.get('allowed_files'):
+            from .delivery_release import inventory,bundle
+            bundle(folder);manifest['allowed_files']=inventory(folder)
         db.execute('UPDATE exports SET manifest=? WHERE id=?',(db.dumps(manifest),result['export_id']))
         value.update(status='completed',completed_at=time.time(),page_count=qa['page_count'],
                      checks_hash=digest(qa),visual_verification='automated_all_pages_checked')

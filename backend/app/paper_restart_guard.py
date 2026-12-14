@@ -8,13 +8,16 @@ GUIDANCE_FIELDS = ('prompt_layout_version', 'model_view_version',
 def existing_generation(pid, body, instruction, route):
     from . import paper_writing as paper
     current = paper._static_state(pid)
-    volatile = {'live_sources', 'facts', 'references'}
+    volatile = {'live_sources', 'facts', 'references','paper_budget','citation_plan'}
+    from .citation_sources import head as citation_head
+    citation_id=citation_head(pid)['revision_id']
+    rid=(db.one('SELECT current_budget_revision_id FROM projects WHERE id=?',(pid,)) or {}).get('current_budget_revision_id')
     for task in db.rows("SELECT * FROM tasks WHERE project_id=? AND kind='write_paper' "
                         "ORDER BY created_at DESC,rowid DESC", (pid,)):
         payload = db.loads(task['payload'], {})
         output = db.loads(task.get('result'), {}) or {}
         snapshot = payload.get('snapshot') or {}
-        if (payload.get('revision_source_task_id') or output.get('adoption')
+        if ((snapshot.get('citation_plan') or {}).get('id')!=citation_id or ((snapshot.get('paper_budget') or {}).get('budget') or {}).get('id')!=rid or payload.get('revision_source_task_id') or output.get('adoption')
                 or output.get('superseded_by_task_id')
                 or payload.get('instruction') != instruction
                 or payload.get('provider_profile', 'primary') != route

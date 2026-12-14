@@ -24,13 +24,7 @@ def _text_stream_transport(system,user,cfg):
         response=value
         observed.update(http_status=value.status_code,content_type=value.headers.get('content-type','')[:200],
             provider_request_id=provider.response_request_id(value),received_at=db.now())
-    def delta(text):
-        execution=request_execution._SCOPE.get()
-        if execution is None:return
-        rid=execution['run_id']
-        with db.transaction() as connection:
-            seq=connection.execute('SELECT COALESCE(MAX(seq),0)+1 FROM stream_chunks WHERE run_id=?',(rid,)).fetchone()[0]
-            connection.execute('INSERT INTO stream_chunks VALUES(?,?,?,?,?)',(rid,seq,text,'upstream_delta',db.now()))
+    from ..writing_stream import append as delta
     def envelope(result):
         text=result['text'];model=(result.get('response_evidence') or {}).get('reported_model')
         for line in lines:

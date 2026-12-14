@@ -122,3 +122,20 @@ def observations(sources,superseded=None,preserve_unverified=False):
             if observation['origin']=='assistant_visual_excerpt':
                 observation['locator']['context_stream']+=':passage:'+observation['source_ids'][0]
     return single
+
+
+def original_search_scope(pid,alias='s',file_alias='f'):
+    """Select adopted original views before FTS/dense truncation; derived rules are navigation only."""
+    if alias not in ('s','source') or file_alias!='f':raise ValueError('来源别名无效')
+    from .knowledge_units import parse_current
+    heads={}
+    for head in db.rows("SELECT p.* FROM knowledge_heads h JOIN knowledge_parses p ON p.id=h.parse_id WHERE p.project_id=? AND p.strategy='layout'",(pid,)):
+        if parse_current(head) and db.one("SELECT id FROM sources WHERE file_id=? AND method='advanced_layout' AND json_extract(locator,'$.parse_id')=? LIMIT 1",(head['file_id'],head['id'])):
+            heads[head['file_id']]=head['id']
+    selected=db.dumps(heads)
+    from services.parser_versions import native_contract
+    parser_fingerprint=native_contract()['fingerprint']
+    return (f"{alias}.method!='document_rule_context' AND ({alias}.method!='native_complete' OR (json_extract({alias}.locator,'$.parser_fingerprint')=? AND json_extract({alias}.locator,'$.original_hash')=f.sha256)) AND ("
+            f"({alias}.file_id IN (SELECT key FROM json_each(?)) AND {alias}.method='advanced_layout' AND "
+            f"json_extract({alias}.locator,'$.parse_id')=(SELECT value FROM json_each(?) WHERE key={alias}.file_id)) OR "
+            f"({alias}.file_id NOT IN (SELECT key FROM json_each(?)) AND {alias}.method!='advanced_layout'))"),[parser_fingerprint,selected,selected,selected]

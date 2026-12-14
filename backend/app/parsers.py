@@ -5,7 +5,7 @@ from . import db
 from .config import MAX_FILE,MAX_UNPACKED
 from .security import put_blob,safe_object
 NS={'a':'http://schemas.openxmlformats.org/drawingml/2006/main','p':'http://schemas.openxmlformats.org/presentationml/2006/main','r':'http://schemas.openxmlformats.org/officeDocument/2006/relationships'}
-SUPPORTED={'.pptx','.pdf','.docx','.doc','.txt','.md','.csv','.xlsx','.bib','.ris','.json'}
+SUPPORTED={'.pptx','.pdf','.docx','.doc','.txt','.md','.csv','.xlsx','.bib','.ris','.json','.png','.jpg','.jpeg','.webp','.bmp'}
 def tokens(text):
     text=text.lower()
     try:
@@ -69,29 +69,22 @@ def parse_pages(data,ext,csv_options=None):
     if ext in ('.docx','.xlsx'):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             if sum(i.file_size for i in archive.infolist())>MAX_UNPACKED:raise ValueError('文档解压体积超过上限')
-    if ext=='.pptx': yield from pptx_pages(data)
+    if ext in {'.png','.jpg','.jpeg','.webp','.bmp'}:
+        from .image_original import page
+        yield page(data,ext)
+    elif ext=='.pptx': yield from pptx_pages(data)
     elif ext=='.pdf':
         from .pdf_extraction import extract_pdf
         yield from extract_pdf(data,store_images=True)
     elif ext=='.docx':
+        from .docx_structure import extract_docx
+        page=extract_docx(data);images=[]
         from docx import Document
-        from docx.text.paragraph import Paragraph
-        from docx.table import Table
-        d=Document(io.BytesIO(data));parts=[];images=[]
-        for element in d.element.body:
-            if element.tag.endswith('}p'):
-                text=Paragraph(element,d).text
-                if text.strip():parts.append(text)
-            elif element.tag.endswith('}tbl'):
-                table=Table(element,d)
-                parts.append('\n'.join(' | '.join(c.text for c in row.cells) for row in table.rows))
-        from .docx_reading import extra_blocks
-        extras=extra_blocks(data)
-        parts.extend('['+item['kind']+' '+item['note_id']+']\n'+item['text'] for item in extras)
-        for rel in d.part.rels.values():
+        document=Document(io.BytesIO(data))
+        for rel in document.part.rels.values():
             if not rel.is_external and rel.reltype.endswith('/image'):
                 image=rel.target_part;images.append({'sha256':put_blob(image.blob),'extension':Path(str(image.partname)).suffix.lower(),'name':Path(str(image.partname)).name,'source_part':'word/document.xml'})
-        yield {'number':1,'title':'文档段落与表格（非固定页码）','text':'\n\n'.join(parts),'images':images,'notes':'','visual':bool(images)}
+        yield {**page,'title':'文档段落与表格（非固定页码）','images':images,'notes':'','visual':bool(images)}
     elif ext=='.xlsx':
         import openpyxl
         book=openpyxl.load_workbook(io.BytesIO(data),read_only=True,data_only=True)
@@ -138,6 +131,12 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
     from . import material_quality
     f=db.one('SELECT * FROM files WHERE id=?',(fid,))
     if not f:raise ValueError('文件不存在')
+    from . import literature_library
+    if literature_library.managed(f) and db.one('SELECT 1 FROM knowledge_heads WHERE file_id=?',(fid,)):
+        if repair:
+            candidate=literature_library.create_candidate(f['project_id'],fid)
+            return {'file_id':fid,'candidate':candidate['parse']['id'],'external_requests':False}
+        return {'file_id':fid,'pages':f['pages'],'cached':True,'quality':material_quality.summary(f)}
     if f['status']=='ready' and not repair and not material_quality.summary(f)['repair_needed']:
         return {'file_id':fid,'pages':f['pages'],'cached':True,'quality':material_quality.summary(f)}
     db.execute('UPDATE files SET status=?,error=NULL WHERE id=?',('parsing',fid))
@@ -172,6 +171,12 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
                     state=old['review_state']
                     notes=old['notes'] or ''
                     if p['notes'].strip() and p['notes'].strip() not in notes:notes+=('\n[解析备注]\n' if notes else '')+p['notes']
+                    images=p['images']
+                    previous_assets=db.loads(old['images'],[]) if old['images'] else []
+                    known_shas={item.get('sha256') for item in images}
+                    # Derived full-page renders survive a re-parse; the native extraction only knows embedded assets.
+                    images=images+[item for item in previous_assets if item.get('rendered') and item.get('sha256') not in known_shas]
+                    if images!=p['images']:p=dict(p,images=images,visual=True)
                     c.execute('UPDATE pages SET title=?,text=?,images=?,notes=?,has_visual=?,review_state=? WHERE id=?',(p['title'],displayed,db.dumps(p['images']),notes,int(p['visual']),state,page_id))
                     source_method='native_supplement'
                     if f['extension']=='.pdf' and old['review_state']!='unreviewed':
@@ -276,16 +281,29 @@ def parse_file(fid,progress=lambda *a:None,repair=False,native_only=False):
         material_quality.save(fid,record)
         raise
     except Exception as e:
-        db.execute('UPDATE files SET status=?,error=? WHERE id=?',('failed',str(e)[:1000],fid));raise
+        from .provider import ProviderError
+        from .summary_billing import BudgetExceeded
+        retained=bool(isinstance(e,(ProviderError,BudgetExceeded)) and db.one('SELECT id FROM pages WHERE file_id=?',(fid,)))
+        if retained:
+            for state in record.get('page_states',{}).values():
+                if state.get('ocr_state') not in ('complete','no_text','not_needed','reviewed','excluded'):
+                    state.update(ocr_state='partial',errors=list(dict.fromkeys([*state.get('errors',[]),'补充识别尚未完成：'+str(e)[:400]])))
+            material_quality.save(fid,record)
+        db.execute('UPDATE files SET status=?,error=? WHERE id=?',('ready' if retained else 'failed',str(e)[:1000],fid));raise
 
-def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=False,file_ids=None,_raw=False,_include_tokens=False,_rule_sources_only=False,_guidance_sources_only=False):
+def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=False,file_ids=None,_raw=False,_include_tokens=False,_rule_sources_only=False,_guidance_sources_only=False,include_inactive=False,_source_spec=None,_include_titles=False):
+    from .search_query import validate, file_scope, expanded_terms, KINDS
+    from fastapi import HTTPException
+    query=validate(query,limit)
+    if not isinstance(kind,str) or kind not in KINDS:raise HTTPException(422,'检索范围无效')
+    if type(include_inactive) is not bool:raise HTTPException(422,'包含停用资料须为布尔值')
+    file_ids=file_scope(pid,file_ids)
+    if file_ids==[]:return []
     if kind in {'rules','guidance'} and not _raw:
         from .rule_source_search import search as source_search
         return source_search(pid,query,limit,remote,rules_only=kind=='rules',file_ids=file_ids)
     from .document_observations import current_source_sql
-    for term in db.rows('SELECT zh,en FROM terms WHERE project_id=?',(pid,)):
-        if term['zh'].lower() in query.lower() or term['en'].lower() in query.lower(): query+=' '+term['zh']+' '+term['en']
-    terms=list(dict.fromkeys(tokens(query).split()))[:35]
+    terms=expanded_terms(pid,query)
     if not terms: return []
     match=' OR '.join('"'+t.replace('"','')+'"' for t in terms);limit=min(max(int(limit),1),100)
     role="s.kind='evidence'" if kind=='research' and not knowledge else ("s.kind IN ('example','counterexample')" if kind=='example' else '1=1')
@@ -296,18 +314,86 @@ def keyword_search(pid,query,kind='research',limit=12,remote=False,knowledge=Fal
         if independent_writing(project_id=pid):role+=" AND f.role!='draft'"
     permission="AND f.egress!='local_only' AND NOT EXISTS (WITH RECURSIVE origin(id) AS (SELECT parent_file_id FROM file_derivations WHERE child_file_id=f.id UNION SELECT d.parent_file_id FROM file_derivations d JOIN origin o ON d.child_file_id=o.id) SELECT 1 FROM origin o JOIN files p ON p.id=o.id WHERE p.egress='local_only' OR p.active=0 OR p.project_id!=f.project_id)" if remote else ''
     scope=__import__('app.reference_knowledge',fromlist=['scope_sql']).scope_sql() if knowledge else ''
-    if file_ids and (not isinstance(file_ids,list) or len(file_ids)>100 or any(not isinstance(fid,str) for fid in file_ids)):raise ValueError('原件范围无效')
-    file_scope=' AND f.id IN ('+','.join('?' for _ in file_ids)+')' if file_ids else ''
-    token_column='source_fts.tokens AS indexed_tokens,' if _include_tokens else ''
-    sql=f"SELECT {token_column}s.*,f.name,f.role,f.egress,f.extension,p.page_number,p.title AS page_title,p.review_state,bm25(source_fts) AS rank FROM source_fts JOIN sources s ON s.id=source_fts.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE source_fts MATCH ? AND f.project_id=? AND f.active=1 AND {current_source_sql()} AND {role} {permission} {scope} {file_scope} ORDER BY rank,s.id LIMIT ?"
-    return db.rows(sql,(match,pid,*(file_ids or []),limit))
+    file_filter=' AND f.id IN (SELECT value FROM json_each(?))' if file_ids is not None else ''
+    active_filter='1=1' if include_inactive else 'f.active=1'
+    from .search_ranking import rank,title_match
+    pool=min(1000,max(80,limit*8));per_file=max(3,limit)
+    joins='FROM source_fts JOIN sources s ON s.id=source_fts.source_id JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id'
+    filters=f"f.project_id=? AND {active_filter} AND (p.review_state IS NULL OR p.review_state!='not_applicable') AND {current_source_sql()} AND {role} {permission} {scope} {file_filter}"
+    args=(pid,*([db.dumps(file_ids)] if file_ids is not None else []))
+    extra=[];extra_args=[]
+    if _source_spec:
+        if _source_spec.get('boolean_ast'):
+            from .rule_query import sql_predicate
+            clause,values=sql_predicate(_source_spec['boolean_ast']);extra.append(clause);extra_args.extend(values)
+        for phrase in _source_spec.get('phrases',[]):
+            extra.append('_literal_contains(s.text,?)=1');extra_args.append(phrase)
+        if _source_spec.get('filetypes'):
+            extra.append("lower(ltrim(f.extension,'.')) IN (SELECT value FROM json_each(?))")
+            extra_args.append(db.dumps([x.lower() for x in _source_spec['filetypes']]))
+        if _source_spec.get('sites'):
+            extra.append('('+' OR '.join('_literal_contains(s.text,?)=1' for _ in _source_spec['sites'])+')')
+            extra_args.extend(_source_spec['sites'])
+    from .document_observations import original_search_scope
+    original_filter,original_args=original_search_scope(pid)
+    extra.append(original_filter);extra_args.extend(original_args)
+    if extra:filters+=' AND '+' AND '.join('('+clause+')' for clause in extra);args=(*args,*extra_args)
+    indexed_tokens=',source_fts.tokens AS indexed_tokens' if _include_tokens else ''
+    token_column='c.indexed_tokens,' if _include_tokens else ''
+    # Compute FTS scores in their MATCH context, then diversify document keys
+    # before loading bodies. One large document cannot exhaust the whole pool.
+    sql=f"""WITH ranked AS MATERIALIZED (
+        SELECT s.id,f.id AS file_id,bm25(source_fts) AS rank {indexed_tokens} {joins}
+        WHERE source_fts MATCH ? AND {filters}), numbered AS (
+        SELECT *,row_number() OVER (PARTITION BY file_id ORDER BY rank,id) AS position FROM ranked),
+        chosen AS (SELECT * FROM numbered WHERE position<=? ORDER BY position,rank,id LIMIT ?)
+        SELECT {token_column}s.*,f.name,f.role,f.egress,f.extension,p.page_number,p.title AS page_title,p.review_state,c.rank
+        FROM chosen c JOIN sources s ON s.id=c.id JOIN files f ON f.id=s.file_id
+        LEFT JOIN pages p ON p.id=s.page_id ORDER BY c.rank,s.id"""
+    results=db.rows(sql,(match,*args,per_file,pool))
+    if not _raw or _include_titles:
+        titles=db.rows('SELECT id,name FROM files WHERE project_id=?'+(' AND active=1' if not include_inactive else ''),(pid,))
+        ids=[row['id'] for row in titles if (file_ids is None or row['id'] in file_ids) and title_match(row['name'],query)]
+        if ids:
+            sql=f"""WITH matches AS (SELECT s.id,f.id AS file_id,row_number() OVER (
+                PARTITION BY f.id ORDER BY p.page_number,s.id) AS position
+                FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id
+                WHERE {filters} AND f.id IN (SELECT value FROM json_each(?)))
+                SELECT s.*,f.name,f.role,f.egress,f.extension,p.page_number,p.title AS page_title,p.review_state,0.0 AS rank
+                FROM matches m JOIN sources s ON s.id=m.id JOIN files f ON f.id=s.file_id
+                LEFT JOIN pages p ON p.id=s.page_id WHERE m.position<=3 ORDER BY f.name,p.page_number,s.id"""
+            title_hits=db.rows(sql,(*args,db.dumps(ids)))
+            known={row['id'] for row in results}
+            for row in results:
+                if row['file_id'] in ids:row['match_details']={'channels':['original_text','document_title']}
+            results.extend({**row,'match_details':{'channels':['document_title']}} for row in title_hits if row['id'] not in known)
+    return rank(results,query,limit,diversify=not _raw)
 
 
-def search(pid,query,kind='research',limit=12,remote=False):
+def search(pid,query,kind='research',limit=12,remote=False,*,file_ids=None,include_inactive=False):
+    from . import retrieval
+    from .search_query import validate, file_scope, KINDS
+    from fastapi import HTTPException
+    from .security import require_project
+    require_project(pid)
+    query=validate(query,limit)
+    if not isinstance(kind,str) or kind not in KINDS:raise HTTPException(422,'检索范围无效')
+    if type(include_inactive) is not bool:raise HTTPException(422,'包含停用资料须为布尔值')
+    file_ids=file_scope(pid,file_ids)
+    if file_ids==[]:return []
+    from .search_query import excerpt
+    def previews(items):return [{**hit,'preview_text':excerpt(hit['text'],query,320)} for hit in items]
+    options={'file_ids':file_ids} if file_ids is not None else {}
     if kind=='research':
         from .knowledge_service import search as knowledge_search
-        return knowledge_search(pid,query,limit,remote,include_units=False)['items']
-    from . import retrieval
-    if retrieval.config(pid)['enabled']:
-        return retrieval.hybrid(pid,query,kind,limit,remote)['items']
-    return keyword_search(pid,query,kind,limit,remote)
+        from .literature_library import enabled as literature_enabled
+        if not include_inactive or literature_enabled(pid):
+            # Managed literature must never fall back to raw source FTS, even
+            # through the legacy include-inactive search option.
+            return previews(knowledge_search(pid,query,min(limit,30),remote,include_units=False,**options)['items'])
+    if kind in {'rules','guidance'}:
+        return previews(keyword_search(pid,query,kind,limit,remote,**options))
+    if retrieval.config(pid)['enabled'] and not include_inactive:
+        try:return previews(retrieval.hybrid(pid,query,kind,limit,remote,**options)['items'])
+        except (ValueError,RuntimeError,ImportError):pass
+    return previews(keyword_search(pid,query,kind,limit,remote,include_inactive=include_inactive,**options))

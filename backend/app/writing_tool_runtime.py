@@ -177,8 +177,10 @@ def run_investigation(task, step, session, profile, payload, manifest, *,
     # actual transport prompt still enters every capacity check below.
     system,manifest=provider_adapter.prepare_system(task,system,payload,manifest)
     if not checkpoint:
+        from .writing_agent.packing import for_transport
+        model_payload=for_transport(payload,system)
         checkpoint = {'fingerprint': fingerprint, 'turn': 0, 'count': 0,
-                      'messages': [{'role': 'user', 'content': db.dumps({'context': payload} if native else {'context': payload, 'available_tools': catalog})}],
+                      'messages': [{'role': 'user', 'content': db.dumps({'context': model_payload} if native else {'context': model_payload, 'available_tools': catalog})}],
                       'items': None, 'evidence_ids': [e['id'] for e in payload.get('evidence', [])
                                                    if e['id'] in manifest.get('source_evidence', {})],
                       'pending': None, 'observations': []}

@@ -45,7 +45,8 @@ def _flow_nodes(spec):
         location={'user':'用户侧','on_chain':'链上','off_chain':'链下','external':'外部接口'}.get(n.get('location'))
         _,text_height=text_size(n['label']+('\n【'+location+'】' if location else ''),20,205 if decision else 214)
         dimensions[n['id']]=(300 if decision else 250,max(112 if decision else 84,text_height*(2 if decision else 1)+32))
-    gap=max([100]+[_label_size(e.get('label',''))[1]+60 for e in edges if e.get('label')])
+    compact=not back and all(len(e.get('label',''))<=6 for e in edges)
+    gap=max([60 if compact else 100]+[_label_size(e.get('label',''))[1]+(24 if compact else 60) for e in edges if e.get('label')])
     row_heights=[max(dimensions[n['id']][1] for n in level) for level in levels]
     width=max(800,max(sum(dimensions[n['id']][0] for n in level)+125*(len(level)-1) for level in levels)+200)
     height=max(540,135+sum(row_heights)+gap*(len(levels)-1)+70)

@@ -51,8 +51,9 @@ def transition(task_id,attempt,expected_status,**updates):
     with db.transaction() as connection:
         clause=','.join(key+'=?' for key in updates)+',updated_at=?'
         args=(*updates.values(),db.now(),task_id,attempt,*statuses)
+        fence=' AND cancel_requested=0' if status in ('succeeded','waiting_review') else ''
         cursor=connection.execute('UPDATE tasks SET '+clause+' WHERE id=? AND attempt=? AND status IN ('+
-                                  ','.join('?' for _ in statuses)+')',args)
+                                  ','.join('?' for _ in statuses)+')'+fence,args)
         if cursor.rowcount==1:return True
         row=connection.execute('SELECT project_id,attempt,status FROM tasks WHERE id=?',(task_id,)).fetchone()
         if row:

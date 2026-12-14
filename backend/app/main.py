@@ -20,6 +20,14 @@ async def lifespan(app):
     db.init()
     from .runtime_identity import loaded
     loaded('server')
+    # Front-load the lazy tokenizer outside the first author's submission transaction.
+    try:
+        await asyncio.to_thread(parsers.tokens,'写作')
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning('Tokenizer warm-up unavailable')
+    from .delivery_release import recover_interrupted
+    recover_interrupted()
     session_directory=Path(os.environ.get('PAPER_SESSION_DIR',str(ROOT/'.runtime')))
     session_directory.mkdir(parents=True,exist_ok=True)
     (session_directory/f'session-{PORT}.json').write_text(db.dumps({'port':PORT,'bootstrap_token':security.BOOTSTRAP_TOKEN,'pid':os.getpid(),'data_directory':str(DATA)}),encoding='utf-8')
@@ -27,6 +35,8 @@ async def lifespan(app):
         yield
     finally:
         from .read_cache import cache
+        from .transport_pool import process_clients
+        process_clients.close()
         cache.close()
 
 app=FastAPI(title='砚台 · 论文工作台',version=APP_VERSION,lifespan=lifespan)
@@ -91,20 +101,22 @@ def create_project(body:dict):
     pid=db.uid();stamp=db.now();db.execute('INSERT INTO projects(id,title,paper_type,brief,target_words,budget,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',(pid,values['title'],values['paper_type'],db.dumps(values['brief']),values['target_words'],values['budget'],stamp,stamp));db.set_setting('paper_plan_required:'+pid,True);return body_project(pid)
 @app.get('/api/v1/projects/{pid}')
 def project(pid):
-    p=body_project(pid);p['brief']=db.loads(p['brief'],{});p['stats']={name:db.one(f'SELECT COUNT(*) AS n FROM {table} WHERE project_id=?',(pid,))['n'] for name,table in [('files','files'),('rules','rules'),('sections','sections'),('facts','facts'),('references','bibliography')]};p['word_count']=sum(documents.counts(r['text'])['total'] for r in db.rows('SELECT r.text FROM sections s JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=?',(pid,)));p['findings']=db.rows('SELECT * FROM findings WHERE project_id=? ORDER BY created_at DESC LIMIT 12',(pid,));p['cost']=db.one('SELECT COALESCE(SUM(cost),0) AS known_cost,SUM(CASE WHEN cost IS NULL AND status=\'completed\' THEN 1 ELSE 0 END) AS unknown_calls FROM generation_runs WHERE project_id=?',(pid,));return p
+    p=body_project(pid);p['brief']=db.loads(p['brief'],{});p['stats']={name:db.one(f'SELECT COUNT(*) AS n FROM {table} WHERE project_id=?',(pid,))['n'] for name,table in [('files','files'),('rules','rules'),('sections','sections'),('facts','facts'),('references','bibliography')]};p['word_count']=sum(documents.counts(r['text'])['total'] for r in db.rows('SELECT r.text FROM sections s JOIN revisions r ON r.id=s.current_revision_id WHERE s.project_id=?',(pid,)));p['findings']=db.rows('SELECT * FROM findings WHERE project_id=? ORDER BY created_at DESC LIMIT 12',(pid,));p['cost']=db.one('SELECT COALESCE(SUM(cost),0) AS known_cost,SUM(CASE WHEN cost IS NULL AND status=\'completed\' THEN 1 ELSE 0 END) AS unknown_calls FROM generation_runs WHERE project_id=?',(pid,))
+    return p
 @app.patch('/api/v1/projects/{pid}')
 @db.atomic
 def patch_project(pid,body:dict):
     from .input_validation import project_fields
     values=project_fields(body)
     old=body_project(pid)
+    if old.get('current_budget_revision_id') and values.get('target_words',old['target_words'])!=old['target_words']:raise HTTPException(409,'请通过篇幅预算修改总目标')
     db.execute('INSERT INTO project_revisions VALUES(?,?,?,?,?)',(db.uid(),pid,'project',db.dumps(old),db.now()))
     for key,value in values.items():
         val=db.dumps(value) if key=='brief' else value
         db.execute(f'UPDATE projects SET {key}=?,updated_at=? WHERE id=?',(val,db.now(),pid))
     if 'brief' in body: documents.fact_changed(pid,'brief')
     return project(pid)
-@app.get('/api/v1/projects/{pid}/budget')
+@app.get('/api/v1/projects/{pid}/expense-budget')
 def project_budget(pid):
     body_project(pid)
     from .summary_billing import budget
@@ -159,13 +171,35 @@ def material_summary_markdown(fid):
     from fastapi.responses import Response
     from urllib.parse import quote
     state=material_summary.status(fid);summary=state['summary'];f=file_record(fid)
-    if not summary:raise HTTPException(404,'尚无已保存的总结')
+    if not summary:
+        recovered=state.get('source_point_recovery') or {}
+        if not recovered.get('points') and not recovered.get('original_guidance_clues'):raise HTTPException(404,'尚无已保存的总结')
+        summary={'overview':'尚未生成综合总结；以下是当前原文的待分类线索与已定位的历史片段。','key_points':[],'topics':[],'model':'本地原文回查，无新增模型请求'}
     lines=['# '+f['name'],'','## 整体概括','',summary['overview'],'','## 核心要点','']
-    def point(p):return p['text']+'（第 '+ '、'.join(str(n) for n in p['pages'])+' 页）'
+    if state.get('stale'):lines[2:2]=['> 此总结已过期：原文、资料用途或读取规则已变化，尚未按当前资料重新整理。','']
+    def point(p):
+        text=p['text']+'（第 '+ '、'.join(str(n) for n in p['pages'])+' 页）'
+        if p.get('evidence_status')=='needs_review' or p.get('claim_review_required'):text+='【要点与原文依据待核对】'
+        if p.get('historical_source'):text+='【相同原件历史来源：'+p['historical_source']['file_name']+'；采用结论未转移】'
+        if p.get('quote'):text+='\n\n> '+p['quote'].replace('\n','\n> ')+'\n'
+        return text
     lines.extend('- '+point(p) for p in summary['key_points']);lines.extend(['','## 主题归纳',''])
     for topic in summary['topics']:
         lines.extend(['### '+topic['title'],'']);lines.extend('- '+point(p) for p in topic['points']);lines.append('')
-    lines.extend(['模型：'+summary['model'],'AI 整理结果需对照原文核对。'])
+    recovery=state.get('source_point_recovery') or {}
+    if recovery.get('points'):
+        lines.extend(['','## 历史分段原文回查','按当前原文定位历史引句，综合总结与语义仍需核对。',''])
+        lines.extend('- '+point(p) for p in recovery['points'])
+    if recovery.get('original_guidance_clues'):
+        lines.extend(['','## 原文规范线索，待分类','完整原文仅作候选线索，核对用途与条件后再采用。',''])
+        lines.extend('- 第 '+str(c['pages'][0])+' 页\n\n> '+c['quote'].replace('\n','\n> ') for c in recovery['original_guidance_clues'])
+    if summary.get('source_points'):
+        lines.extend(['','## 全部分段要点与原文',''])
+        lines.extend('- '+point(p) for p in summary['source_points'])
+    if summary.get('source_review_gaps'):
+        lines.extend(['','## 片段中仍待核对的依据',''])
+        lines.extend('- '+gap['text']+'：'+gap['reason'] for gap in summary['source_review_gaps'])
+    lines.extend(['模型：'+summary['model'],'AI 整理结果需对照原文核对；引句定位不代表要点已获得语义支持。'])
     if summary.get('source_review'):lines.extend(['','来源：Codex 结合原文与已保存分段复核整理；未创建新的远端生成请求。'])
     if summary.get('excluded_pages'):
         lines.extend(['','未纳入正文归纳：'])
@@ -214,7 +248,10 @@ def patch_file(fid,body:FilePatch):
     return update(fid,body.model_dump(exclude_unset=True))
 @app.get('/api/v1/files/{fid}/download')
 def download_file(fid):
-    f=file_record(fid);return FileResponse(security.safe_object(f['sha256']),filename=f['name'])
+    f=file_record(fid)
+    from .literature_library import authorize_original_download
+    f=authorize_original_download(f['project_id'],fid)
+    return FileResponse(security.safe_object(f['sha256']),filename=f['name'])
 @app.get('/api/v1/files/{fid}/pages')
 def pages(fid):
     f=file_record(fid);quality=material_quality.summary(f,include_pages=True)
@@ -282,7 +319,7 @@ def source(sid):
     if not r: raise HTTPException(404,'来源不存在')
     return r
 @app.post('/api/v1/projects/{pid}/search')
-def search(pid,body:dict): body_project(pid);return parsers.search(pid,body.get('query',''),body.get('kind','research'),body.get('limit',12))
+def search(pid,body:dict): body_project(pid);return parsers.search(pid,body.get('query',''),body.get('kind','research'),body.get('limit',12),file_ids=body.get('file_ids'),include_inactive=body.get('include_inactive',False))
 @app.get('/api/v1/projects/{pid}/rules')
 def get_rules(pid):
     body_project(pid)
@@ -410,6 +447,8 @@ def sections(pid):
 @app.post('/api/v1/projects/{pid}/sections')
 @db.atomic
 def add_section(pid,body:dict):
+    from .outline_workspace import guard
+    guard(pid)
     from .paper_plans import head as plan_head
     expected=body.pop('plan_revision',None)
     if expected is not None and (plan_head(pid) or {}).get('revision_id')!=expected:raise HTTPException(409,{'code':'PLAN_VERSION_CONFLICT','message':'编辑期间方案已变化，请比较后重试'})
@@ -445,6 +484,8 @@ def outline_template(pid):
 @app.patch('/api/v1/sections/{sid}')
 @db.atomic
 def patch_section(sid,body:dict):
+    from .outline_workspace import guard
+    guard(security.require_section(sid)['project_id'])
     from .paper_plans import head as plan_head
     expected=body.pop('plan_revision',None)
     if expected is not None and (plan_head(security.require_section(sid)['project_id']) or {}).get('revision_id')!=expected:raise HTTPException(409,{'code':'PLAN_VERSION_CONFLICT','message':'编辑期间方案已变化，请比较后重试'})
@@ -492,13 +533,24 @@ def set_locks(sid,body:dict):
 @app.post('/api/v1/sections/{sid}/writing-tasks')
 def create_writing(sid,body:dict,request:Request):
     s=security.require_section(sid)
-    body['section_id']=sid;p,_=tasks.writing_preflight(s['project_id'],body);body['rule_package_id']=p['rule_package_id']
-    if s['kind']!='abstract_en':
+    from .submission import signature,replay
+    key=request.headers.get('idempotency-key')
+    body['section_id']=sid
+    digest=signature('write',body)
+    old=replay(s['project_id'],key,digest,author=True)
+    if old:return old
+    p,_=tasks.writing_preflight(s['project_id'],body);body['rule_package_id']=p['rule_package_id']
+    if s['kind']!='abstract_en' and body.get('reading_scope')!='selected_only':
         from .writing_continuity import status
-        preview=status(s['project_id'],sid)
+        preview=status(s['project_id'],sid,mode='full_manuscript' if body.get('reading_scope')=='full_manuscript' else None)
         if not preview['can_load']:raise HTTPException(422,{'code':preview['code'],'message':preview['message']})
     from .memory_store import enqueue_author_task
-    return enqueue_author_task(s['project_id'],'write',body,request.headers.get('idempotency-key'))
+    with db.transaction():
+        old=replay(s['project_id'],key,digest,author=True)
+        if old:return old
+        created=enqueue_author_task(s['project_id'],'write',body,key)
+        if key:db.execute('UPDATE task_request_signatures SET author_signature=? WHERE task_id=?',(digest,created['id']))
+        return created
 @app.get('/api/v1/sections/{sid}/writing-context')
 def writing_context(sid):
     from .writing_continuity import status
@@ -629,17 +681,20 @@ def upload_template(pid:str,file:UploadFile=File(...)):
     from docx import Document
     Document(io.BytesIO(data));sha=security.put_blob(data);db.set_setting('template:'+pid,sha);return {'sha256':sha,'verified':False,'message':'已保存；需导出样本并在目标软件验收'}
 @app.post('/api/v1/projects/{pid}/exports')
-def export(pid,body:dict): body_project(pid);return tasks.enqueue(pid,'export',body)
+def export(pid,body:dict):
+    body_project(pid);key=body.pop('idempotency_key',None)
+    if key is not None and not isinstance(key,str):raise HTTPException(422,'提交标识无效')
+    task=tasks.enqueue(pid,'export',body,key)
+    return {**task,'task_id':task['id'],'snapshot_id':db.loads(task['payload'],{}).get('_snapshot')}
 @app.get('/api/v1/projects/{pid}/exports')
 def export_list(pid):
     from .export_service import history
     return history(pid)
 @app.get('/api/v1/exports/{eid}/files/{name}')
 def export_download(eid,name):
-    if not db.one('SELECT id FROM exports WHERE id=?',(eid,)): raise HTTPException(404,'导出不存在')
-    folder=(DATA/'exports'/eid).resolve();path=(folder/name).resolve()
-    if not path.is_relative_to(folder) or not path.is_file(): raise HTTPException(404,'导出文件不存在')
-    return FileResponse(path,filename=path.name)
+    from .delivery_release import download
+    path=download(eid,name)
+    return FileResponse(path,filename=eid[:10]+'-'+path.name)
 @app.post('/api/v1/backups')
 def backup(body:dict): return tasks.enqueue(body.get('project_id'),'backup',{})
 @app.get('/api/v1/backups')
@@ -670,13 +725,23 @@ def task(tid):
         t['review_receipt']=receipt(t)
     from .task_agents import view as agent_view
     t['subagents']=agent_view(t)
+    from .autopilot_recovery import KINDS as recovery_kinds,describe as recovery_description
+    if t['kind'] in recovery_kinds:t['recovery']=recovery_description(t)
     return t
 @app.post('/api/v1/tasks/{tid}/cancel')
 def cancel(tid):
     t=task(tid)
     with db.transaction():
-        db.execute('UPDATE tasks SET cancel_requested=1,status=CASE WHEN status=\'queued\' THEN \'cancelled\' ELSE status END WHERE id=?',(tid,))
-        db.execute("UPDATE tasks SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE project_id=? AND json_extract(payload,'$.parent_task_id')=? AND status IN ('queued','running')",(t['project_id'],tid))
+        live=db.one('SELECT status FROM tasks WHERE id=?',(tid,))
+        if live['status'] not in ('queued','running'):return task(tid)
+        db.execute("""WITH RECURSIVE family(id) AS (
+            SELECT id FROM tasks WHERE id=? UNION SELECT c.id FROM tasks c JOIN family f
+            ON c.parent_task_id=f.id OR c.root_task_id=f.id OR json_extract(c.payload,'$.parent_task_id')=f.id
+            WHERE c.project_id=?) UPDATE tasks SET cancel_requested=1,
+            execution_state=CASE WHEN status='queued' THEN 'cancelled' ELSE execution_state END,
+            acceptance_state=CASE WHEN status='queued' THEN 'blocked' ELSE acceptance_state END,
+            status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,updated_at=?
+            WHERE id IN (SELECT id FROM family) AND status IN ('queued','running')""",(tid,t['project_id'],db.now()))
         from .task_agents import close_cancelled
         for child in db.rows("SELECT * FROM tasks WHERE status='cancelled' AND (id=? OR (project_id=? AND json_extract(payload,'$.parent_task_id')=?))",(tid,t['project_id'],tid)):
             close_cancelled(child)
@@ -687,6 +752,12 @@ def cancel(tid):
 @app.post('/api/v1/tasks/{tid}/retry')
 def retry(tid,body:dict):
     t=task(tid)
+    from .autopilot_recovery import KINDS as recovery_kinds,resume as resume_autopilot
+    if t['kind'] in recovery_kinds:
+        if body.get('reconcile_billing') is True:
+            from .autopilot_recovery import reconcile_billing
+            reconcile_billing(tid)
+        return task(resume_autopilot(tid)['id'])
     from .paper_plan_recovery import KINDS as plan_kinds,resume as resume_plan
     if t['kind'] in plan_kinds:return resume_plan(t['project_id'],tid,body)
     research=db.one("SELECT id FROM deepagent_runs WHERE task_id=? AND status NOT IN ('completed','limited') ORDER BY rowid DESC LIMIT 1",(tid,))
@@ -699,7 +770,7 @@ def retry(tid,body:dict):
         return resume(original,body)
     if t['status'] not in ('failed','budget_blocked','cancelled','outcome_unknown','incomplete'): raise HTTPException(409,'任务当前不可重试')
     paid=db.one("SELECT id FROM generation_runs WHERE task_id=? AND (status IN ('completed','sent','pending','outcome_unknown') OR (?='paper_image' AND status='completed_invalid')) LIMIT 1",(tid,t['kind']))
-    if (t['status'] in ('outcome_unknown','incomplete') or paid) and not body.get('acknowledge_possible_duplicate_charge'): raise HTTPException(422,'远端可能已执行；重试须明确知悉可能再次计费')
+    if (t['status'] in ('outcome_unknown','incomplete') or paid) and t['kind']!='export' and not body.get('acknowledge_possible_duplicate_charge'): raise HTTPException(422,'远端可能已执行；重试须明确知悉可能再次计费')
     payload=dict(t['payload'])
     if (t['kind'].startswith('knowledge_') or t['kind']=='graph_wiki_build') and body.get('acknowledge_possible_duplicate_charge'):
         payload['acknowledge_possible_duplicate_charge']=True
@@ -712,6 +783,8 @@ def retry(tid,body:dict):
         if t['kind'] not in ('project_brief','write','rules_ai','outline_ai','semantic_review','support_check','ocr','material_summary','material_summary_batch','provider_probe','provider_image_probe'):raise HTTPException(422,'此任务不使用模型接口')
         if body['provider_profile']=='gpt':model_routing.snapshot()
         payload['provider_profile']=body['provider_profile']
+    if t['kind']=='export' and payload.get('_snapshot'):
+        return tasks.enqueue(t['project_id'],t['kind'],payload,replay_snapshot=True)
     return tasks.enqueue(t['project_id'],t['kind'],payload)
 ACKNOWLEDGEABLE=('outcome_unknown','failed','incomplete','budget_blocked','cancelled')
 @app.post('/api/v1/tasks/{tid}/acknowledge')

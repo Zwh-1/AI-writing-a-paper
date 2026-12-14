@@ -28,6 +28,9 @@ def register_visual_units(pid,sha,units):
             if old and old['text']!=text:raise ValueError('原图片已有不同转录，未覆盖')
             sid=old['id'] if old else db.uid()
             if not old:db.execute('INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?)',(sid,page['file_id'],page['id'],db.dumps(locator),text,text,'rule_candidate','visual_transcription',0))
+            from .parsers import tokens
+            if not db.one('SELECT source_id FROM source_fts WHERE source_id=?',(sid,)):
+                db.execute('INSERT INTO source_fts VALUES(?,?)',(sid,tokens(text)))
             records.append({'text':text,'source_id':sid,'conditional':bool(unit.get('conditional'))})
     db.set_setting('verified_rule_image_units:'+sha,records)
     db.audit(pid,'register_exception_image_context',{'asset_sha256':sha,'sources':records,'method':'assistant_visual_inspection','human_approval':False})
@@ -232,6 +235,9 @@ def refresh_rule_package(task,payload):
 
 
 def process(task,payload):
+    if payload.get('original_review_plan'):
+        from .autopilot_original_review import process as original_review
+        return original_review(task,payload)
     from . import tasks,rule_pipeline,summary_billing
     pid=task['project_id'];job_id=rule_pipeline.ensure_job(task,payload);fixed=[];remaining=[];pause_reason=None
     selected=payload.get('selected',[]);rules=[e for e in selected if e['kind']=='rule'];materials=[e for e in selected if e['kind']=='material']

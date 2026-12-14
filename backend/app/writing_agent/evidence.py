@@ -1,3 +1,4 @@
+from functools import wraps
 from .. import db,security
 from .common import owned,blob,unblob,digest,fail
 from . import repository
@@ -18,6 +19,8 @@ def create(pid,body):
         s=db.one('SELECT s.*,f.project_id,f.sha256 AS file_hash,f.role,f.extension FROM sources s JOIN files f ON f.id=s.file_id WHERE s.id=? AND f.project_id=?',(origin_id,pid))
         if not s:fail('NOT_FOUND','资料来源不属于本项目',404)
         if kind not in ('literature','material_observation','author_statement','test_definition'):fail('EVIDENCE_LEVEL','普通资料不能自动声称为实际执行记录')
+        from ..literature_library import enabled as literature_enabled
+        if kind=='literature' and literature_enabled(pid):fail('EVIDENCE_LEVEL','请通过已核对的正式原文单元创建文献证据')
         text=s['text'];start=locator.get('char_start');end=locator.get('char_end')
         if start is not None or end is not None:
             if type(start)is not int or type(end)is not int or not 0<=start<end<=len(text):fail('INVALID_RANGE','资料字符范围无效')
@@ -30,6 +33,8 @@ def create(pid,body):
         if kind not in ('literature','material_observation','guidance_observation'):fail('EVIDENCE_LEVEL','文献知识单元不能自动升级为执行结果')
         from ..knowledge_units import read
         data=read(pid,origin_id,before=int(locator.get('before',1)),after=int(locator.get('after',1)),max_chars=int(locator.get('max_chars',16000)),start=locator.get('start'),end=locator.get('end'),intent=locator.get('intent','research'))
+        from ..literature_library import enabled as literature_enabled
+        if kind=='literature' and literature_enabled(pid) and (any(p['review_state']!='reviewed' for p in data.get('passages',[])) or any(d['state']=='open' for d in data['disputes'])):fail('EVIDENCE_LEVEL','请先对照原件并处理争议')
         if kind=='literature' and not data['material_use']['allowed_for_intent']:fail('EVIDENCE_LEVEL','该原文尚未获准用于研究引用')
         if not data['current'] or data['status']!='read':fail('CONTEXT_BUDGET_EXCEEDED','需先读取当前版本的完整原文或明确区间')
         version=digest([data['parse_id'],data['unit_hash'],data['file_hash'],data['scope'],data['text']]);payload=data
@@ -89,6 +94,13 @@ def allowed_remote(pid,eid,_ancestors=None):
     if e['origin_type']=='code':
         s=owned('snapshot',e['origin_id'],pid);b=owned('repository',s['binding_id'],pid)
         return b['egress_policy']=='selected_content'
+    if e['origin_type']=='run':
+        run=db.one('SELECT snapshot_id FROM project_runtime_evidence WHERE evidence_id=? AND project_id=?',(eid,pid))
+        if not run:return False
+        if not run['snapshot_id']:return True
+        snapshot=owned('snapshot',run['snapshot_id'],pid)
+        binding=owned('repository',snapshot['binding_id'],pid)
+        return binding['egress_policy']=='selected_content'
     if e['origin_type']=='source':
         s=db.one('SELECT file_id FROM sources WHERE id=?',(e['origin_id'],))
         from ..knowledge_service import source_is_excluded
@@ -226,9 +238,56 @@ def current_version(e):
 
 def get(pid,eid,remote=False):
     e=owned('evidence',eid,pid)
-    if remote and not allowed_remote(pid,eid):fail('SOURCE_ACCESS_REVOKED','该证据或其派生来源禁止外发',403)
+    if remote and not allowed_remote(pid,eid):
+        # A parser replacement invalidates an observation, not the file's egress
+        # grant. Keep real permission denials authoritative before diagnosing it.
+        if e['origin_type']=='source':
+            source=db.one('SELECT file_id FROM sources WHERE id=?',(e['origin_id'],))
+            if source and security.file_allows_remote(source['file_id'],pid):
+                supersession=db.setting('document_observation_supersessions',{}).get(e['origin_id'])
+                if supersession:
+                    fail('SOURCE_REPLACED','来源已重新解析，请核对并关联当前原文',409,
+                         replacement_source_id=supersession.get('replacement_source_id'))
+                from ..knowledge_service import source_is_excluded
+                if source_is_excluded(pid,e['origin_id']):
+                    fail('SOURCE_EXCLUDED','所选来源已被排除，请重新核对适用依据',409)
+        if e['validity'] not in ('current','historical'):
+            fail('EVIDENCE_STALE','所选证据已过期，请重新读取并核对当前来源',409)
+        fail('SOURCE_ACCESS_REVOKED','该证据或其派生来源禁止外发',403)
     return {**e,'conditions':db.loads(e['conditions_json'],[]),'payload':unblob(e['payload_hash']),'version_current':current_version(e)==e['origin_version']}
 
+def _reuse_synced(origin):
+    """Reading unchanged evidence must not acquire SQLite's global writer lock.
+
+    Missing/stale items still run the original transaction, including its
+    second lookup, so concurrent preparation cannot create duplicate versions.
+    """
+    def decorate(function):
+        @wraps(function)
+        def wrapped(pid, identity, *args, **kwargs):
+            query = "SELECT id FROM evidence_items WHERE project_id=? AND origin_type=? AND origin_id=? AND validity='current'"
+            params = [pid, origin, identity]
+            if origin == 'source':
+                requested_kind = kwargs.get('kind', args[0] if args else 'material_observation')
+                if requested_kind not in ('material_observation', 'literature'):
+                    return function(pid, identity, *args, **kwargs)
+                query += ' AND kind=?'
+                params.append(kwargs.get('kind', args[0] if args else 'material_observation'))
+            if origin == 'knowledge_unit':
+                query += ' AND locator_json=?'
+                locator = kwargs.get('locator', args[0] if args else None) or {}
+                params.append(db.dumps(locator))
+            current = db.one(query + ' ORDER BY created_at DESC LIMIT 1', tuple(params))
+            if current:
+                item = get(pid, current['id'])
+                if item['version_current']:
+                    return item
+            return function(pid, identity, *args, **kwargs)
+        return wrapped
+    return decorate
+
+
+@_reuse_synced('fact')
 @db.atomic
 def sync_fact(pid,fid):
     """Expose the editable research fact as a versioned writing evidence item."""
@@ -241,6 +300,7 @@ def sync_fact(pid,fid):
     for row in previous:db.execute("UPDATE evidence_items SET validity='historical' WHERE id=?",(row['id'],))
     return create(pid,{'kind':'data_result','origin_type':'fact','origin_id':fid,'locator':{'fact_id':fid,'revision':fact['revision']},'conditions':['内容来自“研究与成果”的登记记录；状态和核查等级必须随事实一起解释']})
 
+@_reuse_synced('artifact')
 @db.atomic
 def sync_artifact(pid,aid):
     """Expose a research result or figure as a versioned writing evidence item."""
@@ -253,6 +313,7 @@ def sync_artifact(pid,aid):
     for row in previous:db.execute("UPDATE evidence_items SET validity='historical' WHERE id=?",(row['id'],))
     return create(pid,{'kind':'data_result','origin_type':'artifact','origin_id':aid,'locator':{'artifact_id':aid,'sha256':artifact['sha256']},'title':artifact['name'],'conditions':['内容来自“研究与成果”登记的研究产物；需结合原始产物类型和实际执行标记解释']})
 
+@_reuse_synced('source')
 @db.atomic
 def sync_source(pid,sid,kind='material_observation'):
     """Expose a project material or literature chunk as writing evidence."""
@@ -277,6 +338,7 @@ def set_validity(pid,eid,value):
     return get(pid,eid)
 
 
+@_reuse_synced('knowledge_unit')
 @db.atomic
 def sync_unit(pid,uid,locator=None):
     locator=locator or {}
@@ -288,6 +350,7 @@ def sync_unit(pid,uid,locator=None):
     return create(pid,{'kind':'literature','origin_type':'knowledge_unit','origin_id':uid,'locator':locator,'conditions':['原文及分段核对状态不代表具体论断已获得支持；需保留限定条件和争议']})
 
 
+@_reuse_synced('document_reading')
 @db.atomic
 def sync_reading(pid,identity):
     from ..document_reading import context

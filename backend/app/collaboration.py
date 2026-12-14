@@ -297,6 +297,8 @@ def remote_stream(pid,tid,request:Request,after:int=0):
 def project_file(pid,fid,request:Request):
     membership(pid,principal(request));row=db.one('SELECT * FROM files WHERE id=? AND project_id=?',(fid,pid))
     if not row or row['egress']=='local_only':raise HTTPException(404,'文件不属于本项目可共享范围')
+    from .literature_library import authorize_original_download
+    row=authorize_original_download(pid,fid)
     return FileResponse(security.safe_object(row['sha256']),filename=row['name'])
 
 

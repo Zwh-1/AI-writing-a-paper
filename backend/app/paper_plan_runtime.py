@@ -9,7 +9,10 @@ WRITING_KINDS={'write_paper','write','agent_step'}
 
 def bind_payload(pid, kind, payload):
     if not pid or kind not in WRITING_KINDS:return payload
+    from .outline_binding import projection
+    author=projection(pid,True)
     result=deepcopy(payload); active=plans.head(pid)
+    if author and not active:fail('PLAN_NOT_ACCEPTED','请先采用当前提纲的全文方案',409)
     from .task_transitions import active_owner
     owner=active_owner()
     if owner and owner['project_id']==pid:
@@ -74,9 +77,10 @@ def semantic_hash(plan,sid):
     req_ids.update(r for v in visuals for r in v['requirement_ids'])
     requirements=[r for r in content['requirements'] if r['id'] in req_ids]
     evidence_ids={eid for r in requirements for eid in r['evidence_ids']}
+    from .outline_binding import meaning
     return digest({'compiler':COMPILER,'research_question':content['research_question'],'work_scope':content['work_scope'],
         'terminology':{**{r['zh']:r['en'] for r in plan['basis'].get('terms',[])},**content['terminology']},'tasks':tasks,'requirements':requirements,'visuals':visuals,
-        'node_semantics':[{k:n[k] for k in ('id','section_id','parent_id','heading_node_id','purpose','receives','delivers','scope_out')} for n in content['nodes'] if n['section_id']==sid],
+        'node_semantics':[{**meaning(plan,n),**{k:n[k] for k in ('id','section_id','parent_id','heading_node_id','purpose','receives','delivers','scope_out')}} for n in content['nodes'] if n['section_id']==sid],
         'edges':[e for e in content['edges'] if e['consumer'] in {t['id'] for t in tasks}],
         'evidence_versions':{eid:plan['lineage'].get('evidence_versions',{}).get(eid) for eid in evidence_ids},
         'method':content['abstract_plan']['approach'],'edge_inputs':_edge_inputs(plan,sid),
@@ -255,12 +259,28 @@ def argument_plan(pid,section,context,brief):
     return value
 
 
-def validate_manifest(pid,manifest,*,remote=True,context=None):
+def _canonical_wire_context(value):
+    """Validate reversible aliases before inspecting actual source records."""
+    if not isinstance(value,dict):return value
+    from .writing_request import WIRE_FIELD,expand_model_context
+    if WIRE_FIELD in value:return expand_model_context(value)
+    from .paper_review_wire import FIELD,expand
+    return expand(value) if FIELD in value else value
+
+
+def validate_manifest(pid,manifest,*,remote=True,context=None,frozen_plan_revision=None):
     ref=manifest.get('paper_plan')
     if not ref:return
-    plan=plans.validate_current(pid,ref['revision_id'],remote=remote)
+    if frozen_plan_revision:
+        if frozen_plan_revision!=ref['revision_id']:fail('EXECUTION_FROZEN_VERSION','正文来源计划与任务冻结快照不一致',409)
+        plan=plans.get(pid,frozen_plan_revision)
+        if plan.get('state') not in ('accepted','superseded'):
+            fail('EXECUTION_FROZEN_VERSION','冻结计划状态不可用',409)
+        plans.validate_lineage(pid,plan['lineage'],remote=remote)
+    else:plan=plans.validate_current(pid,ref['revision_id'],remote=remote)
     if ref.get('semantic_hash')!=semantic_hash(plan,ref['section_id']):fail('PLAN_VERSION_CONFLICT','当前任务的计划语义已变化',409)
     if context is not None:
+        context=_canonical_wire_context(context)
         provided=set()
         def visit(value):
             if isinstance(value,dict):
@@ -350,10 +370,10 @@ def review_document(task,section,doc,context,manifest):
     return report
 
 
-def validate_coverage(pid,doc,manifest,strict=True):
+def validate_coverage(pid,doc,manifest,strict=True,*,frozen_plan_revision=None):
     ref=manifest.get('paper_plan')
     if not ref:return
-    validate_manifest(pid,manifest,remote=False)
+    validate_manifest(pid,manifest,remote=False,frozen_plan_revision=frozen_plan_revision)
     if strict:validate_execution_inputs(pid,manifest)
     plan=plans.get(pid,ref['revision_id'])
     if not section_tasks(plan,ref['section_id']):return
@@ -462,7 +482,7 @@ def validate_wire(pid,manifest,user):
     """Prompt aliases may change identifiers, but cannot replace actual originals."""
     ref=manifest.get('paper_plan')
     if not ref:return
-    parsed=db.loads(user,None);strings=[]
+    parsed=_canonical_wire_context(db.loads(user,None));strings=[]
     def visit(value):
         if isinstance(value,str):strings.append(value)
         elif isinstance(value,dict):
@@ -518,10 +538,13 @@ def arrange_document(task,section,doc,data,paragraph_node_ids,manifest,context=N
         if identity in anchored:owner=anchored[identity]
         old_owner[identity]=owner
     groups={nid:[] for nid in nodes};headings={};by_id={b.get('attrs',{}).get('nodeId'):b for b in doc.get('content',[])}
+    if plan.get('outline_revision_id'):
+        headings.update({b['attrs']['nodeId']:b for b in old.get('content',[]) if b['type']=='heading' and b['attrs']['nodeId'] in anchored})
     owners={nid:known[ids[0]]['node_id'] for nid,ids in bindings.items()}
     for block in doc.get('content',[]):
         identity=block.get('attrs',{}).get('nodeId');attrs=block.get('attrs',{})
-        if identity in anchored:headings[identity]=block;continue
+        if identity in anchored:headings.setdefault(identity,block);continue
+        if block['type']=='heading' and plan.get('outline_revision_id'):fail('PLAN_HEADING_INVALID','候选包含未确认的小节标题',409)
         explanation=attrs.get('explanationNodeId')
         assigned=owners.get(identity) or owners.get(explanation) or old_owner.get(identity) or root
         groups[assigned].append(block)

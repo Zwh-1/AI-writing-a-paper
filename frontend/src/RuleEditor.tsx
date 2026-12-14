@@ -161,6 +161,8 @@ export default function RuleEditor({
     "table_min",
     "rendered_page_min",
   ].includes(draft.checker);
+  const adoptable = ["confirmed", "machine_verified"].includes(draft.state) &&
+    ["mandatory", "recommended"].includes(draft.modality);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -195,7 +197,7 @@ export default function RuleEditor({
           setError((e as Error).message);
           throw e;
         }
-      }, "规则已保存；发布后用于后续写作与检查");
+      }, adoptable ? "规则已保存；发布后用于后续写作与检查" : `规则已保存，但状态为“${stateLabels[draft.state] ?? draft.state}”、性质为“${stateLabels[draft.modality] ?? draft.modality}”，不会进入规则包`);
       if (result) {
         onSaved?.();
         onClose();
@@ -280,6 +282,7 @@ export default function RuleEditor({
                     </option>
                   ))}
                 </select>
+                <small>人工核对通过后选“已确认”，否则只留档不参与写作。</small>
               </label>
               <label className="field">
                 <span>类别</span>
@@ -319,6 +322,23 @@ export default function RuleEditor({
                 <small>global 为全文；也可填具体章节 ID。</small>
               </label>
             </div>
+            {!adoptable && (
+              <div className="rule-purpose-next">
+                <strong>保存后不会进入规则包</strong>
+                <p>
+                  当前状态为“{stateLabels[draft.state] ?? draft.state}”，性质为“
+                  {stateLabels[draft.modality] ?? draft.modality}”。只有状态为“已确认 /
+                  机器审核通过”、性质为“强制要求 / 建议”的条款才会被写作采用。
+                </p>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setDraft((d) => ({ ...d, state: "confirmed" }))}
+                >
+                  已人工核对，标记为已确认
+                </button>
+              </div>
+            )}
             {draft.state === "confirmed" &&
               ["pending", "example", "counterexample"].includes(
                 draft.modality,

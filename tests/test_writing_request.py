@@ -305,7 +305,7 @@ def test_writing_uses_verified_prices_without_changing_budget_or_releasing_unkno
     pid=project(client);manual_package(client,pid);sid=section(client,pid)
     no_readings(monkeypatch);fake_response(monkeypatch)
     # This case isolates pricing/holds, not the separate context-capacity gate.
-    cfg={**provider.config(),'model':'fixture','context_limit':40000,'max_output_tokens':8192,
+    cfg={**provider.config(),'model':'fixture','context_limit':64000,'max_output_tokens':8192,
          'input_price':None,'output_price':None,'max_request_cost':2}
     db.set_setting('provider',cfg)
     monkeypatch.setattr(provider,'get_key',lambda:'pricing-key')

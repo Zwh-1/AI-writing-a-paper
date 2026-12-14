@@ -112,6 +112,16 @@ def finish_intent(pid:str,identity:str,body:dict):
     from .workspace_intents import finish
     return finish(pid,identity,body)
 
+@router.post('/projects/{pid}/asset-library/{identity}/reuse-check')
+def inspect_visual_reuse(pid:str,identity:str,body:dict):
+    from .visual_reuse import inspect
+    return inspect(pid,identity,body.get('asset_version_id'),body.get('section_id'),persist=True)
+
+@router.post('/projects/{pid}/asset-library/{identity}/reuse-confirm')
+def confirm_visual_reuse(pid:str,identity:str,body:dict):
+    from .visual_reuse import approve
+    return approve(pid,identity,body)
+
 @router.get('/projects/{pid}/asset-library/{identity}/versions')
 def asset_versions(pid:str,identity:str):
     from .asset_service import get

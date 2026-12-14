@@ -180,7 +180,7 @@ def test_document_preparation_hashes_each_file_once_and_refreshes_next_call(pape
     c,pid,sid,original,parsed=paper
     scans=[];original_rows=db.rows
     def measured_rows(sql,args=()):
-        if sql.startswith('SELECT id,text,method,locator FROM sources WHERE file_id='):
+        if sql.startswith('SELECT id,text,method') and 'FROM sources WHERE file_id=' in sql:
             scans.append(args[0])
         return original_rows(sql,args)
     monkeypatch.setattr(db,'rows',measured_rows)

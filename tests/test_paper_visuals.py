@@ -122,7 +122,7 @@ def test_paper_visual_ai_candidate_uses_chapter_and_requires_adoption(client,mon
         seen.append((system,db.loads(user),manifest))
         return {'text':db.dumps({'spec':TEMPLATES['use_case'],'missing_materials':['请核对功能是否全部实现']}),'run_id':'synthetic'}
     monkeypatch.setattr(tasks,'model_call',model_call)
-    queued = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'kind':'use_case','section_id':sid,'instruction':'画管理员用例图'})
+    queued = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'method':'structured','kind':'use_case','section_id':sid,'instruction':'画管理员用例图'})
     assert queued.status_code==200,queued.text
     result = generate_candidate(queued.json())
     assert result['automatic_acceptance'] is False
@@ -140,12 +140,12 @@ def test_paper_visual_ai_blocks_local_only_and_rechecks_permissions(client,monke
     document = documents.text_document('系统设计')
     document['content'][0]['attrs']['sourceIds']=[source]
     revision = client.put(f'/api/v1/sections/{sid}/content',json={'document':document,'base_revision_id':None}).json()
-    queued = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'kind':'flowchart','section_id':sid})
+    queued = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'method':'structured','kind':'flowchart','section_id':sid})
     assert queued.status_code==200
     db.execute("UPDATE files SET egress='local_only' WHERE id=?",(f['id'],))
     with pytest.raises(Exception,match='禁止外发'):
         check_context(pid,{'revision_ids':[revision['id']]})
-    assert client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'kind':'flowchart','section_id':sid}).status_code==403
+    assert client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'method':'structured','kind':'flowchart','section_id':sid}).status_code==403
     asset = client.post(f'/api/v1/projects/{pid}/paper-visuals',json={'spec':TEMPLATES['three_line_table'],'source_context':{'revision_ids':[revision['id']]}}).json()
     new_sid = section(client,pid)
     derived = client.put(f'/api/v1/sections/{new_sid}/content',json={'document':{'type':'doc','content':[asset['node']]},'base_revision_id':None}).json()
@@ -185,7 +185,7 @@ def test_paper_visual_bad_types_return_validation_errors(client):
 def test_paper_visual_worker_budget_and_paid_invalid_output_are_preserved(client,monkeypatch):
     from app.summary_billing import BudgetExceeded
     pid = project(client)
-    task = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'kind':'er','instruction':'按实际已知实体作图'}).json()
+    task = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'method':'structured','kind':'er','instruction':'按实际已知实体作图'}).json()
     def blocked(*args,**kwargs):
         raise BudgetExceeded('项目预算不足')
     monkeypatch.setattr(tasks,'model_call',blocked)
@@ -195,7 +195,7 @@ def test_paper_visual_worker_budget_and_paid_invalid_output_are_preserved(client
 
 def test_paper_visual_candidate_rejects_wrong_kind(client,monkeypatch):
     pid = project(client)
-    task = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'kind':'er','instruction':'根据实际数据实体作图'}).json()
+    task = client.post(f'/api/v1/projects/{pid}/paper-visuals/ai-tasks',json={'method':'structured','kind':'er','instruction':'根据实际数据实体作图'}).json()
     monkeypatch.setattr(tasks,'model_call',lambda *a,**k:{'text':db.dumps({'spec':TEMPLATES['flowchart'],'missing_materials':[]})})
     with pytest.raises(ValueError,match='类型与请求不一致'):
         generate_candidate(task)

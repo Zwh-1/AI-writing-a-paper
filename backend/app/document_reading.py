@@ -25,16 +25,22 @@ def catalog(pid,intent='research',query='',limit=100):
     books={}
     for book in db.rows('SELECT * FROM bibliography WHERE project_id=? ORDER BY created_at,id',(pid,)):
         books.setdefault(book['file_id'],[]).append({**book,'metadata':db.loads(book['metadata'],{})})
+    allowed=[row for row in rows if policy.source_context(row,intent)['allowed_for_intent']]
+    matches={};scores={}
+    if query.strip():
+        from .document_discovery import discover
+        matches,scores=discover(pid,query.strip(),allowed,books)
     result=[]
-    for row in rows:
+    for row in allowed:
         material=policy.source_context(row,intent)
         if not material['allowed_for_intent']:continue
         references=books.get(row['id'],[])
-        if query and query.casefold() not in (row['name']+' '+db.dumps([b['metadata'] for b in references])).casefold():continue
+        if query.strip() and row['id'] not in matches:continue
         result.append({'file_id':row['id'],'name':row['name'],'extension':row['extension'],'primary_role':row['role'],
                        'usages':policy.usages(row),'pages':row['pages'],'parse_id':row['parse_id'],'status':row['status'],
                        'references':[{'id':b['id'],'metadata':b['metadata'],'verification':b['verification']} for b in references],
-                       'material_use':material,'search_scope':'document_metadata_not_factual_evidence'})
+                       'material_use':material,'search_scope':'document_navigation_not_factual_evidence',**matches.get(row['id'],{})})
+    if query.strip():result.sort(key=lambda row:(-scores.get(row['file_id'],0),row['name'],row['file_id']))
     return {'documents':result[:limit],'total':len(result),'intent':intent,'semantic_context_status':'unassessed'}
 
 
@@ -45,7 +51,8 @@ def outline(pid,fid,intent='research',ensure=False):
     head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(fid,))
     # Old PPT extraction could separate an example label from its example; rebuild that format.
     if ensure and (not head or not units.parse_current(head,original) or str(head['engine']).startswith('native-') and head['engine']!=units.structure.ENGINE):
-        units.build(pid,fid,allow_material=True)
+        from .content_view import file_units
+        file_units(pid,fid)
         head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(fid,))
     if not head:return {'file_id':fid,'name':original['name'],'needs_structure':True,'units':[],'material_use':profile}
     rows=db.rows('SELECT id,ordinal,kind,text,locator,origin,review_state,heading_path FROM knowledge_units WHERE parse_id=? ORDER BY ordinal',(head['id'],))
@@ -160,13 +167,17 @@ def read_range(pid,identity,body,remote=False):
         if body.get('char_start') is not None or body.get('char_end') is not None:
             if len(rows)!=1:raise HTTPException(422,'字符区间只适用于单个单元')
             a=units.integer(body,'char_start',0,0,len(item['text']));b=units.integer(body,'char_end',len(item['text']),a+1,len(item['text']))
+        from .document_context import read_locator
+        locator=read_locator(checked['locator'],a,b,len(item['text']))
         selected.append({'unit_id':item['id'],'unit_hash':item['content_hash'],'char_start':a,'char_end':b,'text':item['text'][a:b],
-            'locator':{**checked['locator'],'page_id':checked['page_id']},'content_roles':checked['content_roles'],'ordinal':item['ordinal'],
-            'observation_scope':units.observation_scope(checked['locator'])})
+            'locator':{**locator,'page_id':checked['page_id']},'content_roles':checked['content_roles'],'ordinal':item['ordinal'],
+            'observation_scope':units.observation_scope(checked['locator']),'heading_path':checked['heading_path'],'unit_kind':checked['kind']})
     total=sum(len(p['text']) for p in selected)
     if total>budget:return {'status':'needs_narrower_range','requested_characters':total,'max_chars':budget,'passages':[],
                             'semantic_context_status':'unassessed','action':'请按目录缩小章节或明确字符范围后继续阅读；当前未返回截断正文'}
-    if remote and len(db.dumps(selected).encode('utf-8'))>30000:
+    from .document_context import requirements
+    context_requirements=requirements(pid,row['parse_id'],selected,remote=remote,intent=row['intent'])
+    if remote and len(db.dumps({'passages':selected,'context_requirements':context_requirements}).encode('utf-8'))>30000:
         return {'status':'needs_narrower_range','requested_characters':total,'max_utf8_bytes':30000,'passages':[],
                 'semantic_context_status':'unassessed','action':'原文及定位信息超出单次工具返回预算，请缩小明确范围后继续；未登记为已读'}
     result=[];added=False
@@ -177,7 +188,7 @@ def read_range(pid,identity,body,remote=False):
             db.execute('INSERT INTO document_reading_passages VALUES(?,?,?,?,?,?,?,?,?,?)',(pid_,identity,passage['unit_id'],passage['unit_hash'],passage['char_start'],passage['char_end'],passage['text'],db.dumps(passage['locator']),profile['source_purpose'],db.now()));added=True
         result.append({**passage,'passage_id':pid_})
     if added:touch(pid,identity)
-    return {'status':'read','reading_id':identity,'passages':result,'requested_scope_complete':True,'semantic_context_status':context(pid,identity)['semantic_context_status'],
+    return {'status':'read','reading_id':identity,'context_requirements':context_requirements,'passages':result,'requested_scope_complete':True,'semantic_context_status':context(pid,identity)['semantic_context_status'],
             'material_use':profile,'scope_note':'这些是所请求的原文，不代表已读完整篇或语义充分'}
 
 def range_covered(passages,unit_id,length):

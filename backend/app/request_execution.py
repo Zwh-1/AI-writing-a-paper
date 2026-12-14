@@ -56,6 +56,8 @@ def scope(task,run_id,manifest,configuration,system,user,images=None,preflight=N
     db.execute('INSERT INTO request_intent_runs VALUES(?,?)',(identity,run_id))
     if group is not None:group['latest_run_id']=run_id
     _event(state,'prepared')
+    from .writing_stream import mark
+    mark(state,'context_ready')
     token=_SCOPE.set(state)
     try:yield state
     finally:
@@ -80,6 +82,16 @@ def scope(task,run_id,manifest,configuration,system,user,images=None,preflight=N
                         ('persisted',db.dumps(actual),run['usage'],run['cost'],run['remote_id'],db.now(),last['id']))
                     _event(state,'persisted',{'generation_status':status},last['id'])
                 else:_event(state,terminal,{'generation_status':status})
+                if last and last.get('http_started') is not None:
+                    from .writing_stream import measure
+                    usage=db.loads(run['usage'],{}) or {}
+                    if not isinstance(usage,dict):usage={}
+                    measure(state,'response_persisted',last['http_started'],
+                            input_tokens=usage.get('input_tokens'),output_tokens=usage.get('output_tokens'),
+                            usage_source='provider' if usage.get('raw') else None,
+                            stream_fallback=bool(last.get('requested_stream') and last.get('response_stream') is False),
+                            error_phase=None if terminal=='persisted' else terminal)
+                mark(state,'usage',{'status':status})
         finally:_SCOPE.reset(token)
 
 
@@ -128,14 +140,26 @@ def attempt(endpoint_id=None):
     else:
         db.execute('UPDATE provider_attempts SET state=?,updated_at=? WHERE id=?',('response_received',db.now(),value['id']))
     finally:
+        from .writing_stream import measure,mark
+        try:
+            if value.get('last_content_at'):
+                mark(state,'last_content',stamp=value['last_content_at'])
+            mark(state,'attempt_finished',{'failed':capacity_error is not None})
+            measure(state,'attempt_elapsed',value.get('http_started'),output_characters=value.get('characters'),
+                    streamed=bool(value.get('content')),error_phase=value.get('phase') if capacity_error else None)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning('Attempt timing unavailable')
         capacity=value.get('capacity_context')
         try:
             if capacity:
                 from .ai_runtime.admission import throttle
                 evidence=getattr(capacity_error,'response_evidence',{}) or {}
-                if evidence.get('http_status')==429:
-                    throttle(value.get('capacity_keys',()),getattr(capacity_error,'retry_after',None) or 1)
-                capacity.__exit__(type(capacity_error) if capacity_error else None,capacity_error,None)
+                try:
+                    if evidence.get('http_status')==429:
+                        throttle(value.get('capacity_keys',()),getattr(capacity_error,'retry_after',None) or 1)
+                finally:
+                    capacity.__exit__(type(capacity_error) if capacity_error else None,capacity_error,None)
         finally:state['active']=None
 
 
@@ -156,7 +180,8 @@ def _before_http(request,configuration,key):
     from .runtime_identity import assert_loaded_current
     assert_loaded_current()
     from .task_transitions import assert_current
-    assert_current(state['task'])
+    live=assert_current(state['task'])
+    if live['status']!='running':raise InterruptedError('任务已让出或停止，未发送HTTP请求')
     from .task_scheduling import check_deadline
     check_deadline(state['task'])
     # The transport's frozen config and key are the actual endpoint identity.
@@ -222,6 +247,10 @@ def _before_http(request,configuration,key):
     if cfg.get('tpm'):
         from .source_payload import token_upper_bound
         tokens=token_upper_bound(state['system'],state['user'],cfg=cfg)+int(cfg.get('max_output_tokens',8192))
+    from .writing_stream import measure,mark
+    value.update(model=cfg.get('model'),protocol=cfg.get('protocol'))
+    mark(state,'admission')
+    wait_started=time.perf_counter()
     capacity=before_send(state['task'],cfg,key,value['id'],tokens)
     if capacity:
         grant=capacity.__enter__();value['capacity_context']=capacity;value['capacity_keys']=grant.keys
@@ -229,10 +258,13 @@ def _before_http(request,configuration,key):
         assert_current(state['task']);check_deadline(state['task'])
         from .tasks import _validate_model_presend
         _validate_model_presend(state['task'],state['manifest'])
+    measure(state,'resource_wait',wait_started)
     value['phase']='send_started'
     if value.get('context_bundle_id'):
         from .context_runtime import sent
         sent(state['task'],value['context_bundle_id'],run_id=state['run_id'])
+    value['requested_stream']=bool(body.get('stream')) if isinstance(body,dict) else False
+    mark(state,'send_started',{'stream':value['requested_stream']})
     value['http_started']=time.perf_counter()
     db.execute('UPDATE provider_attempts SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),value['id']))
     db.execute('UPDATE request_intents SET state=?,updated_at=? WHERE id=?',('send_started',db.now(),state['id']))
@@ -279,9 +311,10 @@ def response_received(response):
     if value.get('context_bundle_id'):
         db.execute("UPDATE context_bundles SET state='returned' WHERE id=? AND task_id=? AND state='sent'",(value['context_bundle_id'],state['task']['id']))
     if value.get('http_started') is not None:
-        from .ai_runtime.telemetry import record
-        record(state['task'],state['manifest'].get('stage',state['task']['kind']),
-               'provider_response_headers','completed',(time.perf_counter()-value['http_started'])*1000)
+        from .writing_stream import measure,mark
+        value['response_stream']='text/event-stream' in response.headers.get('content-type','').lower()
+        mark(state,'headers',{'stream':value['response_stream']})
+        measure(state,'provider_response_headers',value['http_started'])
     _event(state,'response_received',{'http_status':response.status_code,
            'provider_request_id':response_request_id(response)},value['id'])
 
@@ -296,3 +329,32 @@ def archive_response_body(response):
     _event(state,'response_body_archived',{'body_blob':put_blob(body),
         'http_status':response.status_code,'response_bytes':len(body),
         'response_sha256':hashlib.sha256(body).hexdigest()},value['id'])
+
+
+@db.atomic
+def recover_prepared_before_http(run_id):
+    """Only a fenced, never-admitted transport attempt can release an unsent hold."""
+    run=db.one('SELECT * FROM generation_runs WHERE id=?',(run_id,))
+    if not run or run['status'] not in ('pending','sent','outcome_unknown'):return False
+    task=db.one('SELECT status,attempt FROM tasks WHERE id=?',(run['task_id'],))
+    meta=db.loads(run['manifest'],{})
+    if not task or task['status']=='running' and task['attempt']<=meta.get('task_attempt',task['attempt']):return False
+    intents=db.rows('SELECT i.* FROM request_intents i JOIN request_intent_runs r ON r.intent_id=i.id WHERE r.generation_run_id=?',(run_id,))
+    if len(intents)!=1 or intents[0]['state']!='prepared':return False
+    intent=intents[0]
+    attempts=db.rows('SELECT * FROM provider_attempts WHERE intent_id=?',(intent['id'],))
+    if not attempts or any(a['state']!='prepared' or db.loads(a['identity'],{}) or a['reserved'] or a['cost'] is not None or a['remote_id'] for a in attempts):return False
+    events=db.rows('SELECT event_type FROM request_execution_events WHERE intent_id=?',(intent['id'],))
+    if not events or any(e['event_type'] not in ('prepared','attempt_prepared') for e in events):return False
+    if db.one('SELECT d.attempt_id FROM provider_attempt_details d JOIN provider_attempts a ON a.id=d.attempt_id WHERE a.intent_id=? LIMIT 1',(intent['id'],)):return False
+    proof={'method':'fenced_prepared_transport_before_http','intent_id':intent['id'],
+           'attempt_ids':[a['id'] for a in attempts],'http_request_sent':False,'cost_not_inferred':True}
+    message='本地准备阶段中断，实际传输尚未开始；已保留准备证据，未产生模型请求'
+    meta={**meta,'transport_failure':{'phase':'recovered_prepared_before_http',**proof}}
+    db.execute("UPDATE generation_runs SET status='failed_before_send',cost=0,error=?,manifest=? WHERE id=?",(message,db.dumps(meta),run_id))
+    db.execute("UPDATE request_intents SET state='known_rejected',updated_at=? WHERE id=?",(db.now(),intent['id']))
+    for attempt in attempts:
+        db.execute("UPDATE provider_attempts SET state='known_rejected',error_code='RECOVERED_PREPARED_BEFORE_HTTP',updated_at=? WHERE id=?",(db.now(),attempt['id']))
+    db.execute('INSERT INTO request_execution_events(intent_id,event_type,detail,created_at) VALUES(?,?,?,?)',(intent['id'],'recovered_before_http',db.dumps(proof),db.now()))
+    db.audit(run['project_id'],'prepared_request_recovered_before_http',{'run_id':run_id,**proof})
+    return True

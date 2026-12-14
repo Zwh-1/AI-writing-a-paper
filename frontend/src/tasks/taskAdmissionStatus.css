@@ -1,0 +1,4 @@
+.task-admission-status { display: grid; gap: 8px; padding: 16px; margin-bottom: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-soft, #f3f7f5); overflow-wrap: anywhere; }
+.task-admission-status.paused { background: #fff7e9; border-color: #e9cf9e; }
+.task-admission-status p { margin: 0; line-height: 1.7; }
+.task-admission-status .btn { justify-self: start; }

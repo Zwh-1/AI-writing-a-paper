@@ -138,8 +138,99 @@ def test_code_preparation_is_checkpointed_once_and_permissions_rechecked(client,
     plan.prepare_paper(task,output);plan.prepare_paper(task,output)
     assert len(collected)==1
     restored=plan.prepared(task,section,plan.query(task,section,body['instruction']))
-    assert restored[2]==originals and validated==['sources','presend']
+    assert restored[2]==originals and validated==['sources','presend','sources','presend']
     assert output['delivery_evidence_plan']['model_requests']==0
     def revoked(*args):raise HTTPException(403,'permission revoked')
     monkeypatch.setattr(tasks,'_validate_model_source_inputs',revoked)
     with pytest.raises(HTTPException):plan.prepared(task,section,plan.query(task,section,body['instruction']))
+
+
+def test_reused_code_packet_refreshes_only_new_input_envelope_after_validation(client,monkeypatch):
+    from app import writing_live,resource_refs
+    from app.writing_agent.common import blob
+    task,context,grounding,originals,understanding=setup(client)
+    section={'id':'section','title':'机制','kind':'implementation','goal':'依据代码解释'}
+    body=db.loads(task['payload']);body.update(snapshot_hash='frozen')
+    task['payload']=db.dumps(body)
+    question=plan.query(task,section,body['instruction']);key=plan._plan_key(task,section,question)
+    old={'files':[], 'knowledge_heads':[{'file_id':'new-literature','parse_id':'old'}]}
+    manifest={'live_input_versions':old,'evidence_versions':{'e':'v'}}
+    packet={'key':key,'section_id':section['id'],'project_id':task['project_id'],
+            'task_id':task['id'],'context':context,'manifest':manifest,'originals':[]}
+    sha=blob(packet)
+    output={'paper_sections':[],'delivery_evidence_plan':{'sections':{section['id']:{'key':key,'blob':sha}}}}
+    db.execute('UPDATE tasks SET payload=?,result=? WHERE id=?',(task['payload'],db.dumps(output),task['id']))
+    observed={'files':[],'knowledge_heads':[{'file_id':'new-literature','parse_id':'new'}]}
+    checks=[]
+    monkeypatch.setattr(tasks,'_validate_model_source_inputs',lambda pid,m:checks.append(('sources',deepcopy(m))))
+    monkeypatch.setattr(tasks,'_validate_model_presend',lambda t,m:checks.append(('presend',deepcopy(m))))
+    monkeypatch.setattr(writing_live,'versions',lambda *args:deepcopy(observed))
+    monkeypatch.setattr(writing_live,'validate',lambda pid,m,*args:checks.append(('live',deepcopy(m))))
+    value=plan.prepared(task,section,question)
+    assert [name for name,m in checks]==['sources','presend','live']
+    assert all(m['live_input_versions']==old for name,m in checks)
+    assert value[1]['live_input_versions']==observed
+    from app.writing_agent.common import unblob
+    assert unblob(sha)['manifest']==manifest
+    def denied(*args):raise HTTPException(403,'cached source permission revoked')
+    monkeypatch.setattr(tasks,'_validate_model_source_inputs',denied)
+    with pytest.raises(HTTPException):plan.prepared(task,section,question)
+
+
+def test_cached_original_file_head_remains_pinned_before_refresh(client,monkeypatch):
+    from app import writing_live,resource_refs
+    from app.writing_agent.common import blob
+    task,context,grounding,originals,understanding=setup(client)
+    section={'id':'section','title':'机制','kind':'implementation','goal':'依据代码解释'}
+    body=db.loads(task['payload']);body.update(snapshot_hash='frozen');task['payload']=db.dumps(body)
+    question=plan.query(task,section,body['instruction']);key=plan._plan_key(task,section,question)
+    packet={'key':key,'section_id':section['id'],'project_id':task['project_id'],'task_id':task['id'],
+            'context':context,'manifest':{'live_input_versions':{},'file_ids':['previous']},'originals':[]}
+    sha=blob(packet)
+    db.execute('UPDATE tasks SET payload=?,result=? WHERE id=?',(task['payload'],db.dumps({'delivery_evidence_plan':{'sections':{section['id']:{'key':key,'blob':sha}}}}),task['id']))
+    monkeypatch.setattr(resource_refs,'source_files',lambda *args:{'cached-original'})
+    monkeypatch.setattr(tasks,'_validate_model_source_inputs',lambda *args:None)
+    def reject(t,m):
+        assert m['file_ids']==['cached-original','previous']
+        raise HTTPException(409,'original head changed')
+    monkeypatch.setattr(tasks,'_validate_model_presend',reject)
+    monkeypatch.setattr(writing_live,'versions',lambda *args:pytest.fail('must not refresh changed original'))
+    with pytest.raises(HTTPException):plan.prepared(task,section,question)
+
+
+def test_expired_local_code_packet_is_reread_and_old_blob_is_retained(client,monkeypatch):
+    from app import writing_live
+    task,context,grounding,originals,understanding=setup(client)
+    section={'id':'section','title':'机制','kind':'implementation','goal':'依据代码解释'}
+    body=db.loads(task['payload']);body.update(snapshot_hash='frozen',snapshot={'sections':[section]});task['payload']=db.dumps(body)
+    db.execute('UPDATE tasks SET payload=? WHERE id=?',(task['payload'],task['id']))
+    key=plan._plan_key(task,section,plan.query(task,section,body['instruction']))
+    output={'paper_sections':[],'delivery_evidence_plan':{'sections':{'section':{'key':key,'blob':'old-immutable-packet','evidence_count':1}}}}
+    def outdated(*args):raise HTTPException(409,{'code':'WRITING_INPUT_CHANGED','message':'old parser snapshot'})
+    monkeypatch.setattr(plan,'prepared',outdated)
+    reads=[]
+    def read(*args):reads.append(1);return context,{'evidence_versions':{}},originals
+    monkeypatch.setattr(writing_live,'prepare',read)
+    plan.prepare_paper(task,output)
+    saved=output['delivery_evidence_plan']
+    assert reads==[1]
+    assert saved['sections']['section']['blob']!='old-immutable-packet'
+    assert saved['superseded_sections'][0]['blob']=='old-immutable-packet'
+    assert saved['superseded_sections'][0]['reason']=='WRITING_INPUT_CHANGED'
+    assert not db.rows('SELECT * FROM generation_runs')
+
+
+def test_revoked_local_packet_is_never_silently_rebuilt(client,monkeypatch):
+    from app import writing_live
+    task,context,grounding,originals,understanding=setup(client)
+    section={'id':'section','title':'机制','kind':'implementation','goal':'依据代码解释'}
+    body=db.loads(task['payload']);body.update(snapshot_hash='frozen',snapshot={'sections':[section]});task['payload']=db.dumps(body)
+    db.execute('UPDATE tasks SET payload=? WHERE id=?',(task['payload'],task['id']))
+    key=plan._plan_key(task,section,plan.query(task,section,body['instruction']))
+    output={'paper_sections':[],'delivery_evidence_plan':{'sections':{'section':{'key':key,'blob':'original'}}}}
+    def denied(*args):raise HTTPException(403,{'code':'SOURCE_ACCESS_REVOKED','message':'original not authorized'})
+    monkeypatch.setattr(plan,'prepared',denied)
+    monkeypatch.setattr(writing_live,'prepare',lambda *args:pytest.fail('revoked original must not be replaced'))
+    with pytest.raises(HTTPException) as error:plan.prepare_paper(task,output)
+    assert error.value.status_code==403
+    assert output['delivery_evidence_plan']['sections']['section']['blob']=='original'

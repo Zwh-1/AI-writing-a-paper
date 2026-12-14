@@ -258,14 +258,23 @@ def generate(task):
     request={'operation':'建立全文研究主线和真实目录映射，覆盖全部已有section。task_ids留空随后细化。新增小节new_section=true；已有正文标题优先使用给定heading_node_id。摘要只规划问题，不预设结果。',
         'inventory':inventory,'rules':__import__('app.rule_task_context',fromlist=['stage_rules']).stage_rules(pid,package,stage='plan'),'evidence':_materials(pid,eids),
         'previous_plan':old,'instruction':body.get('instruction',''),'schema':Structure.model_json_schema()}
+    from .outline_binding import projection,nodes as outline_nodes
+    author=projection(pid,True)
+    if author:
+        from .writing_agent.provenance import revision_permissions
+        for rev in {n.get('heading_revision_id') for n in db.loads(author['content_json'],{})['nodes']} - {None}:revision_permissions(pid,rev)
+        request.update(author_outline=outline_nodes(author),operation='保持作者目录结构和职责，规划全文研究主线。')
     response=call(task,'paper_plan_structure',request,manifest)
     structure=parse_response(task,'paper_plan_structure',response,Structure,request,manifest)
     saved=db.loads(db.one('SELECT result FROM tasks WHERE id=?',(task['id'],))['result'],{}) or {}
     if 'paper_plan_normalized_structure' in saved:structure=saved['paper_plan_normalized_structure']
     else:
+        if author:structure['nodes']=outline_nodes(author)
         for node in structure['nodes']:
             if node['new_section']:node['section_id']=db.uid()
         _save_material_checkpoint(task,'paper_plan_normalized_structure',structure)
+    if author:
+        structure['nodes']=outline_nodes(author)
     content={**deepcopy(structure),'protocol':'paper.plan.v1','tasks':[],'requirements':[],'visuals':[],'preparations':[],'edges':[]}
     combined=deepcopy(source)
     for index,node in enumerate(content['nodes']):

@@ -21,7 +21,10 @@ def current_rule_sources(pid,sources):
 
 def file_units(pid,fid,remote=False):
     original=require_file(pid,fid,remote)
-    from . import knowledge_units
+    from . import knowledge_units, literature_library
+    if literature_library.managed(original):
+        selected=literature_library.published_parse(pid,fid)
+        return original,selected['id'],selected_units(fid,selected['id'])
     head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE h.file_id=?',(fid,))
     if head and not knowledge_units.parse_current(head,original) and str(head['engine']).startswith(('studio:','manual:')):
         rebase_selected(pid,original,head)
@@ -44,20 +47,45 @@ def selected_units(fid,parse_id):
 def summary_pages(original, original_pages, *, refresh=True):
     """Use adopted layout text while preserving physical page identities for previews."""
     head=db.one('SELECT p.* FROM knowledge_parses p JOIN knowledge_heads h ON h.parse_id=p.id WHERE p.file_id=?',(original['id'],))
-    if not head:return original_pages,None
+    from . import literature_library
+    if literature_library.managed(original):
+        head=literature_library.published_parse(original['project_id'],original['id'])
+    if not head and not refresh:
+        from .document_observations import observations
+        result=[];superseded=db.setting('document_observation_supersessions',{})
+        for page in original_pages:
+            rows=db.rows("SELECT * FROM sources WHERE file_id=? AND page_id=? AND method NOT IN ('native','native_supplement','native_complete','ocr_complete','document_rule_context','advanced_layout')",(original['id'],page['id']))
+            text=page['text'];extras=[]
+            for observed in observations(rows,superseded,preserve_unverified=True):
+                if ''.join(observed['text'].split()) not in ''.join(text.split()):extras.append(observed['text'])
+            result.append({**page,'text':'\n\n'.join([text,*extras])})
+        return result,None
     from .knowledge_units import parse_current
-    if refresh:_,parse_id,units=file_units(original['project_id'],original['id'])
+    if refresh:
+        _,parse_id,units=file_units(original['project_id'],original['id'])
+        head=db.one('SELECT * FROM knowledge_parses WHERE id=?',(parse_id,))
     else:parse_id=head['id'];units=selected_units(original['id'],parse_id)
     by_page={}
-    native={'pdf_geometry_order','pdfium_text_order','native_extraction','ooxml_structure','pptx_slide','manual_correction','manual_boundary_selection'}
-    primary_pages={unit['locator'].get('page',1) for unit in units if unit['origin'] in native or head['strategy']=='layout' and unit['origin'] in ('surya-local','surya-modal','mineru')}
     for unit in units:
         number=unit['locator'].get('page',1)
-        if number in primary_pages and unit['origin'] not in native and not (head['strategy']=='layout' and unit['origin'] in ('surya-local','surya-modal','mineru')):continue
+        # Native text often contains only a slide heading; retain distinct image observations.
+        existing=by_page.get(number,[])
+        if any(''.join(unit['text'].split())==''.join(text.split()) for text in existing):continue
         by_page.setdefault(number,[]).append(unit['text'])
     metadata={row['page_number']:row for row in original_pages}
-    return [{**metadata.get(number,{'id':None,'page_number':number,'title':'','notes':''}),
-        'text':'\n\n'.join(texts),'content_parse_id':parse_id} for number,texts in sorted({**{number:[] for number in metadata},**by_page}.items())],parse_id
+    result=[{**metadata.get(number,{'id':None,'page_number':number,'title':'','notes':''}),
+        'text':'\n\n'.join(texts),'content_parse_id':parse_id} for number,texts in sorted({**{number:[] for number in metadata},**by_page}.items())]
+    from .summary_structure import describe
+    from .document_structure import ENGINE
+    for page in result:
+        selected=[];seen_text=set()
+        for unit in units:
+            if unit['locator'].get('page',1)!=page['page_number']:continue
+            signature=''.join(unit['text'].split())
+            if signature in seen_text:continue
+            seen_text.add(signature);selected.append(unit)
+        if selected and (head['engine']==ENGINE or head['engine'].startswith(('studio:','manual:')) or any(unit['locator'].get('block_id') or unit['locator'].get('table_structure') for unit in selected)):page['structures']=describe(selected)
+    return result,parse_id
 
 
 @db.atomic
@@ -69,7 +97,7 @@ def rebase_selected(pid,original,head):
     if not selected or selected['parse_id']!=head['id']:return
     if head['engine'].startswith('studio:'):
         from . import parsing_service,research_records
-        record=next((r for r in research_records.list_records(pid,'parse_result',original['id']) if 'studio:'+r['data'].get('provider','')+':'+r['data'].get('blob_sha256','')[:16]==head['engine']),None)
+        record=next((r for r in research_records.list_records(pid,'parse_result',original['id']) if 'studio:'+r['data'].get('provider','')+':'+r['data'].get('blob_sha256','')[:16]==head['engine'].split(':layout-structure-',1)[0]),None)
         if not record:raise HTTPException(409,'缺少高级解析原始结果，保留旧版本并等待复核')
         return parsing_service.adopt(pid,record['id'],record['revision'],expected_head_id=head['id'])
     stamp=units.input_stamp(original);existing=db.one('SELECT id FROM knowledge_parses WHERE file_id=? AND input_hash=? AND engine=? AND strategy=?',(original['id'],stamp,head['engine'],head['strategy']))

@@ -36,6 +36,7 @@ export default function SettingsPage() {
     <>
       <PageTitle title="设置" description="按场景调整工作方式。模型地址与密钥在「模型与接口」管理。" />
       <SettingsWorkspace key={pid || 'global'} sections={[
+        { id: 'images', label: '图片生成默认值', description: 'ChatGPT 优先与五次失败回退', keywords: '图片 生图 ChatGPT GPT 默认 失败 回退', icon: Image, scope: '所有项目 · 用于新任务', content: <ImageGenerationSettings /> },
         { id: 'writing', label: '写作与研究', description: '任务执行、取材与核验', keywords: 'AI 质量 检索 记忆 缓存 超时', icon: PenLine, scope: '所有项目 · 用于新任务', content: <><p className="settings-save-note">开关与选项修改后自动保存；需要单独保存的项目会显示保存按钮。</p><RuntimeDiagnostics pid={pid} view="preferences" /></> },
         { id: 'documents', label: '文档与绘图', description: '文献解析与 Python 运行', keywords: 'PDF OCR 识别 服务 Docker', icon: FileText, scope: '当前项目', content: pid ? <ResearchSettings pid={pid} area="documents" files={[]} onRefresh={async()=>{refresh();}} /> : <SettingsProjectNeeded /> },
         { id: 'frontmatter', label: '封面与声明', description: '论文导出时的包含选项', keywords: 'DOCX 封面 声明 导出 上传', icon: FileText, scope: '当前项目', content: pid ? <section className="panel"><h2>项目封面与声明</h2><p className="scope-note">文件与导出包含选项已集中到项目文件和排版页。</p><div className="actions"><button className="btn primary" onClick={() => navigateWorkspace(pid,{page:"overview",view:"files"})}>管理封面与声明文件</button><button className="btn" onClick={() => navigateWorkspace(pid,{page:"exports",view:"format"})}>设置导出包含选项</button></div></section> : <SettingsProjectNeeded /> },

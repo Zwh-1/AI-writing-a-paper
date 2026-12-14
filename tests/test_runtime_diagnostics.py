@@ -41,6 +41,16 @@ def test_manifest_uses_public_allowlist_and_detects_content_without_private_data
     assert identity.build_manifest(root)['source_fingerprint']!=first['source_fingerprint']
 
 
+def test_generated_typora_log_does_not_change_source_identity(tmp_path):
+    root=source_tree(tmp_path);before=identity.build_manifest(root,include_git=False)
+    (root/'deployment').mkdir()
+    log=root/'deployment/Typora_Hook_LogTypora_Installation_Path.txt'
+    log.write_text('generated installer diagnostics')
+    assert identity.build_manifest(root,include_git=False)['source_fingerprint']==before['source_fingerprint']
+    log.write_text('new log entry')
+    assert identity.build_manifest(root,include_git=False)['source_fingerprint']==before['source_fingerprint']
+
+
 def test_loaded_process_identity_never_rehashes_modified_live_checkout(monkeypatch):
     state={'source_fingerprint':'first','build_id':'old','capabilities':[]}
     monkeypatch.setattr(identity,'_LOADED',{})
@@ -169,3 +179,62 @@ def test_material_and_process_identity_are_distinct_from_live_source(client,monk
     assert result['server']['source_fingerprint']=='loaded'
     assert result['source']['source_fingerprint']=='edited'
     assert set(result['readiness']['issues'])=={'source_changed_since_start','server_worker_build_mismatch'}
+
+
+def test_empty_queue_maintenance_pause_explains_the_switch_and_restore_is_not_a_retry(client):
+    from fastapi import HTTPException
+    pid=project(client)
+    before=db.rows('SELECT * FROM tasks');ledger=db.rows('SELECT * FROM generation_runs')
+    runtime_api.drain({'enabled':True})
+    state=client.get('/api/v1/runtime/drain').json()
+    assert state['enabled'] and state['active_tasks']==0 and state['queued_tasks']==0 and state['unresolved_requests']==0
+    with pytest.raises(HTTPException) as stopped:tasks.enqueue(pid,'provider_probe',{})
+    assert stopped.value.status_code==409 and stopped.value.detail['code']=='RUNTIME_DRAINING'
+    assert '当前没有运行' in stopped.value.detail['message'] and '任务中心' in stopped.value.detail['message']
+    assert db.rows('SELECT * FROM tasks')==before and db.rows('SELECT * FROM generation_runs')==ledger
+    client.put('/api/v1/runtime/drain',json={'enabled':False}).raise_for_status()
+    assert db.rows('SELECT * FROM tasks')==before and db.rows('SELECT * FROM generation_runs')==ledger
+    assert tasks.enqueue(pid,'provider_probe',{})['status']=='queued'
+
+
+def test_maintenance_counts_all_projects_and_preserves_unknown_request_reservations(client):
+    from fastapi import HTTPException
+    first=project(client);second=project(client)
+    job=tasks.enqueue(first,'provider_probe',{})
+    db.execute('INSERT INTO generation_runs(id,task_id,project_id,status,reserved,model,protocol,manifest,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+               (db.uid(),job['id'],first,'outcome_unknown',3.25,'fixture','openai','{}',db.now()))
+    ledger=db.rows('SELECT * FROM generation_runs');task_before=db.one('SELECT * FROM tasks WHERE id=?',(job['id'],))
+    runtime_api.drain({'enabled':True})
+    state=client.get('/api/v1/runtime/drain').json()
+    assert state['queued_tasks']==1 and state['historical_unknown_requests']==1
+    with pytest.raises(HTTPException) as stopped:tasks.enqueue(second,'provider_probe',{})
+    assert '当前没有运行' not in stopped.value.detail['message']
+    assert stopped.value.detail['drain']['queued_tasks']==1
+    runtime_api.drain({'enabled':False})
+    assert db.rows('SELECT * FROM generation_runs')==ledger
+    assert db.one('SELECT * FROM tasks WHERE id=?',(job['id'],))==task_before
+
+
+def test_task_execution_endpoint_returns_redacted_attempt_timeline(client):
+    pid=project(client);task=tasks.enqueue(pid,'provider_probe',{})
+    db.execute('INSERT INTO ai_runtime_events(project_id,task_id,execution_epoch,stage,event_kind,status,duration_ms,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+        (pid,task['id'],0,'first_model_content','first_model_content','completed',125.5,
+         db.dumps({'attempt_id':'attempt-1','run_id':'run-1','model':'synthetic','output_characters':42,'error_phase':'','prompt':'must not be logged'}),db.now()))
+    response=client.get(f'/api/v1/ai-runtime/projects/{pid}/tasks/{task["id"]}/execution')
+    assert response.status_code==200,response.text
+    payload=response.json();events=payload['attempt_timing']['events']
+    assert len(events)==1 and events[0]['attempt_id']=='attempt-1'
+    assert events[0]['duration_ms']==125.5 and events[0]['output_characters']==42
+    assert 'prompt' not in str(payload) and 'must not be logged' not in str(payload)
+
+
+def test_task_level_phase_records_are_correlated_to_execution_epoch(client):
+    from app.ai_runtime import telemetry
+    pid=project(client);task=tasks.enqueue(pid,'provider_probe',{})
+    telemetry.record(task,'queue_wait','queue','completed',12.5)
+    response=client.get(f'/api/v1/ai-runtime/projects/{pid}/tasks/{task["id"]}/execution')
+    assert response.status_code==200,response.text
+    events=response.json()['attempt_timing']['events']
+    phase=next(item for item in events if item['stage']=='queue_wait')
+    assert phase['attempt_id']==f'{task["id"]}:0'
+    assert phase['duration_ms']==12.5

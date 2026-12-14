@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiUrl, api, send } from "../client";
 import { useWorkspaceResource } from "../workspace/useWorkspaceResource";
 import WorkspaceDialog from "../workspace/WorkspaceDialog";
@@ -98,6 +98,38 @@ export default function EvidenceKnowledgePanel({
     [selectionLoading, setSelectionLoading] = useState(false);
   const [citationReview, setCitationReview] = useState<Row | null>(null);
   const [comparison, setComparison] = useState<Row | null>(null);
+  const searchVersion = useRef(0);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    searchVersion.current++;
+    setSearchResult(null);
+    setSearching(false);
+    setNotice("");
+    setError("");
+    return () => { searchVersion.current++; };
+  }, [pid, fileId, query, collection, state]);
+  const searchOriginal = async () => {
+    if (busy || searching || !query.trim()) return;
+    const version = ++searchVersion.current;
+    setSearching(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await send(`${base}/search`, {
+        query, collection, state,
+        file_ids: fileId ? [fileId] : undefined,
+        limit: 20,
+      });
+      if (version === searchVersion.current) {
+        setSearchResult(result);
+        setNotice("检索完成；结果仅用于定位原文");
+      }
+    } catch (failure) {
+      if (version === searchVersion.current) setError((failure as Error).message);
+    } finally {
+      if (version === searchVersion.current) setSearching(false);
+    }
+  };
   const reload = () => setRefresh((v) => v + 1);
   const run = async (action: () => Promise<unknown>, message = "已保存") => {
     if (busy) return;
@@ -232,16 +264,7 @@ export default function EvidenceKnowledgePanel({
               className="ek-toolbar ek-search-form"
               onSubmit={(e) => {
                 e.preventDefault();
-                void run(async () => {
-                  setSearchResult(
-                    await send(`${base}/search`, {
-                      query,
-                      collection,
-                      file_ids: fileId ? [fileId] : undefined,
-                      limit: 20,
-                    }),
-                  );
-                }, "检索完成；结果仅用于定位原文");
+                void searchOriginal();
               }}
             >
               <label className="ek-grow">
@@ -257,7 +280,7 @@ export default function EvidenceKnowledgePanel({
                   placeholder="输入具体问题或原文词语"
                 />
               </label>
-              <button className="btn" disabled={busy || !query.trim()}>
+              <button className="btn" disabled={busy || searching || !query.trim()}>
                 检索原文
               </button>
               <button
@@ -348,7 +371,7 @@ export default function EvidenceKnowledgePanel({
                       </small>
                       <strong>{titleOf(row)}</strong>
                       <p className="ek-directory-excerpt">
-                        {row.text?.slice(0, 130)}
+                        {row.preview_text ?? row.text?.slice(0, 130)}
                       </p>
                     </button>
                     {sid && uid && (

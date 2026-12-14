@@ -269,6 +269,11 @@ def prepare(pid,section,query,task_id=None):
     assets=[]
     for a in db.rows("SELECT * FROM artifacts WHERE project_id=? AND kind IN ('figure','table') ORDER BY created_at,id",(pid,)):
         if experiment_scope is not None and ('asset',a['id']) not in experiment_scope:continue
+        from .visual_reuse import inspect as inspect_reuse
+        checked=inspect_reuse(pid,a['id'],section_id=section['id'],remote=True)
+        if not checked['automatic_reuse_allowed']:
+            gaps.append('历史图表“'+a['name']+'”复用检查'+('未通过' if checked['state']=='failed' else '仍需核对')+'，未自动沿用')
+            continue
         meta=db.loads(a['metadata'],{})
         if meta.get('egress','local_only')!='selected_content' or meta.get('source_file_id') and not security.file_allows_remote(meta['source_file_id'],pid):continue
         stale=False
@@ -279,7 +284,7 @@ def prepare(pid,section,query,task_id=None):
                 path=observed['payload'].get('path');current_file=db.one('SELECT blob_sha256 FROM repository_snapshot_files WHERE snapshot_id=? AND relative_path=?',(snapshot,path))
                 if not current_file or current_file['blob_sha256']!=observed['payload'].get('file_sha256'):stale=True;break
         if stale:gaps.append('图表“'+a['name']+'”的项目依据已更新，未自动沿用');continue
-        assets.append({'id':a['id'],'kind':a['kind'],'title':a['name'],'caption':meta.get('spec',{}).get('title',a['name']),
+        assets.append({'id':a['id'],'asset_version_id':checked['asset_version_id'],'reuse_fingerprint':checked['fingerprint'],'kind':a['kind'],'title':a['name'],'caption':meta.get('spec',{}).get('title',a['name']),
                        'spec':meta.get('spec'),'explanation':meta.get('explanation',''),'purpose':meta.get('figure_purpose','unknown'),
                        'source_revision_ids':meta.get('source_revision_ids',[])})
     payload={'thesis_core':db.loads(core['content_json'],{}) if core else {},'section_contract':c,

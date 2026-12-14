@@ -66,6 +66,12 @@ class _Connection(sqlite3.Connection):
         super().__init__(*args, **kwargs)
         self.owner = threading.current_thread()
         self.database = DB_PATH
+        # Match the same Unicode/whitespace literal semantics as the query parser.
+        def literal_contains(text, term):
+            import re
+            if not isinstance(text,str) or not isinstance(term,str):return 0
+            return int(re.sub(r'\s+',' ',term).casefold() in re.sub(r'\s+',' ',text).casefold())
+        self.create_function('_literal_contains',2,literal_contains,deterministic=True)
 
 
 def active_transaction():
@@ -81,6 +87,19 @@ def _read_connection():
     if session is not None and session[0] == DB_PATH and session[1].owner is threading.current_thread():
         return session[1]
     return None
+
+
+def read_change_stamp():
+    """Observe external commits and this connection's own writes for a read batch.
+
+    No connection is opened here. Outside an explicit read/transaction scope
+    there is no stable connection on which data_version can be compared.
+    """
+    connection = active_transaction() or _read_connection()
+    if connection is None:
+        return None
+    return (DB_PATH, id(connection), connection.total_changes,
+            connection.execute('PRAGMA data_version').fetchone()[0])
 
 
 def transaction_active():
@@ -138,10 +157,13 @@ def transaction():
     c=connect();token=None
     try:
         started=time.perf_counter()
-        c.execute('BEGIN IMMEDIATE');token=_ACTIVE.set(c)
-        observe_query('write_transactions',(time.perf_counter()-started)*1000)
-        yield c
-        c.commit()
+        from .db_lock_diagnostics import writer
+        with writer() as acquired:
+            c.execute('BEGIN IMMEDIATE');token=_ACTIVE.set(c)
+            acquired()
+            observe_query('write_transactions',(time.perf_counter()-started)*1000)
+            yield c
+            c.commit()
     except Exception:
         c.rollback();raise
     finally:
@@ -150,6 +172,13 @@ def transaction():
 
 def init():
     _init_schema()
+    from .db_performance import install
+    try:
+        with connect() as connection:
+            connection.execute('PRAGMA busy_timeout=1000')
+            install(connection)
+    except (RuntimeError, sqlite3.OperationalError):
+        pass
     # Auxiliary indexes are installed only at initialization while no task or
     # request is in flight. Old/paused task payloads and user_version stay intact.
     from .ai_cache_indexes import manage

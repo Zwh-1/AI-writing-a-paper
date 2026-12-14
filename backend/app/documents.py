@@ -22,11 +22,12 @@ def _validate_structure(doc,depth=0,path='document'):
     if depth>30:invalid(path,'正文嵌套过深')
     if not isinstance(doc,dict):invalid(path,'正文节点须为对象')
     kind=doc.get('type')
-    allowed={'doc','paragraph','heading','text','citation','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
+    allowed={'doc','paragraph','heading','text','citation','codeBlock','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
     if not isinstance(kind,str) or kind not in allowed:invalid(path+'.type','正文节点类型无效')
     if depth==0 and kind!='doc':invalid(path+'.type','正文根节点须为doc')
     attrs=doc.get('attrs',{})
     if not isinstance(attrs,dict):invalid(path+'.attrs','节点属性须为对象')
+    if kind=='codeBlock' and not re.fullmatch(r'[a-zA-Z0-9_.+#-]{0,40}',str(attrs.get('language') or '')):invalid(path+'.attrs.language','代码语言标记无效')
     if kind=='text' and not isinstance(doc.get('text'),str):invalid(path+'.text','文本须为字符串')
     marks=doc.get('marks',[])
     if not isinstance(marks,list):invalid(path+'.marks','文本标记须为数组')
@@ -47,12 +48,13 @@ def _validate_structure(doc,depth=0,path='document'):
     for i,child in enumerate(content):
         child_path=f'{path}.content[{i}]'
         _validate_structure(child,depth+1,child_path)
+        if kind=='codeBlock' and (child['type']!='text' or child.get('marks')):invalid(child_path,'代码只能包含纯文本')
         if kind=='table' and child['type']!='tableRow':invalid(child_path+'.type','表格须包含表格行')
         if kind=='tableRow' and child['type'] not in ('tableCell','tableHeader'):invalid(child_path+'.type','表格行须包含单元格')
 
 def normalize(doc,depth=0):
     if depth==0:_validate_structure(doc)
-    allowed={'doc','paragraph','heading','text','citation','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
+    allowed={'doc','paragraph','heading','text','citation','codeBlock','blockquote','bulletList','orderedList','listItem','hardBreak','table','tableRow','tableHeader','tableCell','horizontalRule','figure','formula','inlineFormula','footnote','crossReference'}
     if depth>30 or doc.get('type') not in allowed: raise HTTPException(422,'正文结构不支持或嵌套过深')
     result={'type':doc['type']}
     if doc['type']=='text':
@@ -60,7 +62,7 @@ def normalize(doc,depth=0):
         marks=[m for m in doc.get('marks',[]) if m.get('type') in ('bold','italic','strike','code','underline','subscript','superscript')]
         if marks: result['marks']=marks
     else:
-        attrs={k:v for k,v in doc.get('attrs',{}).items() if k in ('nodeId','level','citationId','artifactId','assetVersionId','svgSha256','caption','expression','targetId','targetSectionId','colspan','rowspan','colwidth','columnWidths','fontSize','bodyAlignment','start','sourceIds','factIds','omml','noteText','latex','tableStyle','note','diagramType','figurePurpose','explanationNodeId','describesFigureId','relatedSectionIds')};
+        attrs={k:v for k,v in doc.get('attrs',{}).items() if k in ('nodeId','language','level','citationId','artifactId','assetVersionId','svgSha256','caption','expression','targetId','targetSectionId','colspan','rowspan','colwidth','columnWidths','fontSize','bodyAlignment','start','sourceIds','factIds','omml','noteText','latex','tableStyle','note','diagramType','figurePurpose','explanationNodeId','describesFigureId','relatedSectionIds')};
         # Tiptap extensions serialize absent optional attributes as null.
         # Preserve actual values, but do not mistake an unset UI default for an
         # invalid caption, identifier or table style.
@@ -110,14 +112,17 @@ def normalize(doc,depth=0):
         if doc['type']=='footnote' and (not isinstance(attrs.get('noteText',''),str) or len(attrs.get('noteText',''))>10000):raise HTTPException(422,'脚注内容过长')
         result['attrs']=attrs
     if 'content' in doc: result['content']=[normalize(c,depth+1) for c in doc['content']]
+    if depth==0:result['type']='doc'
     return result
 def current(s): return db.one('SELECT * FROM revisions WHERE id=?',(s['current_revision_id'],)) if s['current_revision_id'] else None
 
 def visual_paragraph(node):
     return node.get('type')=='paragraph' and (bool(node.get('attrs',{}).get('describesFigureId')) or any(n.get('type')=='crossReference' for n in nodes(node)))
 @db.atomic
-def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_stale=False):
-    doc=normalize(doc);pid=s['project_id'];seen_ids=set()
+def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_stale=False,*,citation_origins=None):
+    doc=normalize(doc)
+    if doc.get('type')!='doc':doc={'type':'doc','content':doc.get('content',[])}
+    pid=s['project_id'];seen_ids=set()
     from .asset_service import pin_document
     prior=current(s)
     pin_document(pid,doc,db.loads(prior['document'],{}) if prior else None)
@@ -130,9 +135,18 @@ def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_sta
     old=current(s);locks={r['node_id'] for r in db.rows('SELECT node_id FROM locks WHERE section_id=?',(s['id'],))}
     from .image_briefs import validate_insertions
     validate_insertions(s,doc,db.loads(old['document'],{}) if old else None)
+    from .visual_quality import validate_insertions as validate_visual_checks
+    validate_visual_checks(s['project_id'],doc,db.loads(old['document'],{}) if old else None,section_id=s['id'])
     if old and locks:
         before={n.get('attrs',{}).get('nodeId'):n for n in nodes(db.loads(old['document'],{}))};after={n.get('attrs',{}).get('nodeId'):n for n in nodes(doc)}
         if any(before.get(k)!=after.get(k) for k in locks): raise HTTPException(409,'锁定段落发生变化，请先解锁')
+    from .citation_sources import head as citation_head
+    planned=bool(citation_head(pid)['revision_id'])
+    def claim_context(document):
+        return {child['attrs']['nodeId']:block for block in nodes(document) if block['type'] in ('paragraph','heading')
+                for child in nodes(block) if child['type']=='citation'}
+    old_claims=claim_context(db.loads(old['document'],{})) if old else {}
+    new_claims=claim_context(doc)
     paragraph_sources={};paragraph_units={};paragraph_readings={}
     for block in nodes(doc):
         if block['type'] in ('paragraph','heading'):
@@ -192,8 +206,24 @@ def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_sta
                 c.execute('INSERT INTO dependencies VALUES(?,?,?,?,?,?,?)',(db.uid(),pid,'reference',refid,str(ref['revision']),s['id'],rid))
                 from .writing_agent.common import dependency
                 dependency(pid,'reference',refid,str(ref['revision']),'revision',rid,rid)
-                prop=next((x for x in proposals if x.get('node_id')==n['attrs']['nodeId']),None) or next((x for x in proposals if x.get('reference_id')==refid and not x.get('node_id')),{})
+                prop=next((x for x in proposals if x.get('node_id')==n['attrs']['nodeId']),None) or ({} if planned else next((x for x in proposals if x.get('reference_id')==refid and not x.get('node_id')),{}))
                 prev=c.execute('SELECT * FROM citations WHERE revision_id=? AND node_id=?',(base,n['attrs']['nodeId'])).fetchone() if base else None
+                origin=(citation_origins or {}).get(n['attrs']['nodeId'])
+                if origin and origin!=base:
+                    original=c.execute('SELECT r.document FROM revisions r JOIN sections s ON s.id=r.section_id WHERE r.id=? AND s.project_id=?',(origin,pid)).fetchone()
+                    if not original:raise HTTPException(409,'迁移引用原文不可用')
+                    prev=c.execute('SELECT * FROM citations WHERE revision_id=? AND node_id=?',(origin,n['attrs']['nodeId'])).fetchone()
+                    old_claims.update(claim_context(db.loads(original['document'],{})))
+                if prev and prev['reference_id']!=refid:prev=None
+                unchanged=bool(prev and not prop and n['attrs']['nodeId'] in old_claims and
+                    old_claims[n['attrs']['nodeId']]==new_claims.get(n['attrs']['nodeId']))
+                if unchanged:
+                    citation_id=db.uid()
+                    support=prev['support'] if prev['reference_snapshot']==ref['metadata'] else 'unknown'
+                    c.execute('INSERT INTO citations VALUES(?,?,?,?,?,?,?,?,?)',(citation_id,rid,n['attrs']['nodeId'],refid,prev['reference_snapshot'],prev['source_ids'],support,prev['kind'],prev['excerpt']))
+                    c.execute('INSERT INTO citation_knowledge_links SELECT ?,unit_id,unit_hash,scope FROM citation_knowledge_links WHERE citation_id=?',(citation_id,prev['id']))
+                    c.execute('INSERT INTO citation_reading_links SELECT ?,reading_id,reading_version,read_scope FROM citation_reading_links WHERE citation_id=?',(citation_id,prev['id']))
+                    continue
                 source_ids=prop.get('source_ids',paragraph_sources.get(n['attrs']['nodeId']) or (db.loads(prev['source_ids'],[]) if prev else []))
                 source_ids=[source_id for source_id in source_ids if c.execute('SELECT id FROM sources WHERE id=? AND file_id=?',(source_id,ref['file_id'])).fetchone()]
                 for source_id in source_ids:
@@ -206,6 +236,9 @@ def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_sta
                     unit=get_unit(pid,uid)
                     if unit['file_id']!=ref['file_id']:raise HTTPException(422,'知识单元与引用文献不对应')
                     old_link=c.execute('SELECT scope FROM citation_knowledge_links WHERE citation_id=? AND unit_id=?',(prev['id'],uid)).fetchone() if prev else None
+                    from .literature_library import enabled as library_enabled
+                    if library_enabled(pid) and not old_link and (not unit['current'] or unit['review_state']!='reviewed' or any(d['state']=='open' for d in unit['disputes'])):
+                        raise HTTPException(409,'新引用须使用已发布且已对照原件、无争议的证据单元')
                     scope=db.loads(old_link['scope'],{}) if old_link else {'parse_id':unit['parse_id'],'locator':unit['locator'],'semantic_support':'not_checked'}
                     if uid in prop.get('knowledge_read_scopes',{}):scope['read_scope']=prop['knowledge_read_scopes'][uid]
                     claim_mapping=prop.get('claim_mapping') or n['attrs'].get('claimMapping')
@@ -224,6 +257,9 @@ def save(s,doc,base,kind='manual',task_id=None,citation_proposals=None,clear_sta
         c.execute('UPDATE projects SET updated_at=? WHERE id=?',(db.now(),pid))
         from .writing_evidence_quality import persist_document_mappings
         persist_document_mappings(pid,rid,doc,strict=kind!='manual')
+        if planned:
+            from .citation_audit import carry
+            carry(pid,s['id'],rid,base,doc,proposals)
     mark_downstream(pid,s['id'],'章节内容已变化')
     from .writing_agent.impact import revision_changed
     revision_changed(pid,s['id'],rid)

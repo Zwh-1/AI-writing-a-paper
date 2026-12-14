@@ -39,16 +39,39 @@ def register_document(file_id):
     return db.one('SELECT * FROM knowledge_documents WHERE file_id=?', (file_id,))
 
 
-@db.atomic
+@db.read_session()
 def sync_document(file_id):
+    """Inspect unchanged documents without reserving the global SQLite writer.
+
+    Rebuilds retain the original atomic implementation and its second lookup.
+    A concurrent commit invalidates the optimistic unchanged observation.
+    """
+    stamp=db.read_change_stamp()
+    original=db.one('SELECT * FROM files WHERE id=?',(file_id,))
+    document=db.one('SELECT * FROM knowledge_documents WHERE file_id=?',(file_id,))
+    if original and document and is_research(original) and original['active']:
+        sources=db.rows("SELECT s.id,s.text FROM sources s LEFT JOIN pages p ON p.id=s.page_id WHERE s.file_id=? AND (p.review_state IS NULL OR p.review_state!='not_applicable') ORDER BY s.id",(file_id,))
+        expected={source['id']:text_hash(source['text']) for source in sources if source['text'].strip()}
+        previous={row['source_id']:row['source_hash'] for row in db.rows('SELECT source_id,source_hash FROM knowledge_chunks WHERE document_id=?',(document['id'],))}
+        state='ready' if expected else 'empty' if original['status']=='ready' else 'pending'
+        digest=text_hash(db.dumps({'blob':original['sha256'],'chunks':expected}))
+        if previous==expected and document['content_hash']==digest and document['state']==state:
+            indexed={row['source_id'] for row in db.rows('SELECT ft.source_id FROM source_fts ft CROSS JOIN sources s WHERE s.id=ft.source_id AND s.file_id=?',(file_id,))}
+            if expected.keys()<=indexed and stamp is not None and stamp==db.read_change_stamp():
+                return document
+    return _sync_document(file_id)
+
+
+@db.atomic
+def _sync_document(file_id):
     from .parsers import tokens
     document = register_document(file_id)
     if not document:
         return None
     original = db.one('SELECT * FROM files WHERE id=?', (file_id,))
-    sources = db.rows("SELECT s.* FROM sources s LEFT JOIN pages p ON p.id=s.page_id WHERE s.file_id=? AND (p.review_state IS NULL OR p.review_state!='not_applicable') ORDER BY s.id", (file_id,))
+    sources = db.rows("SELECT s.id,s.text FROM sources s LEFT JOIN pages p ON p.id=s.page_id WHERE s.file_id=? AND (p.review_state IS NULL OR p.review_state!='not_applicable') ORDER BY s.id", (file_id,))
     sources = [source for source in sources if source['text'].strip()]
-    previous = {item['source_id']: item['source_hash'] for item in db.rows('SELECT * FROM knowledge_chunks WHERE document_id=?', (document['id'],))}
+    previous = {item['source_id']: item['source_hash'] for item in db.rows('SELECT source_id,source_hash FROM knowledge_chunks WHERE document_id=?', (document['id'],))}
     expected={source['id']:text_hash(source['text']) for source in sources}
     # FTS virtual tables cannot index equality on source_id. Scan once, then
     # repair only missing rows instead of scanning the entire FTS per source.
@@ -80,12 +103,14 @@ def sync_document(file_id):
     return db.one('SELECT * FROM knowledge_documents WHERE id=?', (document['id'],))
 
 
-@db.atomic
+@db.read_session()
 def sync_project(pid):
     security.require_project(pid)
     files = db.rows("SELECT f.id FROM files f WHERE f.project_id=? AND "+research_sql()+" AND f.active=1 ORDER BY f.created_at,f.id", (pid,))
     documents = [sync_document(original['id']) for original in files]
-    db.execute("UPDATE knowledge_documents SET state='inactive' WHERE project_id=? AND file_id IN (SELECT f.id FROM files f WHERE NOT "+research_sql()+" OR f.active=0)", (pid,))
+    inactive="project_id=? AND state!='inactive' AND file_id IN (SELECT f.id FROM files f WHERE NOT "+research_sql()+" OR f.active=0)"
+    if db.one('SELECT id FROM knowledge_documents WHERE '+inactive+' LIMIT 1',(pid,)):
+        db.execute("UPDATE knowledge_documents SET state='inactive' WHERE "+inactive,(pid,))
     return documents
 
 
@@ -130,7 +155,7 @@ def search_legacy(pid, query, limit=10, remote=False, rerank_override=None,file_
     enabled = db.setting('reference_knowledge:' + pid, {}).get('semantic_enabled', True)
     ready = model_install.status(cfg['model'])['ready']
     warning = []
-    vectors = db.one('SELECT v.source_id FROM neural_vectors v JOIN knowledge_chunks kc ON kc.source_id=v.source_id JOIN knowledge_documents kd ON kd.id=kc.document_id WHERE kd.project_id=? AND v.model=? LIMIT 1', (pid, retrieval.model_key(cfg['model']))) if ready else None
+    vectors = db.one('SELECT v.source_id FROM neural_vectors v JOIN knowledge_chunks kc ON kc.source_id=v.source_id JOIN knowledge_documents kd ON kd.id=kc.document_id WHERE kd.project_id=? AND v.model IN (SELECT value FROM json_each(?)) LIMIT 1', (pid, db.dumps(retrieval.compatible_model_keys(cfg['model'])))) if ready else None
     if enabled and ready and vectors:
         try:
             result = retrieval.hybrid(pid, query, 'research', limit, remote=remote, force=True, knowledge=True,**source_options,**({'rerank_override':rerank_override} if rerank_override is not None else {}))
@@ -164,6 +189,14 @@ def get_chunk(pid, source_id, remote=False):
     source = db.one('SELECT s.*,f.name,f.extension,f.project_id,f.active,f.role,p.page_number,p.title AS page_title,p.review_state FROM sources s JOIN files f ON f.id=s.file_id LEFT JOIN pages p ON p.id=s.page_id WHERE s.id=? AND f.project_id=?', (source_id, pid))
     if not source or not source['active'] or not is_research({'id':source['file_id'],'role':source['role']}) or source['review_state'] == 'not_applicable':
         raise HTTPException(404, '知识片段不存在于当前文献知识库')
+    from .literature_library import enabled, published_parse
+    if enabled(pid):
+        published_parse(pid,source['file_id'])
+        from .knowledge_service import search
+        query=' '.join(source['text'].split())[:1000]
+        visible=search(pid,query,limit=30,file_ids=[source['file_id']])['items']
+        if not any(item.get('origin_source_id')==source_id or item.get('id')=='unit:'+item.get('knowledge_unit_id','') for item in visible):
+            raise HTTPException(409,'旧片段与当前阅读版不一致，请重新检索或从历史引用回查')
     if remote and not security.file_allows_remote(source['file_id'], pid):
         raise HTTPException(403, '该文献或其来源禁止外发')
     sync_document(source['file_id'])
@@ -196,7 +229,7 @@ def status(pid):
     indexed = 0
     if model['ready']:
         namespace = retrieval.model_key(cfg['model'])
-        vectors = {row['source_id']: row['text_hash'] for row in db.rows('SELECT v.source_id,v.text_hash FROM neural_vectors v JOIN sources s ON s.id=v.source_id JOIN files f ON f.id=s.file_id WHERE f.project_id=? AND v.model=?', (pid, namespace))}
+        vectors = {row['source_id']: row['text_hash'] for row in db.rows('SELECT v.source_id,v.text_hash FROM neural_vectors v JOIN sources s ON s.id=v.source_id JOIN files f ON f.id=s.file_id WHERE f.project_id=? AND v.model IN (SELECT value FROM json_each(?)) ORDER BY (v.model=?)', (pid, db.dumps(retrieval.compatible_model_keys(cfg['model'])),namespace))}
         indexed = sum(vectors.get(source['id']) == text_hash(retrieval.embedding_text(source)) and source['knowledge_chunk_hash'] == text_hash(source['text']) for source in sources)
     active = db.one("SELECT id,status,phase,progress FROM tasks WHERE project_id=? AND kind='knowledge_index' AND status IN ('queued','running') ORDER BY created_at LIMIT 1", (pid,))
     return {
